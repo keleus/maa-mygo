@@ -129,6 +129,7 @@ struct Desktop {
     permissions: crate::permission::Permissions,
     guide_scroll: ScrollHandle,
     dragging: Option<reorder::Preview>,
+    card_press: Option<Point<Pixels>>,
     queue_scroll: ScrollHandle,
     inspector_scroll: ScrollHandle,
     status_bar: Option<status::Bar>,
@@ -266,6 +267,7 @@ impl Desktop {
             permissions: Default::default(),
             guide_scroll: Default::default(),
             dragging: None,
+            card_press: None,
             queue_scroll: Default::default(),
             inspector_scroll: Default::default(),
             settings,
@@ -841,6 +843,11 @@ impl Desktop {
                 );
                 let item = p.tasks.remove(from);
                 p.tasks.insert(to, item);
+                if from != self.selected {
+                    self.inspector_tab = 0;
+                    self.recruit_tags.clear();
+                    self.inspector_scroll = ScrollHandle::new();
+                }
                 selection = to;
                 self.raw = false;
             }

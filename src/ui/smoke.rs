@@ -4,6 +4,13 @@ use gpui_component::input::{Enter, Escape, MoveDown, MoveUp};
 use shift::Action as Period;
 use stages::Target;
 
+#[derive(Clone, Copy, PartialEq)]
+enum DropAt {
+    Target,
+    Outside,
+    Escape,
+}
+
 enum Interaction {
     Click(Act),
     Type(&'static str, &'static str),
@@ -26,7 +33,7 @@ enum Interaction {
     CheckDropdown(&'static str, serde_json::Value),
     StartScan,
     VerifyScan,
-    Drag(&'static str, usize, usize, bool),
+    Drag(&'static str, usize, usize, DropAt),
 }
 use Interaction::*;
 
@@ -122,9 +129,10 @@ async fn run(
             Click(Act::InspectorTab(2)),
             Click(Act::Material("30012".into())),
             Click(Act::TaskDay(6)),
-            Drag("", 1, 3, true),
-            Drag("", 1, 3, false),
-            Drag("", 3, 1, false),
+            Drag("", 1, 3, DropAt::Escape),
+            Drag("", 1, 3, DropAt::Outside),
+            Drag("", 1, 3, DropAt::Target),
+            Drag("", 3, 1, DropAt::Target),
             Click(Act::Page(Timers)),
             Click(Act::Timer),
             Click(Act::Day(1, 0)),
@@ -190,7 +198,7 @@ async fn run(
             Click(Act::Edit(Edit::Set("drones", json!("Money")))),
             Click(Act::InspectorTab(1)),
             Click(Act::Edit(Edit::Toggle("facility", json!("Training")))),
-            Drag("facility", 1, 0, false),
+            Drag("facility", 1, 0, DropAt::Target),
             Click(Act::InspectorTab(0)),
             Click(Act::Choice("mode", "#10000")),
             Click(Act::Edit(Edit::Set(
@@ -325,8 +333,9 @@ async fn run(
             180
         }))
         .await;
-        if let Drag(key, from, to, cancel) = act {
-            drag(weak, handle, cx, key, from, to, cancel)
+        if let Drag(key, from, to, drop_at) = act {
+            drag(weak, handle, cx, key, from, to, drop_at)
+                .await
                 .with_context(|| format!("第 {} 步", i + 1))?;
             continue;
         }
@@ -750,17 +759,40 @@ fn test_view(w: &Window) -> Result<objc2::rc::Retained<objc2_app_kit::NSView>> {
     unsafe { objc2::rc::Retained::retain(raw.ns_view.as_ptr().cast()) }.context("无法获取测试视图")
 }
 
-fn drag(
+// Native clicks and drags go straight to the hidden view. They never
+// enter the system event queue or change the user's cursor.
+fn mouse_event(
+    view: &objc2_app_kit::NSView,
+    height: Pixels,
+    kind: objc2_app_kit::NSEventType,
+    at: Point<Pixels>,
+) -> Result<()> {
+    use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType};
+    use objc2_foundation::NSPoint;
+    let window = view.window().context("测试窗口未打开")?;
+    ensure!(!window.isVisible() && !window.isKeyWindow());
+    let location = NSPoint::new(f32::from(at.x) as f64, f32::from(height - at.y) as f64);
+    let event = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+        kind, location, NSEventModifierFlags::empty(), 0., window.windowNumber(), None, 1, 1, 1.
+    ).context("创建测试事件失败")?;
+    match kind {
+        NSEventType::LeftMouseDown => view.mouseDown(&event),
+        NSEventType::LeftMouseUp => view.mouseUp(&event),
+        _ => view.mouseDragged(&event),
+    }
+    Ok(())
+}
+
+async fn drag(
     weak: &WeakEntity<Desktop>,
     handle: AnyWindowHandle,
     cx: &mut AsyncApp,
     key: &str,
     from: usize,
     to: usize,
-    cancel: bool,
+    drop_at: DropAt,
 ) -> Result<()> {
-    use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType};
-    use objc2_foundation::NSPoint;
+    use objc2_app_kit::NSEventType;
     let draw = |cx: &mut AsyncApp| {
         handle.update(cx, |_, w, cx| {
             w.refresh();
@@ -770,7 +802,6 @@ fn drag(
     draw(cx)?;
     let (view, height) = handle.update(cx, |_, w, _| (test_view(w), w.viewport_size().height))?;
     let view = view?;
-    let number = view.window().context("测试窗口未打开")?.windowNumber();
     let bounds =
         |i| reorder::observed(key, i).with_context(|| format!("无法定位第 {i} 项 · {key}"));
     let rows = |cx: &mut AsyncApp| {
@@ -785,17 +816,14 @@ fn drag(
     let before = rows(cx)?;
     let source = bounds(from)?;
     let target = bounds(to)?;
-    let mut at = source.center();
+    let grab = if key.is_empty() {
+        point(px(-35.), px(-9.))
+    } else {
+        Point::default()
+    };
+    let mut at = source.center() + grab;
     let send = |kind, at: Point<Pixels>, cx: &mut AsyncApp| -> Result<()> {
-        let location = NSPoint::new(f32::from(at.x) as f64, f32::from(height - at.y) as f64);
-        let event=NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
-            kind,location,NSEventModifierFlags::empty(),0.,number,None,1,1,1.
-        ).context("创建测试事件失败")?;
-        match kind {
-            NSEventType::LeftMouseDown => view.mouseDown(&event),
-            NSEventType::LeftMouseUp => view.mouseUp(&event),
-            _ => view.mouseDragged(&event),
-        }
+        mouse_event(&view, height, kind, at)?;
         draw(cx)?;
         Ok(())
     };
@@ -806,7 +834,7 @@ fn drag(
         cx.update(|cx| cx.has_active_drag())?,
         "未能开始拖拽 {key} {source:?}"
     );
-    at = target.center();
+    at = target.center() + grab;
     send(NSEventType::LeftMouseDragged, at, cx)?;
     ensure!(rows(cx)? == before, "拖动时提前保存了列表");
     ensure!(
@@ -815,14 +843,38 @@ fn drag(
         bounds(from)?,
         bounds(to)?
     );
-    if cancel {
+    if key.is_empty() {
+        Timer::after(Duration::from_millis(185)).await;
+        draw(cx)?;
+        ensure!(rows(cx)? == before, "拖动预览不应改变原队列");
+        for index in from.min(to)..=from.max(to) {
+            let slot = bounds(index)?;
+            let card = reorder::observed("visible-card", index).context("未绘制任务卡片")?;
+            ensure!(
+                (card.top() - slot.top()).abs() < px(1.)
+                    && (card.left() - slot.left()).abs() < px(1.)
+                    && card.size == slot.size,
+                "拖动卡片未对齐 · {index} · {card:?} vs {slot:?}"
+            );
+        }
+    }
+    if drop_at == DropAt::Outside {
         at.x = px(18.);
         send(NSEventType::LeftMouseDragged, at, cx)?;
         ensure!(bounds(from)? == source, "离开列表未还原位置");
+    } else if drop_at == DropAt::Escape {
+        handle.update(cx, |_, w, cx| {
+            w.dispatch_keystroke(Keystroke::parse("escape").unwrap(), cx);
+        })?;
+        draw(cx)?;
+        ensure!(
+            !cx.update(|cx| cx.has_active_drag())? && bounds(from)? == source,
+            "Esc 未取消拖动"
+        );
     }
     send(NSEventType::LeftMouseUp, at, cx)?;
     let mut expected = before;
-    if !cancel {
+    if drop_at == DropAt::Target {
         let list = expected.as_array_mut().unwrap();
         let moved = list.remove(from);
         list.insert(to, moved);

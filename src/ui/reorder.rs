@@ -1,7 +1,7 @@
 //! Visual reordering never changes a profile. Capture the original row geometry
 //! once, project the insertion slot while dragging, and apply one edit on drop.
 use super::*;
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, rc::Rc, time::Instant};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Scope {
@@ -21,10 +21,36 @@ pub(super) struct Drag {
 struct Floating {
     drag: Drag,
     offset: Point<Pixels>,
+    card: Option<(Task, Size<Pixels>, Point<Pixels>)>,
 }
 impl Render for Floating {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let data = &self.drag;
+        if let Some((task, size, delta)) = &self.card {
+            // The GPUI drag origin is where the pointer crossed its drag
+            // threshold. Keep the card pinned to the actual mouse-down point.
+            let card = dashboard::task_card(task, true, size.height, data.palette)
+                .relative()
+                .left(delta.x)
+                .top(delta.y)
+                .w(size.width)
+                .font_family(".AppleSystemUIFont")
+                .shadow_lg()
+                .child(Switch::new("drag-switch").small().checked(task.enabled));
+            // GPUI fixes a drag view's root at the cursor offset, so the
+            // threshold correction must be applied to a child of that root.
+            let wrapper = div().w(size.width).h(size.height).child(card);
+            #[cfg(feature = "ui-smoke")]
+            let wrapper = {
+                let index = data.from;
+                wrapper.on_children_prepainted(move |children, _, _| {
+                    OBSERVED.with_borrow_mut(|r| {
+                        r.insert(("visible-card", index), children[0]);
+                    });
+                })
+            };
+            return wrapper;
+        }
         // GPUI positions a drag view relative to the original grab point.
         // Keep the label next to the pointer even when grabbed at the far right.
         div()
@@ -49,11 +75,42 @@ impl Render for Floating {
 }
 
 pub(super) struct Preview {
+    pub(super) focus: FocusHandle,
     drag: Drag,
     original: Vec<Bounds<Pixels>>,
     scroll: ScrollHandle,
     start_offset: Pixels,
     target: Option<usize>,
+    slides: Vec<Slide>,
+    center_offset: Pixels,
+}
+
+// Layout can change instantly, while the card inside each slot slides from
+// its last visible position. Reversing mid-gesture starts from that position.
+struct Slide {
+    start: Pixels,
+    end: Pixels,
+    since: Instant,
+}
+impl Slide {
+    fn new(y: Pixels, now: Instant) -> Self {
+        Self {
+            start: y,
+            end: y,
+            since: now,
+        }
+    }
+    fn offset(&self, now: Instant) -> Pixels {
+        let elapsed = now.duration_since(self.since).as_secs_f32();
+        (self.start - self.end) * (1. - elapsed / 0.15).max(0.).powi(3)
+    }
+    fn move_to(&mut self, y: Pixels, now: Instant) {
+        if y != self.end {
+            self.start = self.end + self.offset(now);
+            self.end = y;
+            self.since = now;
+        }
+    }
 }
 
 fn destination(rows: &[Bounds<Pixels>], at: Point<Pixels>, queue: bool) -> Option<usize> {
@@ -76,13 +133,31 @@ fn destination(rows: &[Bounds<Pixels>], at: Point<Pixels>, queue: bool) -> Optio
 }
 
 impl Preview {
+    fn project(&mut self, at: Point<Pixels>, w: &mut Window) {
+        let target = self.locate(at);
+        let now = Instant::now();
+        if self.target != target && !self.slides.is_empty() {
+            let order = ordered_indices(self.slides.len(), target.map(|to| (self.drag.from, to)));
+            for (slot, index) in order.into_iter().enumerate() {
+                self.slides[index].move_to(self.original[slot].top(), now);
+            }
+        }
+        self.target = target;
+        if self.slides.iter().any(|s| s.offset(now).abs() > px(0.1)) {
+            w.request_animation_frame();
+        }
+    }
     fn locate(&self, point: Point<Pixels>) -> Option<usize> {
         if !self.scroll.bounds().contains(&point) {
             return None;
         }
         let mut pos = point;
-        pos.y += self.start_offset - self.scroll.offset().y;
-        destination(&self.original, pos, self.drag.scope.list.is_none())
+        pos.y += self.start_offset - self.scroll.offset().y + self.center_offset;
+        let queue = self.drag.scope.list.is_none();
+        if queue {
+            pos.y = pos.y.max(self.original.first()?.top());
+        }
+        destination(&self.original, pos, queue)
     }
     fn scroll_edge(&self, at: Point<Pixels>) -> bool {
         let viewport = self.scroll.bounds();
@@ -119,6 +194,7 @@ pub(super) struct SortList {
     scroll: ScrollHandle,
     bounds: Rc<RefCell<Vec<Bounds<Pixels>>>>,
     moving: Option<(usize, usize, Pixels)>,
+    offsets: Vec<Pixels>,
 }
 
 impl SortList {
@@ -150,23 +226,59 @@ impl SortList {
         element
             .cursor(CursorStyle::OpenHand)
             .on_drag(drag, move |data, offset, w, cx| {
-                let _ = weak.update(cx, |ui, cx| {
-                    let mut preview = Preview {
-                        drag: data.clone(),
-                        original: rows.borrow().clone(),
-                        start_offset: scroll.offset().y,
-                        scroll: scroll.clone(),
-                        target: None,
-                    };
-                    preview.target = preview.locate(w.mouse_position());
-                    ui.close_dropdown();
-                    ui.close_picker();
-                    ui.dragging = Some(preview);
-                    cx.notify();
-                });
+                let card = weak
+                    .update(cx, |ui, cx| {
+                        let original = rows.borrow().clone();
+                        let now = Instant::now();
+                        let source = original[index];
+                        let grab = ui
+                            .card_press
+                            .take()
+                            .filter(|at| source.contains(at))
+                            .unwrap_or_else(|| w.mouse_position());
+                        let queue = data.scope.list.is_none();
+                        let slides = if queue {
+                            original.iter().map(|b| Slide::new(b.top(), now)).collect()
+                        } else {
+                            vec![]
+                        };
+                        let mut preview = Preview {
+                            focus: cx.focus_handle(),
+                            drag: data.clone(),
+                            original,
+                            start_offset: scroll.offset().y,
+                            scroll: scroll.clone(),
+                            target: None,
+                            slides,
+                            center_offset: if queue {
+                                source.center().y - grab.y
+                            } else {
+                                px(0.)
+                            },
+                        };
+                        preview.project(w.mouse_position(), w);
+                        let card = queue.then(|| {
+                            (
+                                ui.profile().tasks[index].clone(),
+                                source.size,
+                                w.mouse_position() - grab,
+                            )
+                        });
+                        ui.close_dropdown();
+                        ui.close_picker();
+                        // Esc must reach the queue even if the previous text
+                        // editor disappeared when the task chooser closed.
+                        preview.focus.focus(w);
+                        ui.dragging = Some(preview);
+                        cx.notify();
+                        card
+                    })
+                    .ok()
+                    .flatten();
                 cx.new(|_| Floating {
                     drag: data.clone(),
                     offset,
+                    card,
                 })
             })
     }
@@ -208,22 +320,21 @@ impl SortList {
             .left_0()
             .size_full(),
         );
-        if let Some((from, to, height)) = self.moving
+        if let Some((from, _, height)) = self.moving
             && index == from
         {
-            return container.h(height).child(
-                row()
-                    .size_full()
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(rgb(p.accent))
-                    .bg(rgb(p.soft))
-                    .gap_2()
-                    .px_3()
-                    .child(div().h(px(2.)).flex_1().bg(rgb(p.accent)))
-                    .child(strong(format!("放到第 {} 项", to + 1), 12., p.accent).flex_none())
-                    .child(div().h(px(2.)).flex_1().bg(rgb(p.accent))),
-            );
+            return container.h(height).when(self.scope.list.is_some(), |r| {
+                r.rounded_lg().bg(rgb(p.tint))
+            });
+        }
+        if let Some(&offset) = self.offsets.get(index) {
+            #[cfg(feature = "ui-smoke")]
+            let container = container.on_children_prepainted(move |children, _, _| {
+                OBSERVED.with_borrow_mut(|r| {
+                    r.insert(("visible-card", index), children[1]);
+                });
+            });
+            return container.child(div().relative().top(offset).w_full().child(content));
         }
         container.child(content)
     }
@@ -236,21 +347,23 @@ impl Desktop {
             list: key.map(|k| (self.selected, k)),
             len,
         };
-        let moving = self
-            .dragging
-            .as_ref()
-            .filter(|m| m.drag.scope == scope)
-            .and_then(|m| {
-                Some((
-                    m.drag.from,
-                    m.target?,
-                    m.original.get(m.drag.from)?.size.height,
-                ))
-            });
+        let preview = self.dragging.as_ref().filter(|m| m.drag.scope == scope);
+        let now = Instant::now();
+        let offsets = preview.map_or_else(Vec::new, |m| {
+            m.slides.iter().map(|s| s.offset(now)).collect()
+        });
+        let moving = preview.and_then(|m| {
+            Some((
+                m.drag.from,
+                m.target?,
+                m.original.get(m.drag.from)?.size.height,
+            ))
+        });
         SortList {
             scope,
             palette: self.palette,
             moving,
+            offsets,
             scroll: if key.is_none() {
                 self.queue_scroll.clone()
             } else {
@@ -270,7 +383,7 @@ impl Desktop {
             if preview.scroll_edge(point) {
                 w.request_animation_frame();
             }
-            preview.target = preview.locate(point);
+            preview.project(point, w);
         }
     }
     pub(super) fn drop_item(&mut self, data: &Drag, w: &mut Window, cx: &mut Context<Self>) {
@@ -309,7 +422,22 @@ impl Desktop {
 
 #[cfg(test)]
 mod tests {
-    use super::{Bounds, destination, ordered_indices, point, px, size};
+    use super::{Bounds, Slide, destination, ordered_indices, point, px, size};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn reversing_a_slide_continues_from_the_visible_position() {
+        let now = Instant::now();
+        let mut slide = Slide::new(px(20.), now);
+        slide.move_to(px(80.), now);
+        assert_eq!(slide.end + slide.offset(now), px(20.));
+        let midway = now + Duration::from_millis(75);
+        let visible = slide.end + slide.offset(midway);
+        assert!(px(20.) < visible && visible < px(80.));
+        slide.move_to(px(20.), midway);
+        assert_eq!(slide.end + slide.offset(midway), visible);
+        assert_eq!(slide.offset(midway + Duration::from_millis(160)), px(0.));
+    }
 
     #[test]
     fn preview_indices_are_original_ids_in_drop_order() {

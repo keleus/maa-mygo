@@ -222,6 +222,12 @@ impl Desktop {
             let selected = i == self.selected && !self.adding_task;
             let task = task_card(t, selected, height, p)
                 .id(("task", i))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, e: &MouseDownEvent, _, _| {
+                        this.card_press = Some(e.position);
+                    }),
+                )
                 .cursor_pointer()
                 .hover(move |s| s.bg(rgb(p.tint)))
                 .child(toggle(format!("switch-{i}"), t.enabled, Act::Toggle(i), cx))
@@ -570,6 +576,9 @@ impl Render for Desktop {
             .text_color(rgb(p.ink))
             .text_size(px(14.))
             .font_family(".AppleSystemUIFont")
+            .when_some(self.dragging.as_ref(), |root, preview| {
+                root.track_focus(&preview.focus)
+            })
             .on_drag_move(cx.listener(|_, _: &DragMoveEvent<reorder::Drag>, _, cx| cx.notify()))
             .on_drop(cx.listener(|this, data: &reorder::Drag, w, cx| this.drop_item(data, w, cx)))
             .capture_key_down(cx.listener(|this, e: &KeyDownEvent, w, cx| {
