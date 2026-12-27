@@ -1,4 +1,5 @@
 //! Opt-in integration harness run by scripts/test-ui.sh with an isolated data directory.
+mod background;
 mod planning;
 use super::*;
 use gpui_component::input::{Enter, Escape, MoveDown, MoveUp};
@@ -39,7 +40,7 @@ enum Interaction {
 }
 use Interaction::*;
 
-pub(super) fn start(view: &Entity<Desktop>, window: &Window, cx: &mut App) {
+pub(super) fn start(view: &Entity<Desktop>, handle: AnyWindowHandle, cx: &mut App) {
     let Ok(suite) = std::env::var("MAA_MAC_SMOKE") else {
         return;
     };
@@ -47,9 +48,9 @@ pub(super) fn start(view: &Entity<Desktop>, window: &Window, cx: &mut App) {
         return;
     }
     let weak = view.downgrade();
-    let handle = window.window_handle();
     cx.spawn(async move |cx| {
         let result = match suite.as_str() {
+            "background" => background::run(&weak, handle, cx).await,
             "planning" => planning::run(&weak, handle, cx).await,
             _ => run(&weak, handle, cx, suite == "recruit").await,
         };
@@ -61,6 +62,11 @@ pub(super) fn start(view: &Entity<Desktop>, window: &Window, cx: &mut App) {
             });
         } else if let Err(error) = std::fs::write(home().join("passed"), "ok") {
             eprintln!("无法记录测试结果 · {error}");
+        } else if suite == "background" {
+            // This suite ends with the menu bar disabled. Closing the last
+            // window must now exit the process without a separate Quit.
+            let _ = cx.update(|app| app.dispatch_action(&menu::CloseWindow));
+            return;
         }
         // Leave GPUI's window and entity updates before asking AppKit to quit.
         let _ = cx.update(|app| app.quit());
@@ -329,7 +335,6 @@ async fn run(
             Click(Act::Choice("mode", "badge")),
             Click(Act::Choice("target", "#6")),
             Click(Act::Page(History)),
-            Click(Act::Run(Mode::Verify)),
         ]
     };
     let mut inspector = None;
@@ -648,46 +653,7 @@ async fn run(
         ensure!(task.kind == "Recruit" && task.params["recruit_limit"] == 2);
         return Ok(());
     }
-    for _ in 0..80 {
-        Timer::after(Duration::from_millis(250)).await;
-        let done = weak.update(cx, |ui, _| {
-            ui.service.active.is_none() && ui.service.waiting.is_empty()
-        })?;
-        if done {
-            break;
-        }
-    }
-    weak.update(cx, |ui, cx| -> Result<()> {
-        ensure!(
-            ui.service.active.is_none() && ui.service.waiting.is_empty(),
-            "等待后台任务结束超时"
-        );
-        ensure!(!ui.close_window(cx));
-        ui.status_bar
-            .as_ref()
-            .context("未创建菜单栏图标")?
-            .test_action();
-        Ok(())
-    })??;
-    Timer::after(Duration::from_millis(1050)).await;
-    handle.update(cx, |_, window, cx| {
-        weak.update(cx, |ui, cx| -> Result<()> {
-            ensure!(
-                !test_view(window)?
-                    .window()
-                    .context("找不到测试窗口")?
-                    .isVisible(),
-                "菜单栏唤醒了测试窗口"
-            );
-            ensure!(
-                ui.page == Timers,
-                "native menu did not reopen the timer page"
-            );
-            ui.dispatch(Act::Flag("bar", false), window, cx);
-            ensure!(ui.status_bar.is_none() && ui.can_close(cx));
-            Ok(())
-        })?
-    })??;
+    background::run(weak, handle, cx).await?;
     weak.update(cx, |ui, _| -> Result<()> {
         ensure!(
             !ui.service.error && ui.service.status.contains("参数已通过核心验证"),

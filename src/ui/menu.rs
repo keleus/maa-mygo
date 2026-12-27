@@ -15,31 +15,38 @@ actions!(
         ShowUpdates,
         SetupGuide,
         HideApp,
-        Minimize
+        Minimize,
+        CloseWindow
     ]
 );
 
-pub(super) fn install(view: &Entity<Desktop>, window: &Window, cx: &mut App) {
-    let handle = window.window_handle();
-    let target = view.downgrade();
-    cx.on_action(move |_: &Quit, cx| {
-        let _ = target.update(cx, |ui, cx| {
-            if ui.can_close(cx) {
-                cx.quit();
+// Keyboard actions arrive while GPUI is already updating the window.
+// Defer until that borrow ends and target only the originating window.
+fn with_window(cx: &mut App, action: impl FnOnce(&mut Window, &mut App) + 'static) {
+    if let Some(handle) = lifecycle::window(cx) {
+        cx.defer(move |cx| {
+            let _ = handle.update(cx, |_, window, cx| action(window, cx));
+        });
+    }
+}
+
+pub(super) fn install(cx: &mut App) {
+    cx.on_action(|_: &Quit, cx| cx.defer(|cx| status::handle(status::Event::Quit, cx)));
+    cx.on_action(|_: &HideApp, cx| cx.hide());
+    cx.on_action(|_: &Minimize, cx| with_window(cx, |w, _| w.minimize_window()));
+    cx.on_action(|_: &CloseWindow, cx| {
+        with_window(cx, |w, cx| {
+            if lifecycle::request_close(w, cx) {
+                w.remove_window();
             }
         });
     });
-    cx.on_action(|_: &HideApp, cx| cx.hide());
-    cx.on_action(move |_: &Minimize, cx| {
-        let _ = handle.update(cx, |_, w, _| w.minimize_window());
-    });
     macro_rules! bind {
         ($key:literal, $action:ident, $perform:expr) => {
-            let target = view.downgrade();
             cx.bind_keys([KeyBinding::new($key, $action, None)]);
-            cx.on_action(move |_: &$action, cx| {
-                let _ = handle.update(cx, |_, w, cx| {
-                    let _ = target.update(cx, |ui, cx| ui.dispatch($perform, w, cx));
+            cx.on_action(|_: &$action, cx| {
+                with_window(cx, |w, cx| {
+                    lifecycle::desktop(cx).update(cx, |ui, cx| ui.dispatch($perform, w, cx));
                 });
             });
         };
@@ -48,6 +55,7 @@ pub(super) fn install(view: &Entity<Desktop>, window: &Window, cx: &mut App) {
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("cmd-h", HideApp, None),
         KeyBinding::new("cmd-m", Minimize, None),
+        KeyBinding::new("cmd-w", CloseWindow, None),
     ]);
     bind!("cmd-s", Save, Act::Save);
     bind!("cmd-shift-r", RunQueue, Act::Run(Mode::Run));
@@ -86,6 +94,7 @@ pub(super) fn install(view: &Entity<Desktop>, window: &Window, cx: &mut App) {
         Menu {
             name: "窗口".into(),
             items: vec![
+                MenuItem::action("关闭窗口", CloseWindow),
                 MenuItem::action("最小化", Minimize),
                 MenuItem::separator(),
                 MenuItem::action("任务队列", ShowQueue),
@@ -96,16 +105,28 @@ pub(super) fn install(view: &Entity<Desktop>, window: &Window, cx: &mut App) {
     ]);
 }
 impl Desktop {
-    pub(super) fn can_close(&mut self, cx: &mut Context<Self>) -> bool {
+    pub(super) fn save_before_close(&mut self, cx: &mut Context<Self>) -> bool {
         if let Err(e) = self.flush(cx) {
             self.notice = Some(format!("{e:#}"));
             cx.notify();
             return false;
         }
-        if self.service.active.is_some()
-            && self.notice.as_deref() != Some("后台任务仍在进行，再次关闭将中止任务并退出。")
+        true
+    }
+
+    pub(super) fn can_quit(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.save_before_close(cx) {
+            return false;
+        }
+        let warning = if self.status_bar.is_some() {
+            "后台仍有任务，再次选择「退出 MaaMac」或按 ⌘Q 将中止任务并退出。"
+        } else {
+            "后台仍有任务，再次关闭窗口或按 ⌘Q 将中止任务并退出。"
+        };
+        if (self.service.active.is_some() || !self.service.waiting.is_empty())
+            && self.notice.as_deref() != Some(warning)
         {
-            self.notice = Some("后台任务仍在进行，再次关闭将中止任务并退出。".into());
+            self.notice = Some(warning.into());
             cx.notify();
             return false;
         }

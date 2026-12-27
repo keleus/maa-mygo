@@ -4,6 +4,7 @@ mod device;
 mod dropdown;
 mod editor;
 mod guide;
+mod lifecycle;
 mod menu;
 mod pages;
 mod profile;
@@ -33,6 +34,7 @@ use gpui_component::{
     switch::Switch,
 };
 use gpui_component_assets::Assets;
+pub use lifecycle::start;
 use recognition::Tool;
 use serde_json::json;
 use std::{collections::HashMap, time::Duration};
@@ -139,6 +141,7 @@ struct Desktop {
     queue_scroll: ScrollHandle,
     inspector_scroll: ScrollHandle,
     status_bar: Option<status::Bar>,
+    next_tick: gpui::Task<()>,
     index: crate::data::Index,
     picker: stages::Picker,
     inspector_tab: usize,
@@ -170,98 +173,12 @@ fn theme(dark: bool) -> ThemeMode {
         ThemeMode::Light
     }
 }
-pub fn start(settings: Settings, service: Service) {
-    Application::new().with_assets(Assets).run(move |cx| {
-        let hidden = model::background_test();
-        if hidden {
-            use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
-            let mtm = objc2_foundation::MainThreadMarker::new().expect("AppKit main thread");
-            let app = NSApplication::sharedApplication(mtm);
-            assert!(app.setActivationPolicy(NSApplicationActivationPolicy::Accessory));
-        }
-        gpui_component::init(cx);
-        Theme::change(theme(settings.dark), None, cx);
-        Theme::global_mut(cx).colors.primary = rgb(0x088777).into();
-        let bounds = Bounds::centered(None, size(px(1160.), px(774.)), cx);
-        let options = WindowOptions {
-            show: !hidden,
-            focus: !hidden,
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            window_min_size: Some(size(px(960.), px(620.))),
-            titlebar: Some(TitlebarOptions {
-                title: Some("MaaMac".into()),
-                appears_transparent: true,
-                traffic_light_position: Some(point(px(20.), px(20.))),
-            }),
-            ..Default::default()
-        };
-        cx.open_window(options, |window, cx| {
-            let handle = window.window_handle();
-            let view = cx.new(|cx| Desktop::new(settings, service, handle, cx));
-            view.update(cx, |_, cx| {
-                cx.observe_window_activation(window, |ui, window, cx| {
-                    if window.is_window_active() && ui.settings.onboarding == Step::Permissions {
-                        ui.refresh_permissions();
-                        cx.notify();
-                    }
-                })
-                .detach();
-            });
-            menu::install(&view, window, cx);
-            #[cfg(feature = "ui-smoke")]
-            smoke::start(&view, window, cx);
-            let weak = view.downgrade();
-            window.on_window_should_close(cx, move |_, cx| {
-                weak.update(cx, |ui, cx| ui.close_window(cx))
-                    .unwrap_or(true)
-            });
-            cx.new(|cx| Root::new(view, window, cx))
-        })
-        .expect("无法创建窗口");
-        cx.on_window_closed(|cx| {
-            if cx.windows().is_empty() {
-                cx.quit();
-            }
-        })
-        .detach();
-        if !hidden {
-            cx.activate(true);
-        }
-    });
-}
 impl Desktop {
-    fn new(
-        settings: Settings,
-        service: Service,
-        handle: AnyWindowHandle,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        cx.spawn(async move |weak, cx| {
-            loop {
-                Timer::after(Duration::from_millis(450)).await;
-                let Ok(event) = weak.update(cx, |ui, cx| {
-                    if ui.permissions.poll() {
-                        cx.notify();
-                    }
-                    if ui.service.tick(&mut ui.settings) {
-                        ui.sync_status();
-                        cx.notify();
-                    }
-                    ui.status_bar.as_ref().and_then(status::Bar::event)
-                }) else {
-                    break;
-                };
-                if let Some(event) = event {
-                    let _ = handle.update(cx, |_, w, cx| {
-                        let _ = weak.update(cx, |ui, cx| ui.handle_status_menu(event, w, cx));
-                    });
-                }
-            }
-        })
-        .detach();
+    fn new(settings: Settings, service: Service, cx: &mut Context<Self>) -> Self {
         let selected = usize::from(settings.current().tasks.len() > 1);
         let mut this = Self {
             status_bar: None,
+            next_tick: gpui::Task::ready(()),
             palette: Palette::new(settings.dark),
             index: Default::default(),
             picker: Default::default(),
@@ -294,10 +211,7 @@ impl Desktop {
             confirm: None,
             notice: None,
         };
-        if this.settings.onboarding == Step::Permissions {
-            this.refresh_permissions();
-        }
-        this.sync_status();
+        this.sync_status(cx);
         this
     }
     fn profile(&self) -> &Profile {
@@ -527,7 +441,7 @@ impl Desktop {
         {
             self.inspector_scroll = ScrollHandle::new();
         }
-        self.sync_status();
+        self.sync_status(cx);
         cx.notify();
     }
     fn apply(&mut self, act: Act, window: &mut Window, cx: &mut Context<Self>) -> Result<()> {
@@ -1042,7 +956,7 @@ impl Desktop {
                         && let Some(path) = paths.first()
                     {
                         let _ = weak.update(cx, |ui, cx| {
-                            if let Err(e) = ui.import(path) {
+                            if let Err(e) = ui.import(path, cx) {
                                 ui.notice = Some(format!("{e:#}"));
                             }
                             cx.notify();
@@ -1222,12 +1136,12 @@ impl Desktop {
         self.reset_fields();
         Ok(())
     }
-    fn import(&mut self, path: &std::path::Path) -> Result<()> {
+    fn import(&mut self, path: &std::path::Path, cx: &App) -> Result<()> {
         let (next, note) = crate::import::load(&self.settings, path)?;
         next.save(&home())?;
         self.use_profiles(next);
         self.service.log(note);
-        self.sync_status();
+        self.sync_status(cx);
         Ok(())
     }
 }

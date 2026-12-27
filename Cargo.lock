@@ -3370,6 +3370,7 @@ dependencies = [
  "gpui",
  "gpui-component",
  "gpui-component-assets",
+ "libc",
  "libloading",
  "objc2",
  "objc2-app-kit",

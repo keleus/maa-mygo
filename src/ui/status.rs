@@ -1,7 +1,7 @@
 //! AppKit owns the native menu. Its target only posts events and never re-enters GPUI.
-use super::{Act, Desktop, History, Job, Mode, Timers};
+use super::{Act, Desktop, History, Job, Mode, Step, Timers, lifecycle};
 use block2::RcBlock;
-use gpui::{Context, Window};
+use gpui::{App, AsyncApp};
 use objc2::{
     DefinedClass, MainThreadOnly, define_class, msg_send, rc::Retained, runtime::Bool, sel,
 };
@@ -10,7 +10,6 @@ use objc2_app_kit::{
     NSSquareStatusItemLength, NSStatusBar, NSStatusItem,
 };
 use objc2_foundation::{MainThreadMarker, NSObject, NSPoint, NSRect, NSSize, NSString};
-use std::sync::mpsc::{self, Receiver, Sender};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Event {
@@ -74,14 +73,18 @@ define_class!(
     // run on the main thread and the ivars live until after the status item is removed.
     #[unsafe(super = NSObject)]
     #[thread_kind = MainThreadOnly]
-    #[ivars = Sender<Event>]
+    #[ivars = AsyncApp]
     struct MaaMacStatusTarget;
 
     impl MaaMacStatusTarget {
         #[unsafe(method(maaMacAction:))]
         fn action(&self, item: &NSMenuItem) {
-            if let Some((event,_)) = ACTIONS.get(item.tag() as usize) {
-                let _ = self.ivars().send(*event);
+            if let Some(&(event, _)) = ACTIONS.get(item.tag() as usize) {
+                // Leave AppKit's menu callback before touching GPUI. This
+                // also wakes an idle application without polling the menu.
+                self.ivars().spawn(async move |cx| {
+                    let _ = cx.update(|cx| handle(event, cx));
+                }).detach();
             }
         }
     }
@@ -92,17 +95,15 @@ pub(super) struct Bar {
     idle_icon: Retained<NSImage>,
     busy_icon: Retained<NSImage>,
     _target: Retained<MaaMacStatusTarget>,
-    rx: Receiver<Event>,
     current: Retained<NSMenuItem>,
     next: Retained<NSMenuItem>,
     buttons: Vec<Retained<NSMenuItem>>,
 }
 
 impl Bar {
-    fn new() -> Self {
+    fn new(cx: &App) -> Self {
         let mtm = MainThreadMarker::new().expect("AppKit must use the main thread");
-        let (tx, rx) = mpsc::channel();
-        let target = MaaMacStatusTarget::alloc(mtm).set_ivars(tx);
+        let target = MaaMacStatusTarget::alloc(mtm).set_ivars(cx.to_async());
         // SAFETY: NSObject's init returns an initialized instance of the subclass.
         let target: Retained<MaaMacStatusTarget> = unsafe { msg_send![super(target), init] };
         let item = NSStatusBar::systemStatusBar().statusItemWithLength(NSSquareStatusItemLength);
@@ -140,16 +141,11 @@ impl Bar {
             idle_icon: status_icon(false),
             busy_icon: status_icon(true),
             _target: target,
-            rx,
             current,
             next,
             buttons,
         }
     }
-    pub(super) fn event(&self) -> Option<Event> {
-        self.rx.try_recv().ok()
-    }
-
     #[cfg(feature = "ui-smoke")]
     pub(super) fn test_action(&self) {
         let mtm = MainThreadMarker::new().unwrap();
@@ -174,21 +170,28 @@ impl Drop for Bar {
 }
 
 impl Desktop {
-    pub(super) fn sync_status(&mut self) {
+    pub(super) fn sync_status(&mut self, cx: &App) {
         if !self.settings.menu_bar {
             self.status_bar = None;
             return;
         }
-        let bar = self.status_bar.get_or_insert_with(Bar::new);
+        let bar = self.status_bar.get_or_insert_with(|| Bar::new(cx));
         let now = chrono::Local::now();
         let busy = self.service.active.is_some();
         let profile = self.settings.current();
         let name = &profile.name;
-        let text = self
-            .service
-            .active
-            .as_ref()
-            .map_or_else(|| format!("当前配置 · {name}"), Job::title);
+        let text = if let Some(job) = &self.service.active {
+            job.title()
+        } else if let Some(job) = self.service.waiting.front() {
+            format!("已排队 · {}", job.title())
+        } else if self.service.error {
+            format!(
+                "出错 · {}",
+                self.service.status.chars().take(48).collect::<String>()
+            )
+        } else {
+            format!("当前配置 · {name}")
+        };
         let upcoming = self.settings.next(now).map_or_else(
             || "未启用定时".into(),
             |(at, p)| format!("下次 {} · {p}", at.format("%m-%d %H:%M")),
@@ -206,7 +209,8 @@ impl Desktop {
                 Event::Run => {
                     button.setEnabled(
                         !busy
-                            && self.settings.onboarding == super::Step::Complete
+                            && self.service.waiting.is_empty()
+                            && self.settings.onboarding == Step::Complete
                             && self.service.installed.active.ready()
                             && profile.enabled_count() > 0,
                     );
@@ -217,45 +221,62 @@ impl Desktop {
             }
         }
     }
-    pub(super) fn handle_status_menu(
-        &mut self,
-        event: Event,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match event {
-            Event::Show => (),
-            Event::Plans => self.dispatch(Act::Page(Timers), window, cx),
-            Event::History => self.dispatch(Act::Page(History), window, cx),
-            Event::Run => self.dispatch(Act::Run(Mode::Run), window, cx),
-            Event::Stop => self.dispatch(Act::Stop, window, cx),
-            Event::Quit => {
-                if self.can_close(cx) {
-                    cx.quit();
+}
+
+// Navigation needs a window. Running, stopping and quitting must also work
+// when the entire window (including its GPUI root) has been released.
+pub(super) fn handle(event: Event, cx: &mut App) {
+    let view = lifecycle::desktop(cx);
+    let page = match event {
+        Event::Show => None,
+        Event::Plans => Some(Timers),
+        Event::History => Some(History),
+        Event::Quit => {
+            if view.update(cx, |ui, cx| ui.can_quit(cx)) {
+                cx.quit();
+                return;
+            }
+            // Make a validation error or the running-job warning visible.
+            None
+        }
+        Event::Run | Event::Stop => {
+            if let Some(handle) = lifecycle::window(cx) {
+                let action = if event == Event::Run {
+                    Act::Run(Mode::Run)
+                } else {
+                    Act::Stop
+                };
+                let _ = handle.update(cx, |_, w, cx| {
+                    view.update(cx, |ui, cx| ui.dispatch(action, w, cx));
+                });
+                if view.read(cx).notice.is_none() {
                     return;
                 }
+            } else {
+                view.update(cx, |ui, cx| {
+                    if event == Event::Stop {
+                        ui.service.cancel();
+                    } else if ui.settings.onboarding == Step::Complete
+                        && ui.service.active.is_none()
+                        && ui.service.waiting.is_empty()
+                    {
+                        let job = Job::Run(Box::new(ui.profile().clone()), Mode::Run);
+                        if let Err(e) = ui.service.enqueue(job) {
+                            ui.service.fail(format!("启动失败 · {e:#}"));
+                        }
+                    }
+                    ui.sync_status(cx);
+                    ui.schedule_tick(cx);
+                });
+                return;
             }
+            None
         }
-        if !crate::model::background_test()
-            && (!matches!(event, Event::Run | Event::Stop) || self.notice.is_some())
-        {
-            cx.activate(true);
-            window.activate_window();
-        }
-    }
-    pub(super) fn close_window(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.status_bar.is_none() {
-            return self.can_close(cx);
-        }
-        if let Err(e) = self.flush(cx) {
-            self.notice = Some(format!("{e:#}"));
-            cx.notify();
-        } else {
-            self.sync_status();
-            if !crate::model::background_test() {
-                cx.defer(|cx| cx.hide());
-            }
-        }
-        false
+    };
+    if let Err(e) = lifecycle::show_window(page, cx) {
+        view.update(cx, |ui, cx| {
+            ui.service.fail(format!("无法打开窗口 · {e:#}"));
+            ui.sync_status(cx);
+        });
     }
 }

@@ -7,7 +7,7 @@ from test_support import isolated_test
 
 binary = Path(__file__).resolve().parents[1] / "target/debug/maa-mac"
 suite = sys.argv[1]
-with isolated_test(runtime=suite == "full") as (folder, env):
+with isolated_test(runtime=suite in ("full", "background")) as (folder, env):
     (folder / "settings.json").write_text(json.dumps({"auto_resource": False, "auto_core": False}))
     (folder / ".ui-test").touch()
     if suite == "full":

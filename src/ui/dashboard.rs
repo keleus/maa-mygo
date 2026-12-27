@@ -499,7 +499,9 @@ impl Render for Desktop {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette;
         self.update_drag(window, cx);
-        self.index.reload(&self.service.installed.active);
+        if self.settings.onboarding != Step::Complete || matches!(self.page, Queue | Results) {
+            self.index.reload(&self.service.installed.active);
+        }
         if self.settings.onboarding != Step::Complete {
             return self.guide(window, cx);
         }

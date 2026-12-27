@@ -6,7 +6,7 @@ license = "AGPL-3.0-or-later"
 description = "An independent native macOS front end for MaaAssistantArknights"
 
 [features]
-ui-smoke = ["dep:raw-window-handle", "objc2-app-kit/NSEvent", "objc2-app-kit/NSWindow", "objc2-app-kit/NSGraphicsContext"]
+ui-smoke = ["dep:libc", "dep:raw-window-handle", "objc2-app-kit/NSEvent", "objc2-app-kit/NSWindow", "objc2-app-kit/NSGraphicsContext"]
 
 [dependencies]
 anyhow = "1"
@@ -31,6 +31,7 @@ debug = 0
 strip = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
+libc = { version = "0.2", optional = true }
 objc2 = "0.6.5"
 raw-window-handle = { version = "0.6", optional = true }
 objc2-vision = { version = "0.3.2", default-features = false, features = [
