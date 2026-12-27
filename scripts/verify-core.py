@@ -50,7 +50,7 @@ with isolated_test() as (folder, env):
         "times":0, "select":[], "confirm":[], "refresh":False,
         "force_refresh":False, "set_time":False, "expedite":False
     }, inherit=False)
-    for stage in ("Chernobog@Annihilation","LungmenOutskirts@Annihilation","LungmenDowntown@Annihilation"):
+    for stage in ("Annihilation","Chernobog@Annihilation","LungmenOutskirts@Annihilation","LungmenDowntown@Annihilation"):
         scenario(f"Fight · {stage}", "Fight", {"stage":stage,"times":1})
     scenario("Rogue · fast flight","Roguelike",{"theme":"BlackFlow","mode":0,"blackflow_flight":True})
     scenario("Rogue · preparation flight","Roguelike",{"theme":"BlackFlow","mode":30003,"blackflow_prep_flight":True,
