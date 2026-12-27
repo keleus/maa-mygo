@@ -528,6 +528,7 @@ impl Render for Desktop {
         if let Some(note) = &self.notice
             && self.shift_editor.is_none()
             && self.profile_draft.is_none()
+            && self.timer_tasks.is_none()
         {
             main = main.child(
                 row()
@@ -601,6 +602,9 @@ impl Render for Desktop {
             })
             .when_some(self.profile_draft.as_ref(), |root, draft| {
                 root.child(draft.render(self, cx))
+            })
+            .when_some(self.timer_tasks.as_ref(), |root, picker| {
+                root.child(picker.render(self, window, cx))
             })
     }
 }

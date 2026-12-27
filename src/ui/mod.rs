@@ -14,6 +14,7 @@ mod shift;
 mod smoke;
 mod stages;
 mod status;
+mod timer_tasks;
 mod tools;
 mod widgets;
 use crate::{
@@ -86,6 +87,9 @@ enum Act {
     Choice(&'static str, &'static str),
     Pick(String),
     Timer,
+    TimerTasks(usize),
+    TimerTask(uuid::Uuid),
+    AllTasks,
     RemoveTimer(usize),
     Day(usize, usize),
     TaskDay(usize),
@@ -140,6 +144,8 @@ struct Desktop {
     inspector_tab: usize,
     shift_editor: Option<shift::Editor>,
     profile_draft: Option<profile::Draft>,
+    timer_tasks: Option<timer_tasks::Selection>,
+    timers_scroll: ScrollHandle,
     dropdown: dropdown::Dropdown,
     recruit_tags: Vec<String>,
     emulator: Option<&'static str>,
@@ -262,6 +268,8 @@ impl Desktop {
             inspector_tab: 0,
             shift_editor: None,
             profile_draft: None,
+            timer_tasks: None,
+            timers_scroll: ScrollHandle::new(),
             dropdown: Default::default(),
             recruit_tags: vec![],
             emulator: None,
@@ -315,6 +323,7 @@ impl Desktop {
     ) -> Result<()> {
         ensure!(self.shift_editor.is_none(), "请先保存或取消排班时段编辑");
         ensure!(self.profile_draft.is_none(), "请先完成或取消新建配置");
+        ensure!(self.timer_tasks.is_none(), "请先保存或取消定时任务选择");
         let mut next = self.settings.clone();
         let mut changed = false;
         for (key, (state, original)) in &self.inputs {
@@ -537,6 +546,9 @@ impl Desktop {
         }
         if matches!(act, Act::Shift(_)) || self.shift_editor.is_some() && act != Act::Stop {
             return self.shift_action(act, window, cx);
+        }
+        if self.timer_tasks.is_some() && act != Act::Stop {
+            return self.timer_action(act);
         }
         if act == Act::NewProfile || self.profile_draft.is_some() && act != Act::Stop {
             return self.profile_action(act, window, cx);
@@ -809,13 +821,12 @@ impl Desktop {
                 self.raw = false;
             }
             Act::Duplicate => {
-                let mut task = p.tasks[selection].clone();
-                task.enabled = false;
+                let task = p.tasks[selection].duplicate();
                 selection += 1;
                 p.tasks.insert(selection, task);
             }
             Act::Remove => {
-                p.tasks.remove(selection);
+                p.remove_task(selection);
                 selection = selection.min(p.tasks.len().saturating_sub(1));
                 self.raw = false;
             }
@@ -911,13 +922,27 @@ impl Desktop {
                     }
                 }
             }
-            Act::Timer => p.timers.push(model::Timer::new("18:00")),
+            Act::Timer => {
+                let time = [8, 12, 18]
+                    .into_iter()
+                    .chain(0..24)
+                    .map(|h| format!("{h:02}:00"))
+                    .find(|time| p.timers.iter().all(|t| t.time != *time))
+                    .unwrap_or_else(|| "08:00".into());
+                p.timers.push(model::Timer::new(&time));
+                self.timers_scroll.scroll_to_item(p.timers.len());
+            }
+            Act::TimerTasks(i) => {
+                let timer = p.timers.get(i).context("该定时已删除")?;
+                self.timer_tasks = Some(timer_tasks::Selection::new(i, timer, window, cx));
+                save = false;
+            }
             Act::RemoveTimer(i) => {
                 p.timers.remove(i);
             }
             Act::Enable(i) => {
                 if !p.timers[i].enabled {
-                    p.check_run()?;
+                    p.check_timer(&p.timers[i])?;
                 }
                 p.timers[i].enabled = !p.timers[i].enabled;
             }

@@ -107,6 +107,7 @@ impl Desktop {
         self.inspector_tab = 0;
         self.recruit_tags.clear();
         self.queue_scroll = ScrollHandle::new();
+        self.timers_scroll = ScrollHandle::new();
         self.inspector_scroll = ScrollHandle::new();
         self.reset_fields();
     }

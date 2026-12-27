@@ -199,6 +199,14 @@ impl Desktop {
                         }));
                     // Padding and borders stay inside equal, zero-basis columns.
                     let column = div().flex_1().min_w_0().child(tile);
+                    #[cfg(feature = "ui-smoke")]
+                    let column = if let Act::Add(key) = entry.action {
+                        column.on_children_prepainted(move |boxes, _, _| {
+                            TILES.with_borrow_mut(|tiles| tiles.insert(key, boxes[0]));
+                        })
+                    } else {
+                        column
+                    };
                     line = line.child(column);
                 }
                 if pair.len() == 1 {
@@ -281,6 +289,18 @@ impl Desktop {
                     ),
             )
     }
+}
+
+#[cfg(feature = "ui-smoke")]
+thread_local! {
+    static TILES: std::cell::RefCell<HashMap<&'static str, Bounds<Pixels>>> = Default::default();
+}
+
+#[cfg(feature = "ui-smoke")]
+pub(super) fn tile(kind: &str) -> Result<Bounds<Pixels>> {
+    TILES
+        .with_borrow(|tiles| tiles.get(kind).copied())
+        .with_context(|| format!("没有绘制 {kind} 卡片"))
 }
 
 #[cfg(test)]

@@ -33,34 +33,21 @@ impl Desktop {
             Queue => unreachable!(),
             Results => body.child(self.result_page(window, cx)),
             Timers => {
-                let mut body = body.child(
-                    card(p)
-                        .child(
-                            title_line(
-                                "当前配置的定时",
-                                "使用 Mac 本地时间。程序需保持运行，休眠或退出时错过的计划不补跑。",
-                                p,
-                            )
-                            .child(primary(
-                                "add-timer",
-                                "＋ 新增时间",
-                                Act::Timer,
-                                p,
-                                cx,
-                            )),
-                        )
-                        .child(divider(p))
-                        .child(pair("当前配置", &profile.name, p))
-                        .child(pair(
-                            "下次运行",
-                            &self
-                                .settings
-                                .next(chrono::Local::now())
-                                .map_or("全部配置均无计划".into(), |(d, n)| {
-                                    format!("{}  ·  {n}", d.format("%Y-%m-%d  %H:%M"))
-                                }),
+                let mut body = body.track_scroll(&self.timers_scroll).child(
+                    card(p).child(
+                        title_line(
+                            "当前配置的定时",
+                            "每个时间可单独选择任务。按 Mac 本地时间触发，休眠或退出期间不补跑。",
                             p,
+                        )
+                        .child(primary(
+                            "add-timer",
+                            "＋ 新增时间",
+                            Act::Timer,
+                            p,
+                            cx,
                         )),
+                    ),
                 );
                 for (i, t) in profile.timers.iter().enumerate() {
                     let mut days = row().gap_1p5();
@@ -101,25 +88,58 @@ impl Desktop {
                                         cx,
                                     )),
                             )
-                            .child(txt(
-                                t.next(chrono::Local::now()).map_or(
-                                    "未启用 · 点击开关开始定时".into(),
-                                    |n| {
-                                        format!(
-                                            "下次  {}  ·  {} 项任务",
-                                            n.format("%m 月 %d 日  %H:%M"),
-                                            profile.enabled_count()
+                            .child(
+                                row()
+                                    .gap_2()
+                                    .child(
+                                        icon(I::GalleryVerticalEnd, 15.).text_color(rgb(p.muted)),
+                                    )
+                                    .child(
+                                        strong(
+                                            timer_tasks::summary(&profile, t),
+                                            13.,
+                                            if profile.has_tasks_for(t) {
+                                                p.ink
+                                            } else {
+                                                p.danger
+                                            },
                                         )
-                                    },
-                                ),
-                                12.,
-                                p.muted,
-                            )),
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate(),
+                                    )
+                                    .child(txt(
+                                        if t.enabled && !profile.has_tasks_for(t) {
+                                            "无可执行任务".into()
+                                        } else {
+                                            t.next(chrono::Local::now())
+                                                .map_or("未启用".into(), |n| {
+                                                    format!("下次 {}", n.format("%m/%d  %H:%M"))
+                                                })
+                                        },
+                                        12.,
+                                        p.muted,
+                                    ))
+                                    .child(
+                                        button(
+                                            format!("task-scope-{i}"),
+                                            "选择任务",
+                                            Act::TimerTasks(i),
+                                            p,
+                                            cx,
+                                        )
+                                        .h(px(28.))
+                                        .px_2()
+                                        .text_size(px(12.5))
+                                        .text_color(rgb(p.accent))
+                                        .bg(rgb(p.soft)),
+                                    ),
+                            ),
                     );
                 }
                 let mut overview = card(p).child(section(
                     "所有配置",
-                    "默认按配置顺序执行，同一配置同一分钟只运行一次。点击配置名切换。",
+                    "点击配置名可切换。同一配置在同一分钟触发的任务会合并，按队列顺序各执行一次。",
                     p,
                 ));
                 for (i, other) in self.settings.profiles.iter().enumerate() {
@@ -147,7 +167,12 @@ impl Desktop {
                             )
                         };
                         r = r.child(pill(
-                            format!("{days}  {}{}", t.time, if t.once { " · 一次" } else { "" }),
+                            format!(
+                                "{days}  {}{} · {} 项",
+                                t.time,
+                                if t.once { " · 一次" } else { "" },
+                                other.tasks.iter().filter(|task| t.includes(task)).count()
+                            ),
                             p,
                         ));
                     }

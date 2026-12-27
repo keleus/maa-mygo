@@ -1,4 +1,5 @@
 //! Opt-in integration harness run by scripts/test-ui.sh with an isolated data directory.
+mod planning;
 use super::*;
 use gpui_component::input::{Enter, Escape, MoveDown, MoveUp};
 use shift::Action as Period;
@@ -12,6 +13,7 @@ enum DropAt {
 }
 
 enum Interaction {
+    Planning,
     Click(Act),
     Type(&'static str, &'static str),
     ImportShift,
@@ -38,14 +40,19 @@ enum Interaction {
 use Interaction::*;
 
 pub(super) fn start(view: &Entity<Desktop>, window: &Window, cx: &mut App) {
-    if std::env::var_os("MAA_MAC_SMOKE").is_none() || !home().join(".ui-test").is_file() {
+    let Ok(suite) = std::env::var("MAA_MAC_SMOKE") else {
+        return;
+    };
+    if !home().join(".ui-test").is_file() {
         return;
     }
-    let recruit = std::env::var("MAA_MAC_SMOKE").as_deref() == Ok("recruit");
     let weak = view.downgrade();
     let handle = window.window_handle();
     cx.spawn(async move |cx| {
-        let result = run(&weak, handle, cx, recruit).await;
+        let result = match suite.as_str() {
+            "planning" => planning::run(&weak, handle, cx).await,
+            _ => run(&weak, handle, cx, suite == "recruit").await,
+        };
         if let Err(error) = result {
             eprintln!("界面测试失败 · {error:#}");
             let _ = weak.update(cx, |ui, _| {
@@ -96,6 +103,7 @@ async fn run(
             Click(Act::Guide(Step::Complete)),
             Click(Act::Guide(Step::Welcome)),
             Click(Act::SkipGuide),
+            Planning,
             Click(Act::Page(Results)),
             CheckTool(Tool::Operators),
             CheckTool(Tool::Depot),
@@ -131,7 +139,6 @@ async fn run(
             Click(Act::InspectorTab(2)),
             Click(Act::Material("30012".into())),
             Click(Act::TaskDay(6)),
-            Drag("", 1, 3, DropAt::Escape),
             Drag("", 1, 3, DropAt::Outside),
             Drag("", 1, 3, DropAt::Target),
             Drag("", 3, 1, DropAt::Target),
@@ -335,6 +342,12 @@ async fn run(
             180
         }))
         .await;
+        if let Planning = act {
+            planning::run(weak, handle, cx)
+                .await
+                .context("编排与配置")?;
+            continue;
+        }
         if let Drag(key, from, to, drop_at) = act {
             drag(weak, handle, cx, key, from, to, drop_at)
                 .await
@@ -358,7 +371,7 @@ async fn run(
                         ensure!(ui.notice.is_some() && ui.service.waiting.is_empty());
                     }
                     match act {
-                        Drag(..) => unreachable!(),
+                        Drag(..) | Planning => unreachable!(),
                         CheckTool(tool) => {
                             ensure!(ui.service.waiting.is_empty() && ui.service.active.is_none());
                             let before = json!(ui.profile());

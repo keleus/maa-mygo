@@ -3,7 +3,7 @@ use chrono::{DateTime, Datelike, Duration, Local, NaiveDate, NaiveTime, Timelike
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    collections::HashSet,
+    collections::{BTreeSet, HashMap, HashSet},
     fs,
     io::Write,
     path::{Path, PathBuf},
@@ -76,6 +76,8 @@ pub fn write_json(path: &Path, data: &impl Serialize) -> Result<()> {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Task {
+    #[serde(default = "Uuid::new_v4")]
+    pub id: Uuid,
     pub kind: String,
     pub enabled: bool,
     pub params: Value,
@@ -98,11 +100,19 @@ impl Task {
     }
     fn with_params(kind: &str, enabled: bool, params: Value) -> Self {
         Self {
+            id: Uuid::new_v4(),
             kind: kind.into(),
             enabled,
             params,
             name: String::new(),
             days: every_day(),
+        }
+    }
+    pub fn duplicate(&self) -> Self {
+        Self {
+            id: Uuid::new_v4(),
+            enabled: false,
+            ..self.clone()
         }
     }
     pub fn title(&self) -> String {
@@ -234,6 +244,10 @@ pub struct Timer {
     pub once: bool,
     #[serde(default)]
     pub last: Option<NaiveDate>,
+    // Missing on legacy timers. An empty explicit selection must never
+    // broaden into "all" when its last task is removed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_ids: Option<BTreeSet<Uuid>>,
 }
 
 impl Timer {
@@ -244,7 +258,15 @@ impl Timer {
             days: [true; 7],
             once: false,
             last: None,
+            task_ids: None,
         }
+    }
+    pub fn includes(&self, task: &Task) -> bool {
+        task.enabled
+            && self
+                .task_ids
+                .as_ref()
+                .is_none_or(|ids| ids.contains(&task.id))
     }
     pub fn valid(&self) -> Result<()> {
         let t = NaiveTime::parse_from_str(&self.time, "%H:%M")
@@ -476,11 +498,54 @@ impl Profile {
         let mut copy = self.clone();
         copy.id = Uuid::new_v4();
         copy.name = name;
+        let mut ids = HashMap::new();
+        for task in &mut copy.tasks {
+            let old = task.id;
+            task.id = Uuid::new_v4();
+            ids.insert(old, task.id);
+        }
         for t in &mut copy.timers {
             t.enabled = false;
             t.last = None;
+            if let Some(selected) = &mut t.task_ids {
+                *selected = selected
+                    .iter()
+                    .filter_map(|id| ids.get(id).copied())
+                    .collect();
+            }
         }
         copy
+    }
+    pub fn remove_task(&mut self, index: usize) {
+        let id = self.tasks.remove(index).id;
+        for timer in &mut self.timers {
+            if let Some(ids) = &mut timer.task_ids
+                && ids.remove(&id)
+                && ids.is_empty()
+            {
+                timer.enabled = false;
+            }
+        }
+    }
+    pub fn has_tasks_for(&self, timer: &Timer) -> bool {
+        self.tasks.iter().any(|task| timer.includes(task))
+    }
+    // Traverse the queue once, so simultaneous timers keep user order and
+    // overlapping selections run only once. Never edit the persisted queue.
+    fn scheduled_run(&self, timers: &[&Timer]) -> Self {
+        let mut job = self.clone();
+        job.timers.clear();
+        job.tasks
+            .retain(|task| timers.iter().any(|timer| timer.includes(task)));
+        job
+    }
+    pub fn check_timer(&self, timer: &Timer) -> Result<()> {
+        timer.valid()?;
+        ensure!(
+            self.has_tasks_for(timer),
+            "请为此定时选择至少一项已启用的任务"
+        );
+        self.scheduled_run(&[timer]).check_run()
     }
     pub fn enabled_count(&self) -> usize {
         self.tasks.iter().filter(|t| t.enabled).count()
@@ -492,8 +557,17 @@ impl Profile {
         let when = now + Duration::minutes(i64::from(self.reminder_minutes));
         self.timers
             .iter()
-            .any(|t| t.due(when))
+            .any(|t| t.due(when) && self.has_tasks_for(t))
             .then(|| format!("{} 将在 {} 运行", self.name, when.format("%H:%M")))
+    }
+    pub(crate) fn validate_task_ids(&self) -> Result<()> {
+        let mut ids = HashSet::new();
+        ensure!(
+            self.tasks.iter().all(|t| ids.insert(t.id)),
+            "配置「{}」中有重复的任务 ID",
+            self.name
+        );
+        Ok(())
     }
     pub fn validate(&self) -> Result<()> {
         ensure!(!self.name.trim().is_empty(), "配置名称不能为空");
@@ -503,6 +577,7 @@ impl Profile {
         for timer in &self.timers {
             timer.valid()?;
         }
+        self.validate_task_ids()?;
         for task in &self.tasks {
             ensure!(
                 task.days.contains(&true),
@@ -722,18 +797,21 @@ impl Settings {
         let mut next = self.clone();
         let mut jobs = vec![];
         for p in &mut next.profiles {
-            let mut due = false;
+            let due: Vec<_> = p.timers.iter().filter(|t| t.due(now)).collect();
+            if due.is_empty() {
+                continue;
+            }
+            let job = p.scheduled_run(&due);
             for t in &mut p.timers {
                 if t.due(now) {
                     t.last = Some(now.date_naive());
                     if t.once {
                         t.enabled = false;
                     }
-                    due = true;
                 }
             }
-            if due {
-                jobs.push(p.clone());
+            if !job.tasks.is_empty() {
+                jobs.push(job);
             }
         }
         next.save(dir)?;
@@ -746,6 +824,7 @@ impl Settings {
             .flat_map(|p| {
                 p.timers
                     .iter()
+                    .filter(move |t| p.has_tasks_for(t))
                     .filter_map(move |t| t.next(now).map(|n| (n, p.name.as_str())))
             })
             .min_by_key(|j| j.0)

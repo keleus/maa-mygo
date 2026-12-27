@@ -652,6 +652,7 @@ fn new_cards_are_off_and_do_not_copy_the_starter_examples() {
         let draft = Task::draft(spec.kind);
         assert!(!draft.enabled && draft.name.is_empty());
         assert_eq!(draft.days, [true; 7]);
+        assert_ne!(draft.id, Task::draft(spec.kind).id);
         for field in &spec.fields {
             if let Some(value) = draft.params.get(field.key) {
                 field.check(value).unwrap();
@@ -723,4 +724,188 @@ fn blank_profiles_keep_global_preferences_but_no_local_jobs_or_devices() {
     assert!(saved.dark && saved.menu_bar && !saved.prevent_sleep);
     assert!(saved.auto_core && !saved.auto_resource && saved.update_hours == 14);
     assert_eq!(saved.core_channel, crate::update::Channel::Beta);
+}
+
+fn at_hour(hour: u32) -> chrono::DateTime<Local> {
+    Local
+        .with_ymd_and_hms(2026, 12, 28, hour, 0, 4)
+        .single()
+        .unwrap()
+}
+fn scheduled(time: &str, tasks: Option<&[&Task]>) -> Timer {
+    let mut timer = Timer::new(time);
+    timer.enabled = true;
+    timer.task_ids = tasks.map(|tasks| tasks.iter().map(|t| t.id).collect());
+    timer
+}
+
+#[test]
+fn three_daily_runs_can_target_all_then_infrast_then_all() {
+    let dir = crate::model::home();
+    let mut s = Settings::default();
+    let profile = s.current_mut();
+    let base = &profile.tasks[3];
+    profile.timers = vec![
+        scheduled("08:00", None),
+        scheduled("12:00", Some(&[base])),
+        scheduled("18:00", None),
+    ];
+    let original = json!(profile.tasks);
+    let all = ["StartUp", "Fight", "Recruit", "Infrast", "Award"];
+    for (hour, expected) in [(8, &all[..]), (12, &["Infrast"][..]), (18, &all[..])] {
+        let now = at_hour(hour);
+        let jobs = s.claim(now, &dir).unwrap();
+        assert_eq!(jobs.len(), 1);
+        let job = &jobs[0];
+        job.check_run().unwrap();
+        assert_eq!(job.id, s.current().id);
+        assert!(job.timers.is_empty());
+        assert_eq!(
+            job.tasks
+                .iter()
+                .map(|t| t.kind.as_str())
+                .collect::<Vec<_>>(),
+            expected
+        );
+        s = Settings::load(&dir).unwrap();
+        assert_eq!(json!(s.current().tasks), original);
+        assert!(s.claim(now, &dir).unwrap().is_empty());
+    }
+    assert!(
+        s.current()
+            .timers
+            .iter()
+            .all(|t| t.last == Some(at_hour(8).date_naive()))
+    );
+    assert_eq!(
+        s.claim(at_hour(12) + Duration::days(1), &dir).unwrap()[0]
+            .tasks
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn explicit_timer_ids_survive_copies_reordering_and_renaming_but_not_deletion() {
+    let mut s = Settings::default();
+    let p = s.current_mut();
+    let mut duplicate = p.tasks[3].duplicate();
+    assert!(!duplicate.enabled);
+    assert_ne!(duplicate.id, p.tasks[3].id);
+    duplicate.enabled = true;
+    p.timers = vec![scheduled("12:00", Some(&[&duplicate]))];
+    p.tasks.push(duplicate);
+    let last = p.tasks.len() - 1;
+    p.tasks.swap(0, last);
+    p.tasks[0].name = "中午基建".into();
+    p.tasks[0].days[0] = false;
+    let copy = p.duplicate("副本".into());
+    assert_ne!(copy.tasks[0].id, p.tasks[0].id);
+    assert!(!copy.timers[0].enabled && copy.timers[0].last.is_none());
+    assert!(copy.timers[0].includes(&copy.tasks[0]));
+    assert!(!copy.timers[0].includes(&p.tasks[0]));
+    let dir = crate::model::home();
+    let job = s.claim(at_hour(12), &dir).unwrap().remove(0);
+    assert_eq!(job.tasks.len(), 1);
+    assert_eq!(job.tasks[0].title(), "中午基建");
+    assert!(!job.tasks[0].days[0]);
+    s.current_mut().remove_task(0);
+    let timer = &s.current().timers[0];
+    assert!(!timer.enabled && timer.task_ids.as_ref().unwrap().is_empty());
+    assert!(s.current().check_timer(timer).is_err());
+    s.save(&dir).unwrap();
+    let mut s = Settings::load(&dir).unwrap();
+    s.current_mut().timers[0].enabled = true;
+    s.current_mut().tasks.push(Task::new("Infrast"));
+    assert!(
+        s.claim(at_hour(12) + Duration::days(1), &dir)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn same_minute_subsets_merge_in_queue_order_without_activating_disabled_tasks() {
+    let mut s = Settings::default();
+    let p = s.current_mut();
+    p.timers = vec![
+        scheduled("08:00", Some(&[&p.tasks[5], &p.tasks[3], &p.tasks[4]])),
+        scheduled("08:00", Some(&[&p.tasks[0], &p.tasks[3]])),
+    ];
+    p.timers[0].once = true;
+    let dir = crate::model::home();
+    let jobs = s.claim(at_hour(8), &dir).unwrap();
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(
+        jobs[0]
+            .tasks
+            .iter()
+            .map(|t| t.kind.as_str())
+            .collect::<Vec<_>>(),
+        ["StartUp", "Infrast", "Award"]
+    );
+    assert!(!s.current().timers[0].enabled && s.current().timers[1].enabled);
+    s.current_mut().timers.push(scheduled("08:00", None));
+    let next = s.claim(at_hour(8) + Duration::days(1), &dir).unwrap();
+    assert_eq!(next.len(), 1);
+    assert_eq!(next[0].tasks.len(), s.current().enabled_count());
+}
+
+#[test]
+fn custom_timer_validates_only_selected_cards_and_never_defaults_to_all() {
+    let mut s = Settings::default();
+    let p = s.current_mut();
+    p.tasks.push(Task::new("Copilot"));
+    let base = scheduled("08:00", Some(&[&p.tasks[3]]));
+    assert!(p.check_run().is_err());
+    assert!(p.check_timer(&base).is_ok());
+    assert!(p.check_timer(&scheduled("08:00", None)).is_err());
+    p.tasks[3].enabled = false;
+    assert!(p.check_timer(&base).is_err());
+    p.timers = vec![base];
+    p.reminder_minutes = 5;
+    assert!(p.reminder(at_hour(8) - Duration::minutes(5)).is_none());
+    assert!(s.next(at_hour(8)).is_none());
+    assert!(
+        s.claim(at_hour(8), &crate::model::home())
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn legacy_timer_scope_and_ids_round_trip_and_import_without_expanding_selection() {
+    let dir = crate::model::home();
+    let mut old = json!(Settings::default());
+    for task in old["profiles"][0]["tasks"].as_array_mut().unwrap() {
+        task.as_object_mut().unwrap().remove("id");
+    }
+    assert!(old["profiles"][0]["timers"][0].get("task_ids").is_none());
+    crate::model::write_json(&dir.join("settings.json"), &old).unwrap();
+    let mut s = Settings::load(&dir).unwrap();
+    let p = s.current_mut();
+    assert!(p.timers[0].task_ids.is_none());
+    p.timers.push(scheduled("12:00", Some(&[&p.tasks[3]])));
+    s.save(&dir).unwrap();
+    let restored = Settings::load(&dir).unwrap();
+    assert_eq!(json!(s), json!(restored));
+    for (name, value) in [
+        ("profile.json", json!(restored.current())),
+        ("all.json", json!(restored)),
+    ] {
+        let file = dir.join(name);
+        crate::model::write_json(&file, &value).unwrap();
+        let (import, _) = crate::import::load(&Settings::default(), &file).unwrap();
+        let p = import.current();
+        assert!(!p.timers[1].enabled);
+        assert!(p.timers[1].includes(&p.tasks[3]));
+        assert!(!p.timers[1].includes(&p.tasks[1]));
+        assert_ne!(p.tasks[3].id, restored.current().tasks[3].id);
+    }
+    let duplicate = s.current().tasks[0].clone();
+    s.current_mut().tasks.push(duplicate);
+    assert!(s.validate().is_err());
+    let file = dir.join("duplicate-task.json");
+    crate::model::write_json(&file, s.current()).unwrap();
+    assert!(crate::import::load(&Settings::default(), &file).is_err());
 }

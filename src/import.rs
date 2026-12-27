@@ -76,13 +76,11 @@ fn merge(current: &Settings, value: Value) -> Result<(Settings, String)> {
         all.validate()?;
         (all.profiles, all.selected)
     } else {
-        (
-            vec![
-                serde_json::from_value(value)
-                    .context("请选择 MaaMac 配置或 Windows gui.new.json")?,
-            ],
-            0,
-        )
+        let profile: Profile =
+            serde_json::from_value(value).context("请选择 MaaMac 配置或 Windows gui.new.json")?;
+        // Ambiguous task IDs cannot be safely remapped to a new profile.
+        profile.validate_task_ids()?;
+        (vec![profile], 0)
     };
     ensure!(!profiles.is_empty(), "未找到可以导入的配置");
     let count = profiles.len();
