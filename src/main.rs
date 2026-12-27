@@ -63,7 +63,7 @@ fn main() -> Result<()> {
             }
             println!("{}", update::run(action, channel, |s| println!("{s}"))?);
         }
-        Some("--verify") | Some("--connect") | Some("--run") | Some("--control") => {
+        Some("--verify" | "--connect" | "--run" | "--control" | "--launch-game") => {
             if let Some(name) = args.next() {
                 settings.selected = settings
                     .profiles
@@ -77,6 +77,10 @@ fn main() -> Result<()> {
                     return engine::session(&update::installed()?.active, settings.current());
                 }
                 Some("--run") => Mode::Run,
+                Some("--launch-game") => {
+                    anyhow::ensure!(args.next().is_none(), "只可指定一个配置名");
+                    Mode::LaunchGame
+                }
                 Some("--connect") => Mode::Connect,
                 _ => Mode::Verify,
             };
@@ -105,7 +109,7 @@ fn main() -> Result<()> {
         Some("--init") => settings.save(&home())?,
         None => ui::start(settings, service::Service::new()?),
         _ => bail!(
-            "可用命令 --config 配置名 --import 文件 --init --check [渠道] --setup [渠道] --install [渠道] --resources --rollback --verify [配置名] --connect [配置名] --control [配置名] --run [配置名]"
+            "可用命令 --config 配置名 --import 文件 --init --check [渠道] --setup [渠道] --install [渠道] --resources --rollback --verify [配置名] --connect [配置名] --launch-game [配置名] --control [配置名] --run [配置名]"
         ),
     }
     Ok(())

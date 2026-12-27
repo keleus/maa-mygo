@@ -296,6 +296,8 @@ impl Timer {
     }
 }
 
+pub const BLUESTACKS_APP: &str = "/Applications/BlueStacks Desktop.app";
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct Device {
@@ -350,6 +352,10 @@ impl Default for Device {
     }
 }
 impl Device {
+    pub fn bluestacks(&self) -> bool {
+        !self.play() && Path::new(&self.launch).file_name() == Path::new(BLUESTACKS_APP).file_name()
+    }
+
     pub fn play(&self) -> bool {
         self.touch == "MacPlayTools"
     }

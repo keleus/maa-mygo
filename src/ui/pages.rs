@@ -232,28 +232,62 @@ impl Desktop {
                     )
                     .child(divider(p))
                     .child(self.connection_fields(false, window, cx));
-                let opts = card(p)
-                    .child(section(
-                        "启动与性能",
-                        "启动路径留空时不额外打开应用。PlayCover 可通过开始唤醒自动启动游戏。",
+                let mut opts = card(p).child(section(
+                    "启动与性能",
+                    if d.bluestacks() {
+                        "自动等待 Android 就绪，最长 90 秒。队首的「开始唤醒」开启「自动启动游戏」后，会同时打开对应区服。"
+                    } else if d.play() {
+                        "PlayCover 可通过「开始唤醒」自动启动游戏。"
+                    } else {
+                        "启动路径留空时不额外打开应用。"
+                    },
+                    p,
+                ));
+                if !d.play() && (d.launch.is_empty() || d.bluestacks()) {
+                    opts = opts.child(flag(
+                        "launch-bluestacks",
+                        "运行前自动启动 BlueStacks Desktop",
+                        d.bluestacks(),
                         p,
-                    ))
-                    .child(self.field(
-                        "launch",
-                        "运行前打开应用",
-                        &d.launch,
-                        "例如 /Applications/MuMuPlayer.app",
-                        window,
                         cx,
-                    ))
-                    .child(self.field(
-                        "wait",
-                        "启动等待时间（秒）",
-                        &d.wait_seconds.to_string(),
-                        "10",
-                        window,
-                        cx,
-                    ))
+                    ));
+                }
+                if d.bluestacks() {
+                    opts = opts.child(
+                        row()
+                            .gap_3()
+                            .child(button(
+                                "launch-game",
+                                "只启动明日方舟",
+                                Act::Run(Mode::LaunchGame),
+                                p,
+                                cx,
+                            ))
+                            .child(
+                                txt("连接当前实例并打开游戏，不执行任务队列。", 12., p.muted)
+                                    .flex_1(),
+                            ),
+                    );
+                } else {
+                    opts = opts
+                        .child(self.field(
+                            "launch",
+                            "运行前打开应用",
+                            &d.launch,
+                            "例如 /Applications/MuMuPlayer.app",
+                            window,
+                            cx,
+                        ))
+                        .child(self.field(
+                            "wait",
+                            "启动等待时间（秒）",
+                            &d.wait_seconds.to_string(),
+                            "10",
+                            window,
+                            cx,
+                        ));
+                }
+                let opts = opts
                     .child(flag("gpu", "WebGPU 识别加速（实验）", d.gpu, p, cx))
                     .child(flag("pause", "暂停部署干员", d.pause, p, cx))
                     .child(row().child(button(

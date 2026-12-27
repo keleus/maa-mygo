@@ -1,5 +1,6 @@
 //! Runs only in a short-lived child. MaaCore's resource registry is process-global.
 //! Keeping each job in its own process also isolates crashes and channel changes.
+mod bluestacks;
 mod control;
 mod recruit;
 pub use control::session;
@@ -37,6 +38,7 @@ pub enum Mode {
     Run,
     Verify,
     Connect,
+    LaunchGame,
     Probe,
 }
 #[derive(Debug, Serialize, Deserialize)]
@@ -460,7 +462,16 @@ pub fn process(req: Request) -> Result<()> {
         log("核心加载验证通过");
         return Ok(());
     }
-    let tasks = crate::data::expand(&p, mode == Mode::Verify);
+    // This mode never expands or submits the user's task queue, even when
+    // the profile contains a StartUp task with an account selection.
+    if mode == Mode::LaunchGame {
+        bluestacks::prepare(&mut p.device, &runtime, true)?;
+        ensure!(!stopped(), "已停止");
+        core.connect(&p.device)?;
+        log("明日方舟已打开，未执行任务队列");
+        return Ok(());
+    }
+    let mut tasks = crate::data::expand(&p, mode == Mode::Verify);
     if tasks.is_empty() && mode == Mode::Run {
         log("本周期内数据已同步，跳过识别");
         return Ok(());
@@ -469,9 +480,20 @@ pub fn process(req: Request) -> Result<()> {
         || mode == Mode::Run && !tasks.iter().all(|t| t.kind == "VideoRecognition")
     {
         ensure!(!stopped(), "已停止");
-        if mode == Mode::Run {
+        if mode == Mode::Run && p.device.bluestacks() {
+            // Only move the first task's launch forward. Later StartUp tasks
+            // may deliberately follow a CloseDown or another task.
+            let startup = tasks.first_mut().filter(|t| {
+                t.kind == "StartUp" && t.params["start_game_enabled"] == true
+            });
+            bluestacks::prepare(&mut p.device, &runtime, startup.is_some())?;
+            if let Some(task) = startup {
+                task.params["start_game_enabled"] = Value::Bool(false);
+            }
+        } else if mode == Mode::Run {
             launch(&p)?;
         }
+        ensure!(!stopped(), "已停止");
         core.connect(&p.device)?;
         if mode == Mode::Connect {
             return Ok(());

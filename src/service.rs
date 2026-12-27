@@ -34,6 +34,7 @@ impl Job {
                 match m {
                     Mode::Verify => "验证队列",
                     Mode::Connect => "测试连接",
+                    Mode::LaunchGame => "只启动明日方舟",
                     _ => "执行任务",
                 }
             ),
@@ -182,8 +183,12 @@ impl Service {
     }
     pub fn enqueue(&mut self, job: Job) -> Result<()> {
         if let Job::Run(ref p, mode) = job {
-            if mode != Mode::Connect {
+            if matches!(mode, Mode::Verify | Mode::Run) {
                 p.check_run()?;
+            }
+            if mode == Mode::LaunchGame {
+                p.device.validate()?;
+                ensure!(p.device.bluestacks(), "请先开启蓝叠 Desktop 自动启动");
             }
             ensure!(self.installed.active.ready(), "请先在更新中心安装 MaaCore");
             match mode {
@@ -466,6 +471,9 @@ fn execute(
     let _ = read.join();
     let e = err.join().unwrap_or_default();
     if stop.load(Ordering::Relaxed) {
+        if req.mode == Mode::LaunchGame {
+            return Ok("已停止等待游戏启动".into());
+        }
         ensure!(req.mode == Mode::Run, "已取消检查");
         return Ok("任务已停止".into());
     }
@@ -477,6 +485,7 @@ fn execute(
         match req.mode {
             Mode::Connect => "连接测试成功",
             Mode::Verify => "参数已通过核心验证",
+            Mode::LaunchGame => "明日方舟已打开，未执行任务队列",
             _ => "任务完成",
         }
     ))

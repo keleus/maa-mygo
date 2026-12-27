@@ -450,7 +450,7 @@ impl Desktop {
                 act,
                 Act::NewProfile
                     | Act::Page(_)
-                    | Act::Run(Mode::Run)
+                    | Act::Run(Mode::Run | Mode::LaunchGame)
                     | Act::Single
                     | Act::Recognize(..)
                     | Act::Report(_)
@@ -787,6 +787,21 @@ impl Desktop {
                 "pause" => p.device.pause = on,
                 "lite" => p.device.lite = on,
                 "gzip" => p.device.gzip = on,
+                "launch-bluestacks" => {
+                    ensure!(
+                        p.device.launch.is_empty() || p.device.bluestacks(),
+                        "请先清空自定义启动路径"
+                    );
+                    if on {
+                        self.emulator = Some(device::BLUESTACK);
+                        self.bluestacks_ports = crate::adb::bluestacks();
+                        p.device.address =
+                            crate::adb::preset_address(&p.device.address, &self.bluestacks_ports);
+                        p.device.launch = model::BLUESTACKS_APP.into();
+                    } else {
+                        p.device.launch.clear();
+                    }
+                }
                 "dark" => next.dark = on,
                 "bar" => next.menu_bar = on,
                 "res" => next.auto_resource = on,
@@ -816,7 +831,12 @@ impl Desktop {
                         self.service.runtime_error = None;
                     }
                     "client" => p.device.client = v.into(),
-                    "touch" => p.device.touch = v.into(),
+                    "touch" => {
+                        if v == "MacPlayTools" && p.device.bluestacks() {
+                            p.device.launch.clear();
+                        }
+                        p.device.touch = v.into();
+                    }
                     "capture" => p.device.capture = v.into(),
                     "policy" => {
                         p.scheduled_start = match v {
@@ -1032,6 +1052,8 @@ impl Desktop {
                     self.bluestacks_ports = crate::adb::bluestacks();
                     p.device.address =
                         crate::adb::preset_address(&p.device.address, &self.bluestacks_ports);
+                } else if p.device.bluestacks() {
+                    p.device.launch.clear();
                 }
                 if name == "Android Studio"
                     && let Some(addr) = self.scan.online.iter().find(|s| s.starts_with("emulator-"))
