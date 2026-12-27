@@ -46,6 +46,7 @@
 - **活动关卡**。点“选活动关卡”只看本区服正在开放的活动，按活动分组，展示结束时间（本机时间）与主要掉落。官服和 B 服共用官服活动清单。没有开放活动时也保留“查看活动”和“刷新”，会区分尚未同步、即将开放和已结束。清单来自 [StageActivityV2.json](https://api.maa.plus/MaaAssistantArknights/api/gui/StageActivityV2.json)，与 [Windows StageManager](https://github.com/MaaAssistantArknights/MaaAssistantArknights/blob/v6.23.5/src/MaaWpfGui/Services/StageManager.cs) 使用同一数据源。
 - **常驻关卡**。下拉列表提供常用、剿灭、资源收集、芯片、主线和磨难关卡。“只看今日开放”使用区服换日与资源关全开时间。列表会标明当前核心版本不足的活动关卡。
 - **剿灭周上限**。定时刷剿灭时，请明确选择“剿灭作战”或具体剿灭地图。MaaCore v6.23.5 在游戏待办中[找不到剿灭入口时会跳过本次作战](https://github.com/MaaAssistantArknights/MaaAssistantArknights/blob/v6.23.5/src/MaaCore/Task/Fight/StageNavigationTask.cpp#L152-L162)，连刷中[识别到结算画面的合成玉周进度已满时会停止](https://github.com/MaaAssistantArknights/MaaAssistantArknights/blob/v6.23.5/src/MaaCore/Task/Fight/StageDropsTaskPlugin.cpp#L210-L245)。两处判断都依赖画面识别。“上次作战”会绕过入口检查。
+- **剿灭运行记录**。看到“未找到剿灭入口”时，可能是本周已满，也可能是入口识别有误。只有结算回调中的周进度达到上限，记录才会写明“本周合成玉已达上限”并显示进度。可在“运行记录 → 核心日志”中核对原始信息。
 - **备用与库存**。可用相同的选择器逐个添加备用关卡，可以拖动或用箭头调整优先顺序。使用备用关卡时需要指定首选关卡。库存保持也能从下拉框选择关卡，再添加材料目标。
 
 ![输入关卡编号并确认，美服示例](docs/images/search.png)

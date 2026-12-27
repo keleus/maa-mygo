@@ -70,6 +70,24 @@ esac
     assert (folder / "preview.png").read_bytes()[16:24] == struct.pack(">II", 1280, 720)
     result = run([{"op": "click", "x": 1280, "y": 0}, {"op": "click", "x": 1, "y": 1}])
     assert result.returncode > 0 and "点击位置超出" in result.stderr, result
+
+    # In the private resource clone, start at the terminal. The plain fixture
+    # has no annihilation entry, so the real core must skip without tapping.
+    active = json.loads((folder / "installation.json").read_text())["active"]
+    resource = folder / "runtime" / active["core"] / "resource"
+    path = resource / "tasks/tasks.json"
+    tasks = json.loads(path.read_text())
+    tasks["StageBegin"] = {"algorithm": "JustReturn"}
+    path.write_text(json.dumps(tasks, ensure_ascii=False))
+    result = run([
+        {"op": "append", "kind": "Fight", "params": {"stage": "Annihilation", "times": 1}},
+        {"op": "append", "kind": "Custom", "params": {"task_names": ["Stop"]}},
+        {"op": "start"}, {"op": "wait"},
+    ])
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert result.stdout.count("@maa 跳过 · 剿灭作战") == 1 and "未找到剿灭入口" in result.stdout, result.stdout
+    assert "执行完成 · 理智作战" not in result.stdout and "合成玉已达上限" not in result.stdout, result.stdout
+    assert "@maa 执行完成 · 自定义任务" in result.stdout, result.stdout
     assert (folder / "taps").read_text().splitlines() == ["-s fixture shell input tap 341 245"]
     assert settings.read_text() == original
     print("Control session passed with simulated ADB")

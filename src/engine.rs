@@ -101,6 +101,7 @@ struct Core {
 struct Outcome {
     failed: bool,
     completed: bool,
+    reported_fight: Option<u64>,
     idle: Option<Instant>,
     inventory: Option<Value>,
     slots: recruit::Slots,
@@ -120,6 +121,24 @@ fn log(msg: impl AsRef<str>) {
         msg.as_ref().replace(['\r', '\n'], " ")
     );
 }
+
+fn annihilation_result(what: &str, details: &Value) -> Option<String> {
+    match what {
+        // A missing to-do entry can also be a recognition miss. Only the
+        // settlement screen below provides a numeric weekly limit.
+        "AnnihilationEntryNotFound" => Some(
+            "跳过 · 剿灭作战 · 游戏待办中未找到剿灭入口，可能已达本周合成玉上限或识别有误".into(),
+        ),
+        "StageDrops" => {
+            let [earned, limit] =
+                <[u64; 2]>::deserialize(details.get("annihilation_weekly_process")?).ok()?;
+            (limit > 0 && earned >= limit)
+                .then(|| format!("剿灭作战 · 本周合成玉已达上限（{earned}/{limit}），已停止连刷"))
+        }
+        _ => None,
+    }
+}
+
 fn path_arg(p: &Path) -> Result<CString> {
     Ok(CString::new(p.as_os_str().as_encoded_bytes())?)
 }
@@ -285,7 +304,17 @@ impl Core {
                     log(format!("执行失败 · {title}"));
                 }
                 10001 => log(format!("正在执行 · {title}")),
-                10002 => log(format!("执行完成 · {title}")),
+                10002 => {
+                    // MaaCore also marks a skipped Fight as completed. Keep
+                    // the specific reason as the final record for that task.
+                    if !outcome
+                        .reported_fight
+                        .take()
+                        .is_some_and(|id| data["taskid"] == id)
+                    {
+                        log(format!("执行完成 · {title}"));
+                    }
+                }
                 10004 => bail!("任务已停止"),
                 20002 => outcome.slots.record(details["task"].as_str().unwrap_or("")),
                 20003 => {
@@ -362,6 +391,12 @@ impl Core {
                             write_json(&results.join("OperBox.json"), details)?
                         }
                         _ => (),
+                    }
+                    if chain == "Fight"
+                        && let Some(reason) = annihilation_result(what, details)
+                    {
+                        log(reason);
+                        outcome.reported_fight = data["taskid"].as_u64();
                     }
                 }
                 _ => (),
@@ -654,4 +689,40 @@ pub fn worker() -> Result<()> {
         std::process::exit(130);
     });
     process(req)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::annihilation_result;
+    use serde_json::json;
+
+    #[test]
+    fn only_a_valid_weekly_settlement_confirms_the_limit() {
+        let result = |progress| {
+            annihilation_result(
+                "StageDrops",
+                &json!({"annihilation_weekly_process": progress}),
+            )
+        };
+        for progress in [
+            json!(null),
+            json!([1799, 1800]),
+            json!([0, 0]),
+            json!([-1, 1800]),
+            json!(["1800", 1800]),
+            json!([1800]),
+            json!([1800, 1800, 0]),
+        ] {
+            assert_eq!(result(progress), None);
+        }
+        assert_eq!(
+            annihilation_result("StageDrops", &json!({"stats": []})),
+            None
+        );
+        assert_eq!(
+            result(json!([1600, 1600])).as_deref(),
+            Some("剿灭作战 · 本周合成玉已达上限（1600/1600），已停止连刷")
+        );
+        assert!(result(json!([1801, 1800])).unwrap().contains("1801/1800"));
+    }
 }
