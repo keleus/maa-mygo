@@ -1,0 +1,39 @@
+{
+  "run": {
+    "id": 52103854714,
+    "event": "push",
+    "head_branch": "dev-v2",
+    "path": ".github/workflows/ci.yml",
+    "status": "completed",
+    "conclusion": "success",
+    "head_sha": "cceee890c2a29ba0c3a078ac35caf4b2ea22bb2f",
+    "run_number": 19764,
+    "repository": {
+      "id": 384520418,
+      "full_name": "MaaAssistantArknights/MaaAssistantArknights"
+    },
+    "head_repository": {
+      "id": 384520418,
+      "full_name": "MaaAssistantArknights/MaaAssistantArknights"
+    }
+  },
+  "artifacts": [
+    {
+      "id": 17973913863,
+      "name": "MAA-macos-runtime-universal",
+      "expired": false,
+      "created_at": "2026-12-27T12:00:36Z",
+      "expires_at": "2027-03-27T11:47:42Z",
+      "workflow_run": {
+        "id": 52103854714,
+        "repository_id": 384520418,
+        "head_repository_id": 384520418,
+        "head_branch": "dev-v2",
+        "head_sha": "cceee890c2a29ba0c3a078ac35caf4b2ea22bb2f"
+      },
+      "archive_download_url": "https://api.github.com/repos/MaaAssistantArknights/MaaAssistantArknights/actions/artifacts/17973913863/zip",
+      "size_in_bytes": 201969084,
+      "digest": "sha256:8c97d53af0e30bcb2d5b136253d22a2f19022a6313f688e5fad046f064cb2106"
+    }
+  ]
+}

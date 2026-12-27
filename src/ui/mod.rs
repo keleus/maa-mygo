@@ -1,0 +1,1112 @@
+mod dashboard;
+mod device;
+mod dropdown;
+mod editor;
+mod guide;
+mod menu;
+mod pages;
+mod recognition;
+mod reorder;
+#[cfg(feature = "ui-smoke")]
+mod smoke;
+mod stages;
+mod status;
+mod tools;
+mod widgets;
+use crate::{
+    catalog,
+    editor::Edit,
+    engine::Mode,
+    model::{self, Onboarding as Step, Profile, Settings, Task, home},
+    service::{Job, Service},
+    update::{Action as Update, Channel, valid_repo},
+};
+use anyhow::{Context as _, Result, ensure};
+use gpui::{prelude::*, *};
+use gpui_component::{
+    Icon, IconName as I, Root, Sizable, Theme, ThemeMode,
+    input::{Input, InputEvent, InputState},
+    switch::Switch,
+};
+use gpui_component_assets::Assets;
+use recognition::Tool;
+use serde_json::json;
+use std::{collections::HashMap, time::Duration};
+use widgets::*;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Page {
+    Queue,
+    Library,
+    Timers,
+    Results,
+    History,
+    Device,
+    Updates,
+    Profiles,
+}
+use Page::*;
+const PAGES: [(Page, I, &str); 8] = [
+    (Queue, I::LayoutDashboard, "任务队列"),
+    (Library, I::GalleryVerticalEnd, "任务库"),
+    (Timers, I::Calendar, "定时计划"),
+    (Results, I::Frame, "识别工具"),
+    (History, I::SquareTerminal, "运行记录"),
+    (Device, I::Settings2, "设备连接"),
+    (Updates, I::GitHub, "更新中心"),
+    (Profiles, I::User, "配置管理"),
+];
+#[derive(Clone, Debug, PartialEq)]
+enum Act {
+    Guide(Step),
+    SkipGuide,
+    RefreshPermissions,
+    RequestScreen,
+    RequestNotifications,
+
+    Page(Page),
+    Profile(usize),
+    New(bool),
+    Delete,
+    Select(usize),
+    Toggle(usize),
+    Add(&'static str),
+    Duplicate,
+    Remove,
+    Move(i32),
+    Reorder(usize, usize),
+    Save,
+    Discard,
+    Raw,
+    Reset,
+    Flag(&'static str, bool),
+    Choice(&'static str, &'static str),
+    Pick(String),
+    Timer,
+    RemoveTimer(usize),
+    Day(usize, usize),
+    TaskDay(usize),
+    Enable(usize),
+    Once(usize),
+    Run(Mode),
+    Single,
+    Stop,
+    ClearWaiting,
+    Update(Update),
+    Client,
+    Clear,
+    Reveal(&'static str),
+    Open(&'static str),
+    Import,
+    Export,
+    Quick(&'static str),
+    Recognize(Tool, Option<std::path::PathBuf>),
+    Report(Option<Tool>),
+    CopyVideo,
+    Detect,
+    Address(String),
+    Stage(String),
+    Browse(stages::Target, bool),
+    CloseStage,
+    FilterEvents,
+    OpenStages,
+    Edit(Edit),
+    InspectorTab(usize),
+    Expand(&'static str),
+    MultiFile,
+    Preset(&'static str),
+    RecruitTag(String),
+    EventPlan(String, String),
+    Material(String),
+    Forget(String),
+    Dismiss,
+}
+struct Desktop {
+    settings: Settings,
+    scan: device::Scan,
+    permissions: crate::permission::Permissions,
+    guide_scroll: ScrollHandle,
+    dragging: Option<reorder::Preview>,
+    queue_scroll: ScrollHandle,
+    inspector_scroll: ScrollHandle,
+    status_bar: Option<status::Bar>,
+    index: crate::data::Index,
+    picker: stages::Picker,
+    inspector_tab: usize,
+    dropdown: dropdown::Dropdown,
+    recruit_tags: Vec<String>,
+    emulator: Option<&'static str>,
+    bluestacks_ports: Vec<String>,
+    stock_stage: String,
+    service: Service,
+    page: Page,
+    report: Option<Tool>,
+    selected: usize,
+    raw: bool,
+    inputs: HashMap<String, (Entity<InputState>, String)>,
+    dirty: bool,
+    confirm: Option<(&'static str, Act)>,
+    notice: Option<String>,
+    palette: Palette,
+}
+fn theme(dark: bool) -> ThemeMode {
+    if dark {
+        ThemeMode::Dark
+    } else {
+        ThemeMode::Light
+    }
+}
+pub fn start(settings: Settings, service: Service) {
+    Application::new().with_assets(Assets).run(move |cx| {
+        let hidden = model::background_test();
+        if hidden {
+            use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
+            let mtm = objc2_foundation::MainThreadMarker::new().expect("AppKit main thread");
+            let app = NSApplication::sharedApplication(mtm);
+            assert!(app.setActivationPolicy(NSApplicationActivationPolicy::Accessory));
+        }
+        gpui_component::init(cx);
+        Theme::change(theme(settings.dark), None, cx);
+        Theme::global_mut(cx).colors.primary = rgb(0x088777).into();
+        let bounds = Bounds::centered(None, size(px(1160.), px(774.)), cx);
+        let options = WindowOptions {
+            show: !hidden,
+            focus: !hidden,
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_min_size: Some(size(px(960.), px(620.))),
+            titlebar: Some(TitlebarOptions {
+                title: Some("MaaMac".into()),
+                appears_transparent: true,
+                traffic_light_position: Some(point(px(20.), px(20.))),
+            }),
+            ..Default::default()
+        };
+        cx.open_window(options, |window, cx| {
+            let handle = window.window_handle();
+            let view = cx.new(|cx| Desktop::new(settings, service, handle, cx));
+            view.update(cx, |_, cx| {
+                cx.observe_window_activation(window, |ui, window, cx| {
+                    if window.is_window_active() && ui.settings.onboarding == Step::Permissions {
+                        ui.refresh_permissions();
+                        cx.notify();
+                    }
+                })
+                .detach();
+            });
+            menu::install(&view, window, cx);
+            #[cfg(feature = "ui-smoke")]
+            smoke::start(&view, window, cx);
+            let weak = view.downgrade();
+            window.on_window_should_close(cx, move |_, cx| {
+                weak.update(cx, |ui, cx| ui.close_window(cx))
+                    .unwrap_or(true)
+            });
+            cx.new(|cx| Root::new(view, window, cx))
+        })
+        .expect("无法创建窗口");
+        cx.on_window_closed(|cx| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
+        if !hidden {
+            cx.activate(true);
+        }
+    });
+}
+impl Desktop {
+    fn new(
+        settings: Settings,
+        service: Service,
+        handle: AnyWindowHandle,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        cx.spawn(async move |weak, cx| {
+            loop {
+                Timer::after(Duration::from_millis(450)).await;
+                let Ok(event) = weak.update(cx, |ui, cx| {
+                    if ui.permissions.poll() {
+                        cx.notify();
+                    }
+                    if ui.service.tick(&mut ui.settings) {
+                        ui.sync_status();
+                        cx.notify();
+                    }
+                    ui.status_bar.as_ref().and_then(status::Bar::event)
+                }) else {
+                    break;
+                };
+                if let Some(event) = event {
+                    let _ = handle.update(cx, |_, w, cx| {
+                        let _ = weak.update(cx, |ui, cx| ui.handle_status_menu(event, w, cx));
+                    });
+                }
+            }
+        })
+        .detach();
+        let selected = usize::from(settings.current().tasks.len() > 1);
+        let mut this = Self {
+            status_bar: None,
+            palette: Palette::new(settings.dark),
+            index: Default::default(),
+            picker: Default::default(),
+            inspector_tab: 0,
+            dropdown: Default::default(),
+            recruit_tags: vec![],
+            emulator: None,
+            bluestacks_ports: vec![],
+            stock_stage: "1-7".into(),
+            scan: Default::default(),
+            permissions: Default::default(),
+            guide_scroll: Default::default(),
+            dragging: None,
+            queue_scroll: Default::default(),
+            inspector_scroll: Default::default(),
+            settings,
+            service,
+            page: Queue,
+            report: Some(Tool::Depot),
+            selected,
+            raw: false,
+            inputs: HashMap::new(),
+            dirty: false,
+            confirm: None,
+            notice: None,
+        };
+        if this.settings.onboarding == Step::Permissions {
+            this.refresh_permissions();
+        }
+        this.sync_status();
+        this
+    }
+    fn profile(&self) -> &Profile {
+        self.settings.current()
+    }
+    fn task(&self) -> Option<&Task> {
+        self.profile().tasks.get(self.selected)
+    }
+    fn reset_fields(&mut self) {
+        self.close_dropdown();
+        self.close_picker();
+        self.stock_stage = "1-7".into();
+        self.inputs.clear();
+        self.dirty = false;
+    }
+    fn flush(&mut self, cx: &App) -> Result<()> {
+        let mut next = self.settings.clone();
+        let mut changed = false;
+        for (key, (state, original)) in &self.inputs {
+            let txt = state.read(cx).value().to_string();
+            if key.starts_with("aux-") || txt == *original {
+                continue;
+            }
+            changed = true;
+            let v = txt.trim();
+            let p = next.current_mut();
+            match key.as_str() {
+                "name" => p.name = v.into(),
+                "alias" => p.tasks[self.selected].name = v.into(),
+                "remind" => p.reminder_minutes = v.parse().context("提醒时间请填写分钟数")?,
+                "run-limit" => {
+                    p.run_limit_minutes = v.parse().context("执行时限请填写分钟数，0 表示不限")?
+                }
+                "address" => p.device.address = v.into(),
+                "adb" => p.device.adb = v.into(),
+                "launch" => p.device.launch = v.into(),
+                "wait" => p.device.wait_seconds = v.parse().context("等待时间请填写秒数")?,
+                "repo" => {
+                    ensure!(v.is_empty() || valid_repo(v), "请填写 owner/repository");
+                    next.app_repo = v.into();
+                }
+                "interval" => next.update_hours = v.parse().context("间隔需要整数")?,
+                "raw" => {
+                    let task = &mut p.tasks[self.selected];
+                    task.params = serde_json::from_str(v).context("任务 JSON 格式有误")?;
+                    ensure!(task.params.is_object(), "参数应为 JSON 对象");
+                    for f in &catalog::spec(&task.kind).unwrap().fields {
+                        if let Some(value) = task.params.get(f.key) {
+                            f.check(value)?;
+                        }
+                    }
+                }
+                _ if key.starts_with("timer-") => {
+                    let i = key[6..].parse::<usize>()?;
+                    p.timers[i].time = v.into();
+                    p.timers[i].last = None;
+                }
+                "mood" => {
+                    let n = v.parse::<u32>().context("请填写 0 至 100 的心情百分比")?;
+                    ensure!(n <= 100, "心情阈值最高为 100%");
+                    p.tasks[self.selected].params["threshold"] = json!(n as f64 / 100.);
+                }
+                "step-stage" => p.tasks[self.selected].params["details"]["stage_name"] = json!(v),
+                "shop-exclude" => {
+                    let items = v
+                        .split([',', '，', '；', ';', '\n'])
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .collect::<Vec<_>>();
+                    p.tasks[self.selected].params["params"]["event_shop"]["blacklist"] =
+                        json!(items);
+                }
+                _ if key.starts_with("nav-") => {
+                    let i = key[4..].parse::<usize>()?;
+                    crate::editor::edit(
+                        &mut p.tasks[self.selected],
+                        Edit::Item(
+                            "copilot_list",
+                            i,
+                            "nav_name_override",
+                            if v.is_empty() {
+                                json!(null)
+                            } else {
+                                json!(crate::stages::normalize(v))
+                            },
+                        ),
+                    )?;
+                }
+                _ if key.starts_with("budget-") => {
+                    let (k, i) = key[7..].split_once('-').context("库存计划编号错误")?;
+                    let i = i.parse::<usize>()?;
+                    let row = p.tasks[self.selected].params["plans"]
+                        .get_mut(i)
+                        .context("库存计划已更新")?;
+                    if v.is_empty() {
+                        row.as_object_mut().context("库存计划格式错误")?.remove(k);
+                    } else {
+                        let n = v.parse::<u32>().context("理智药和源石上限需为非负整数")?;
+                        ensure!(n <= i32::MAX as u32, "上限超出范围");
+                        row[k] = json!(n);
+                    }
+                }
+                _ if key.starts_with("target-") => {
+                    let n = v.parse::<u32>().context("数量需要正整数")?;
+                    ensure!(n > 0 && n <= i32::MAX as u32, "数量需要正整数");
+                    let t = &mut p.tasks[self.selected];
+                    let id = &key[7..];
+                    if t.kind == "Stock" {
+                        let i = id.parse::<usize>()?;
+                        t.params["plans"][i]["target"] = json!(n);
+                    } else {
+                        t.params["drops"][id] = json!(n);
+                    }
+                }
+                _ if key.starts_with("task-") => {
+                    let task = &mut p.tasks[self.selected];
+                    let f = catalog::spec(&task.kind)
+                        .unwrap()
+                        .fields
+                        .iter()
+                        .find(|f| f.key == &key[5..])
+                        .unwrap();
+                    if let Some(value) = f.parse(v).with_context(|| f.title)? {
+                        if f.key == "filename" && task.kind.contains("Copilot") {
+                            task.params[f.key] = json!(crate::editor::script(v));
+                        } else {
+                            crate::editor::edit(task, Edit::Set(f.key, value))?;
+                        }
+                    } else if f.ty == "numbers" || f.ty == "strings" {
+                        task.params[f.key] = json!([]);
+                    } else {
+                        task.params.as_object_mut().unwrap().remove(f.key);
+                    }
+                }
+                _ => (),
+            }
+        }
+        if changed {
+            next.save(&home())?;
+            if self.settings.current().id != next.current().id
+                || self.settings.current().device != next.current().device
+            {
+                self.scan = Default::default();
+            }
+            self.settings = next;
+        }
+        self.dirty = false;
+        Ok(())
+    }
+    fn dispatch(&mut self, act: Act, window: &mut Window, cx: &mut Context<Self>) {
+        self.notice = None;
+        let old = (
+            self.page,
+            self.selected,
+            self.raw,
+            self.inspector_tab,
+            self.profile().id,
+        );
+        if let Err(e) = self.apply(act, window, cx) {
+            self.notice = Some(format!("{e:#}"));
+        }
+        if old
+            != (
+                self.page,
+                self.selected,
+                self.raw,
+                self.inspector_tab,
+                self.profile().id,
+            )
+        {
+            self.inspector_scroll = ScrollHandle::new();
+        }
+        self.sync_status();
+        cx.notify();
+    }
+    fn apply(&mut self, act: Act, window: &mut Window, cx: &mut Context<Self>) -> Result<()> {
+        if self.settings.onboarding != Step::Complete
+            && matches!(
+                act,
+                Act::New(_)
+                    | Act::Page(_)
+                    | Act::Run(Mode::Run)
+                    | Act::Single
+                    | Act::Recognize(..)
+                    | Act::Report(_)
+            )
+        {
+            anyhow::bail!("请先完成或跳过初始化向导");
+        }
+        match &act {
+            Act::Expand(key) => {
+                self.toggle_dropdown(key, window, cx);
+                return Ok(());
+            }
+            Act::RecruitTag(tag) => {
+                if self.recruit_tags.contains(tag) {
+                    self.recruit_tags.retain(|t| t != tag);
+                } else {
+                    ensure!(self.recruit_tags.len() < 5, "最多选择五个标签");
+                    self.recruit_tags.push(tag.clone());
+                }
+                return Ok(());
+            }
+            Act::MultiFile => {
+                self.flush(cx)?;
+                let selected = self.selected;
+                let profile = self.profile().id;
+                let kind = self.task().context("请先选择作业任务")?.kind.clone();
+                let paths = cx.prompt_for_paths(PathPromptOptions {
+                    files: true,
+                    directories: false,
+                    multiple: true,
+                    prompt: Some("添加作业".into()),
+                });
+                let weak = cx.entity().downgrade();
+                window
+                    .spawn(cx, async move |cx| {
+                        if let Ok(Ok(Some(files))) = paths.await
+                            && !files.is_empty()
+                        {
+                            let _ = cx.update(|w, cx| {
+                                let _ = weak.update(cx, |this, cx| {
+                                    if this.selected == selected
+                                        && this.profile().id == profile
+                                        && this.task().is_some_and(|t| t.kind == kind)
+                                    {
+                                        let entries = files
+                                            .into_iter()
+                                            .map(|p| p.to_string_lossy().into_owned())
+                                            .collect();
+                                        this.dispatch(Act::Edit(Edit::Script(entries)), w, cx);
+                                    }
+                                });
+                            });
+                        }
+                    })
+                    .detach();
+                return Ok(());
+            }
+            Act::SkipGuide => {
+                // Leave an incomplete form only on explicit skip. Valid edits are kept.
+                if self.flush(cx).is_err() && self.settings.onboarding == Step::Device {
+                    self.reset_fields();
+                    self.notice = Some("设备输入不完整，已保留上一次的有效设置。".into());
+                }
+                return self.go_to(Step::Complete, cx);
+            }
+            Act::Guide(step) => return self.go_to(*step, cx),
+            Act::RefreshPermissions => {
+                self.refresh_permissions();
+                return Ok(());
+            }
+            Act::RequestScreen => {
+                ensure!(
+                    self.profile().device.needs_screen_capture(),
+                    "当前连接方式无需屏幕录制权限"
+                );
+                self.permissions.screen = Some(crate::permission::request_screen());
+                return Ok(());
+            }
+            Act::RequestNotifications => {
+                self.permissions.check_notifications(true);
+                return Ok(());
+            }
+            Act::Browse(target, activities) => {
+                self.close_dropdown();
+                self.browse(*target, *activities, window, cx);
+                return Ok(());
+            }
+            Act::CloseStage => {
+                self.close_picker();
+                return Ok(());
+            }
+            Act::FilterEvents | Act::OpenStages => {
+                self.stage_filter(matches!(act, Act::FilterEvents), window, cx);
+                return Ok(());
+            }
+            Act::Stage(code) if self.picker.target == Some(stages::Target::Stock) => {
+                self.stock_stage = code.clone();
+                self.close_picker();
+                return Ok(());
+            }
+            Act::Save if self.picker.target.is_some() => {
+                self.commit_stage(window, cx);
+                if self.picker.target.is_some() {
+                    anyhow::bail!("请选择关卡或按 Esc 取消输入");
+                }
+                return Ok(());
+            }
+            _ => (),
+        }
+        if matches!(act, Act::Stop) {
+            self.service.cancel();
+            return Ok(());
+        }
+        if matches!(act, Act::Discard) {
+            self.reset_fields();
+            return Ok(());
+        }
+        if matches!(act, Act::Dismiss) {
+            self.confirm = None;
+            return Ok(());
+        }
+        if let Act::Pick(key) = act {
+            let input = self.inputs.get(&key).unwrap().0.clone();
+            let dialog = cx.prompt_for_paths(PathPromptOptions {
+                files: true,
+                directories: key == "launch",
+                multiple: false,
+                prompt: Some("选择".into()),
+            });
+            window
+                .spawn(cx, async move |cx| {
+                    if let Ok(Ok(Some(paths))) = dialog.await
+                        && let Some(path) = paths.first()
+                    {
+                        let _ = cx.update(|window, cx| {
+                            input.update(cx, |s, cx| {
+                                s.set_value(path.to_string_lossy().to_string(), window, cx)
+                            })
+                        });
+                    }
+                })
+                .detach();
+            return Ok(());
+        }
+        self.flush(cx)?;
+        if let Act::Recognize(tool, ref file) = act {
+            return self.recognize(tool, file.as_deref(), window, cx);
+        }
+        let confirm = self.confirm.take();
+        let question = match act {
+            Act::Delete => Some("删除此配置和所有关联定时？"),
+            Act::Remove => Some("从队列移除此任务？"),
+            Act::Clear => Some("清空本地运行记录？"),
+            Act::Reset => Some("将此任务恢复为默认参数？"),
+            Act::Update(Update::Rollback) => Some("切换到上一次的核心与资源？"),
+            Act::Choice("policy", "interrupt") => {
+                Some("定时到点时将停止正在执行的游戏任务，确定启用？")
+            }
+            _ => None,
+        };
+        if let Some(q) = question
+            && confirm.as_ref().is_none_or(|(_, old)| *old != act)
+        {
+            self.confirm = Some((q, act));
+            return Ok(());
+        }
+        if matches!(
+            act,
+            Act::Page(_)
+                | Act::Profile(_)
+                | Act::New(_)
+                | Act::Delete
+                | Act::Select(_)
+                | Act::Add(_)
+                | Act::Remove
+                | Act::Quick(_)
+                | Act::Reset
+                | Act::Raw
+        ) {
+            self.inspector_tab = 0;
+            self.recruit_tags.clear();
+        }
+        if matches!(act, Act::Profile(_) | Act::New(_) | Act::Delete) {
+            self.emulator = None;
+        }
+        self.close_dropdown();
+        let mut next = self.settings.clone();
+        let mut selection = self.selected;
+        let p = next.current_mut();
+        let mut save = true;
+        match act {
+            Act::CopyVideo => {
+                let file = home()
+                    .join("results")
+                    .join(p.id.to_string())
+                    .join("VideoRecognition.json");
+                ensure!(file.is_file(), "找不到录像作业");
+                cx.write_to_clipboard(ClipboardItem::new_string(
+                    file.to_string_lossy().into_owned(),
+                ));
+                self.service.log("已复制录像作业路径");
+                save = false;
+            }
+            Act::Report(tool) => {
+                self.page = Results;
+                self.report = tool;
+                self.raw = false;
+                save = false;
+            }
+            Act::Page(page) => {
+                self.page = page;
+                self.raw = false;
+                save = false;
+            }
+            Act::Profile(i) => {
+                next.selected = i;
+                selection = 0;
+                self.raw = false;
+            }
+            Act::New(copy) => {
+                let base = if copy {
+                    format!("{} 副本", p.name)
+                } else {
+                    "新配置".into()
+                };
+                let name = crate::import::unique(&next, &base);
+                let new = if copy {
+                    next.current().duplicate(name)
+                } else {
+                    Profile::new(&name)
+                };
+                next.profiles.push(new);
+                next.selected = next.profiles.len() - 1;
+                selection = 0;
+                self.page = Profiles;
+            }
+            Act::Delete => {
+                ensure!(next.profiles.len() > 1, "需要保留一套配置");
+                let id = next.current().id;
+                next.profiles.remove(next.selected);
+                next.selected = 0;
+                selection = 0;
+                self.service
+                    .waiting
+                    .retain(|j| !matches!(j,Job::Run(p,_) if p.id==id));
+            }
+            Act::Select(i) => {
+                selection = i;
+                self.raw = false;
+                save = false;
+            }
+            Act::Toggle(i) => p.tasks[i].enabled = !p.tasks[i].enabled,
+            Act::Add(kind) => {
+                let mut t = Task::new(kind);
+                t.enabled = false;
+                p.tasks.push(t);
+                selection = p.tasks.len() - 1;
+                self.page = Queue;
+                self.raw = false;
+            }
+            Act::Duplicate => {
+                let mut task = p.tasks[selection].clone();
+                task.enabled = false;
+                selection += 1;
+                p.tasks.insert(selection, task);
+            }
+            Act::Remove => {
+                p.tasks.remove(selection);
+                selection = selection.min(p.tasks.len().saturating_sub(1));
+                self.raw = false;
+            }
+            Act::Move(diff) => {
+                let to = selection
+                    .saturating_add_signed(diff as isize)
+                    .min(p.tasks.len() - 1);
+                p.tasks.swap(selection, to);
+                selection = to;
+            }
+            Act::Reorder(from, to) => {
+                ensure!(
+                    from < p.tasks.len() && to < p.tasks.len(),
+                    "任务列表已更新，请重试"
+                );
+                let item = p.tasks.remove(from);
+                p.tasks.insert(to, item);
+                selection = to;
+                self.raw = false;
+            }
+            Act::Save => {
+                self.service.status = "更改已保存".into();
+                self.service.error = false;
+            }
+            Act::Raw => {
+                self.raw = !self.raw;
+                save = false;
+            }
+            Act::Reset => {
+                let t = &mut p.tasks[selection];
+                t.params = catalog::defaults(&t.kind);
+            }
+            Act::Flag(k, on) => match k {
+                "notify" => p.notify = on,
+                "back" => p.back_home = on,
+                "sleep" => next.prevent_sleep = on,
+                "gpu" => p.device.gpu = on,
+                "pause" => p.device.pause = on,
+                "lite" => p.device.lite = on,
+                "gzip" => p.device.gzip = on,
+                "dark" => next.dark = on,
+                "bar" => next.menu_bar = on,
+                "res" => next.auto_resource = on,
+                "core" => next.auto_core = on,
+                _ => p.tasks[selection].params[k] = json!(on),
+            },
+            Act::Choice(k, v) => {
+                match k {
+                    "core-channel" => {
+                        ensure!(
+                            !self.service.active.iter().chain(&self.service.waiting).any(
+                                |j| matches!(
+                                    j,
+                                    Job::Update(
+                                        Update::Check
+                                            | Update::Install
+                                            | Update::Setup
+                                            | Update::Auto(true, _),
+                                        _
+                                    )
+                                )
+                            ),
+                            "请等待当前核心更新完成或取消后切换渠道"
+                        );
+                        next.core_channel = Channel::parse(v)?;
+                        self.service.core_result = None;
+                        self.service.runtime_error = None;
+                    }
+                    "client" => p.device.client = v.into(),
+                    "touch" => p.device.touch = v.into(),
+                    "capture" => p.device.capture = v.into(),
+                    "policy" => {
+                        p.scheduled_start = match v {
+                            "skip" => model::ScheduledStart::Skip,
+                            "interrupt" => model::ScheduledStart::Interrupt,
+                            _ => model::ScheduledStart::Queue,
+                        }
+                    }
+                    _ => {
+                        let t = &mut p.tasks[selection];
+                        let value = if let Some(n) = v.strip_prefix('#') {
+                            json!(n.parse::<i32>()?)
+                        } else {
+                            json!(v)
+                        };
+                        crate::editor::edit(t, Edit::Set(k, value))?;
+                    }
+                }
+            }
+            Act::Timer => p.timers.push(model::Timer::new("18:00")),
+            Act::RemoveTimer(i) => {
+                p.timers.remove(i);
+            }
+            Act::Enable(i) => {
+                if !p.timers[i].enabled {
+                    p.check_run()?;
+                }
+                p.timers[i].enabled = !p.timers[i].enabled;
+            }
+            Act::Once(i) => p.timers[i].once = !p.timers[i].once,
+            Act::Day(i, d) => p.timers[i].days[d] = !p.timers[i].days[d],
+            Act::TaskDay(d) => p.tasks[selection].days[d] = !p.tasks[selection].days[d],
+            Act::Run(_) | Act::Single => {
+                if self.settings.onboarding != Step::Complete {
+                    ensure!(
+                        self.service.active.is_none() && self.service.waiting.is_empty(),
+                        "请等待当前操作结束"
+                    );
+                }
+                let mode = if let Act::Run(m) = act { m } else { Mode::Run };
+                let mut job = p.clone();
+                if matches!(act, Act::Single) {
+                    job.tasks = vec![p.tasks[selection].clone()];
+                    job.tasks[0].enabled = true;
+                    job.tasks[0].days = [true; 7];
+                }
+                if !self.service.installed.active.ready() {
+                    self.page = Updates;
+                    self.reset_fields();
+                    anyhow::bail!("请先安装官方运行库");
+                }
+                if mode == Mode::Connect
+                    && job.device.needs_screen_capture()
+                    && !crate::permission::screen_granted()
+                {
+                    anyhow::bail!(
+                        "系统截图需要屏幕录制权限，请在「初始化向导 → 系统权限」授权，或改用兼容截图"
+                    );
+                }
+                self.service.enqueue(Job::Run(Box::new(job), mode))?;
+                save = false;
+            }
+            Act::ClearWaiting => {
+                self.service.waiting.clear();
+                save = false;
+            }
+            Act::Update(action) => {
+                self.service
+                    .enqueue(Job::Update(action, next.core_channel))?;
+                save = false;
+            }
+            Act::Client => {
+                ensure!(
+                    valid_repo(&next.app_repo),
+                    "请先设置此客户端的 GitHub 发布仓库"
+                );
+                self.service.enqueue(Job::Update(
+                    Update::App(next.app_repo.clone()),
+                    next.core_channel,
+                ))?;
+                save = false;
+            }
+            Act::Clear => {
+                self.service.clear();
+                save = false;
+            }
+            Act::Reveal(folder) => {
+                let dir = if folder == "results" {
+                    home().join(folder).join(p.id.to_string())
+                } else {
+                    home().join(folder)
+                };
+                std::fs::create_dir_all(&dir)?;
+                std::process::Command::new("/usr/bin/open")
+                    .arg(dir)
+                    .spawn()?;
+                save = false;
+            }
+            Act::Open(url) => {
+                cx.open_url(url);
+                save = false;
+            }
+            Act::Export => {
+                let dir = home().join("exports");
+                let path = dir.join(format!(
+                    "profile-{}-{}.json",
+                    p.id,
+                    chrono::Local::now().format("%Y%m%d-%H%M%S")
+                ));
+                model::write_json(&path, &p)?;
+                cx.reveal_path(&path);
+                save = false;
+            }
+            Act::Import => {
+                let dialog = cx.prompt_for_paths(PathPromptOptions {
+                    files: true,
+                    directories: false,
+                    multiple: false,
+                    prompt: Some("导入 MaaMac 或 Windows 配置".into()),
+                });
+                cx.spawn(async move |weak, cx| {
+                    if let Ok(Ok(Some(paths))) = dialog.await
+                        && let Some(path) = paths.first()
+                    {
+                        let _ = weak.update(cx, |ui, cx| {
+                            if let Err(e) = ui.import(path) {
+                                ui.notice = Some(format!("{e:#}"));
+                            }
+                            cx.notify();
+                        });
+                    }
+                })
+                .detach();
+                save = false;
+            }
+            Act::Detect => {
+                p.device.validate()?;
+                self.detect_devices(cx);
+                save = false;
+            }
+            Act::Address(address) => p.device.address = address,
+            Act::Stage(stage)
+                if matches!(self.picker.target, Some(stages::Target::StockRow(_))) =>
+            {
+                let Some(stages::Target::StockRow(i)) = self.picker.target else {
+                    unreachable!()
+                };
+                ensure!(!stage.is_empty(), "请指定关卡");
+                crate::editor::edit(
+                    &mut p.tasks[selection],
+                    Edit::Item("plans", i, "stage", json!(stage)),
+                )?;
+            }
+            Act::Stage(stage) => {
+                let t = &mut p.tasks[selection];
+                ensure!(t.kind == "Fight", "请选择理智作战");
+                if self.picker.target == Some(stages::Target::Backup) {
+                    ensure!(
+                        t.params["stage"].as_str().is_some_and(|s| !s.is_empty()),
+                        "请先设置首选关卡，再添加备用关卡"
+                    );
+                    ensure!(
+                        !stage.is_empty() && t.params["stage"] != stage,
+                        "备用关卡不能与首选关卡相同"
+                    );
+                    let entries = &mut t.params["backup_stages"];
+                    if entries.is_null() {
+                        *entries = json!([]);
+                    }
+                    let list = entries.as_array_mut().context("备用关卡格式错误")?;
+                    ensure!(!list.iter().any(|s| *s == stage), "该关卡已在备用列表中");
+                    list.push(json!(stage));
+                } else {
+                    ensure!(
+                        !stage.is_empty()
+                            || t.params["backup_stages"]
+                                .as_array()
+                                .is_none_or(Vec::is_empty),
+                        "请先清空备用关卡，再选择上次作战"
+                    );
+                    t.params["stage"] = json!(stage);
+                    if let Some(backups) = t
+                        .params
+                        .get_mut("backup_stages")
+                        .and_then(serde_json::Value::as_array_mut)
+                    {
+                        backups.retain(|s| *s != stage);
+                    }
+                }
+            }
+            Act::InspectorTab(i) => {
+                self.inspector_tab = i;
+                save = false;
+            }
+            Act::Preset(name) => {
+                self.emulator = Some(name);
+                p.device.touch = "maatouch".into();
+                if name == device::BLUESTACK {
+                    self.bluestacks_ports = crate::adb::bluestacks();
+                    p.device.address =
+                        crate::adb::preset_address(&p.device.address, &self.bluestacks_ports);
+                }
+                if name == "Android Studio"
+                    && let Some(addr) = self.scan.online.iter().find(|s| s.starts_with("emulator-"))
+                {
+                    p.device.address = addr.clone();
+                }
+                if p.device.adb.is_empty()
+                    && let Some(adb) = model::find_adb()
+                {
+                    p.device.adb = adb;
+                }
+            }
+            Act::Edit(change) => {
+                let t = &mut p.tasks[selection];
+                if let Edit::Add(k, v) = &change
+                    && let Some(name) = v["name"].as_str()
+                {
+                    self.index.choices.check_role(&t.params, k, name)?;
+                }
+                crate::editor::edit(t, change)?;
+            }
+            Act::EventPlan(ref item, _) | Act::Material(ref item) | Act::Forget(ref item) => {
+                let t = &mut p.tasks[selection];
+                let add = !matches!(act, Act::Forget(_));
+                let n = if add {
+                    self.text_value("aux-count", cx)
+                        .parse::<u32>()
+                        .context("请填写目标数量")?
+                } else {
+                    1
+                };
+                ensure!(n > 0 && n <= i32::MAX as u32, "数量应为正整数");
+                if t.kind == "Stock" {
+                    let stage = if let Act::EventPlan(_, stage) = &act {
+                        stage.clone()
+                    } else {
+                        self.stock_stage.clone()
+                    };
+                    ensure!(!add || !stage.is_empty(), "请填写关卡");
+                    let plans = t.params["plans"]
+                        .as_array_mut()
+                        .context("库存目标格式有误")?;
+                    if !add {
+                        plans.retain(|plan| plan["item"] != *item);
+                    } else if let Some(plan) = plans.iter_mut().find(|p| p["item"] == *item) {
+                        plan["target"] = json!(n);
+                        plan["stage"] = json!(stage);
+                    } else {
+                        plans.push(json!({"item":item,"target":n,"stage":stage}));
+                    }
+                } else {
+                    if add {
+                        t.params["drops"][item] = json!(n);
+                    } else if let Some(o) = t
+                        .params
+                        .get_mut("drops")
+                        .and_then(serde_json::Value::as_object_mut)
+                    {
+                        o.remove(item);
+                    }
+                }
+            }
+            Act::Quick(what) => {
+                let mut t = if what == "标签识别" {
+                    Tool::Recruit.task(None)?
+                } else {
+                    let mut t = Task::new("Custom");
+                    t.params = json!({"task_names":[what]});
+                    t
+                };
+                t.enabled = false;
+                p.tasks.push(t);
+                selection = p.tasks.len() - 1;
+                self.page = Queue;
+                self.raw = false;
+            }
+            _ => (),
+        }
+        if save {
+            next.save(&home())?;
+            if next.dark != self.settings.dark {
+                self.palette = Palette::new(next.dark);
+                Theme::change(theme(next.dark), Some(window), cx);
+                Theme::global_mut(cx).colors.primary = rgb(0x088777).into();
+            }
+            if self.settings.current().id != next.current().id
+                || self.settings.current().device != next.current().device
+            {
+                self.scan = Default::default();
+            }
+            self.settings = next;
+        }
+        if selection != self.selected && self.page == Queue {
+            self.queue_scroll.scroll_to_item(selection);
+        }
+        self.selected = selection;
+        self.reset_fields();
+        Ok(())
+    }
+    fn import(&mut self, path: &std::path::Path) -> Result<()> {
+        let (next, note) = crate::import::load(&self.settings, path)?;
+        next.save(&home())?;
+        self.settings = next;
+        self.selected = 0;
+        self.raw = false;
+        self.reset_fields();
+        self.service.log(note);
+        self.sync_status();
+        Ok(())
+    }
+}

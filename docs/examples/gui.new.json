@@ -1,0 +1,54 @@
+{
+  "ConfigVersion": 1,
+  "Current": "早间日常",
+  "Configurations": {
+    "早间日常": {
+      "Gui": {
+        "RuntimeSettings": { "ClientType": "Official", "StartGame": false },
+        "ConnectSettings": { "Address": "127.0.0.1:5555", "TouchMode": "MaaTouch" }
+      },
+      "TaskQueue": [
+        { "$type": "StartUpTask", "IsEnable": true },
+        {
+          "$type": "FightTask", "IsEnable": true, "Name": "龙门币或固源岩",
+          "StagePlan": ["CE-6", "1-7"], "UseOptionalStage": true,
+          "EnableTimesLimit": true, "TimesLimit": 1, "Series": 1,
+          "UseMedicine": false, "UseStone": false, "UseWeeklySchedule": true,
+          "WeeklySchedule": {
+            "Monday": true, "Tuesday": true, "Wednesday": true,
+            "Thursday": true, "Friday": true, "Saturday": false, "Sunday": false
+          }
+        },
+        { "$type": "AwardTask", "IsEnable": true, "Award": true, "Mail": false }
+      ]
+    },
+    "晚间基建": {
+      "Gui": {
+        "RuntimeSettings": { "ClientType": "Official", "DeployWithPause": false },
+        "ConnectSettings": { "Address": "127.0.0.1:5555", "TouchMode": "MaaTouch" }
+      },
+      "TaskQueue": [
+        {
+          "$type": "InfrastTask", "IsEnable": true, "Mode": "Normal",
+          "DormThreshold": 30, "UsesOfDrones": "_NotUse",
+          "RoomList": [
+            { "Room": "Mfg" }, { "Room": "Trade" }, { "Room": "Power" },
+            { "Room": "Control" }, { "Room": "Reception" }, { "Room": "Office" },
+            { "Room": "Dorm" }
+          ]
+        },
+        {
+          "$type": "UserDataUpdateTask", "IsEnable": true, "TriggerInterval": "Daily",
+          "UpdateOperBox": true, "UpdateDepot": true
+        }
+      ]
+    }
+  },
+  "Timers": {
+    "CustomConfig": true,
+    "List": [
+      { "Id": 0, "Config": "早间日常", "Hour": 8, "Minute": 30, "IsEnabled": false },
+      { "Id": 1, "Config": "晚间基建", "Hour": 20, "Minute": 0, "IsEnabled": false }
+    ]
+  }
+}
