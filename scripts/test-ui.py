@@ -36,6 +36,11 @@ esac
     if not (folder / "passed").is_file():
         raise RuntimeError("Background UI checks did not complete")
     if suite == "full":
+        # Reopen the saved queue in a fresh, offline process after removing the source table.
+        assert not (folder / "user/外部排班表.json").exists()
+        check = subprocess.run([binary, "--verify"], cwd=folder, env=env,
+                               text=True, capture_output=True, timeout=60)
+        assert not check.returncode and "队列验证通过" in check.stdout, (check.stdout, check.stderr)
         assert (folder / "adb-commands").read_text().splitlines() == [
             "devices", "connect 127.0.0.1:6610", "devices"]
     print(f"Hidden native window and isolated {suite} checks passed")

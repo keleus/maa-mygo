@@ -56,7 +56,7 @@ pub fn edit(t: &mut Task, change: Edit) -> Result<()> {
     let toggle = matches!(&change, Edit::Toggle(..));
     match change {
         Edit::Set(k, v) => {
-            if k == "filename" && t.kind == "Infrast" {
+            if k == "filename" && t.kind == "Infrast" && p[k] != v {
                 p["plan_index"] = json!(0);
                 p["plan_by_time"] = json!(false);
             }

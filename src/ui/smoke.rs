@@ -1,11 +1,23 @@
 //! Opt-in integration harness run by scripts/test-ui.sh with an isolated data directory.
 use super::*;
 use gpui_component::input::{Enter, Escape, MoveDown, MoveUp};
+use shift::Action as Period;
 use stages::Target;
 
 enum Interaction {
     Click(Act),
     Type(&'static str, &'static str),
+    ImportShift,
+    PasteShift,
+    ReuseShift,
+    RawShift,
+    LoadLegacyShift,
+    ImportLegacyShift,
+    TypePeriod((usize, usize, usize), &'static str),
+    CheckPeriods([&'static str; 6]),
+    RejectPeriod,
+    Resize(f32, f32),
+    CheckShiftScroll,
     Key(Box<dyn Action>),
     CheckStage(&'static str),
     CheckTool(Tool),
@@ -186,6 +198,46 @@ async fn run(
             ))),
             Click(Act::Edit(Edit::Set("plan_index", json!(1)))),
             Click(Act::Flag("cycle_plan", true)),
+            Click(Act::Shift(Period::Open)),
+            Click(Act::Shift(Period::Add(0))),
+            Click(Act::Shift(Period::Add(1))),
+            Click(Act::Shift(Period::Add(2))),
+            Click(Act::Shift(Period::Lock)),
+            TypePeriod((0, 0, 0), "23:30"),
+            CheckPeriods(["23:30", "07:29", "07:30", "15:29", "15:30", "23:29"]),
+            Click(Act::Shift(Period::Offset(60))),
+            CheckPeriods(["00:30", "08:29", "08:30", "16:29", "16:30", "00:29"]),
+            Click(Act::Save),
+            Click(Act::Flag("plan_by_time", true)),
+            ImportShift,
+            PasteShift,
+            Click(Act::Edit(Edit::Set("plan_index", json!(1)))),
+            Click(Act::Flag("plan_by_time", true)),
+            Click(Act::Raw),
+            RawShift,
+            Click(Act::Raw),
+            LoadLegacyShift,
+            ImportLegacyShift,
+            ReuseShift,
+            Click(Act::Shift(Period::Open)),
+            TypePeriod((0, 0, 0), "01:30"),
+            Click(Act::Shift(Period::Lock)),
+            TypePeriod((1, 0, 1), "25:00"),
+            RejectPeriod,
+            TypePeriod((1, 0, 1), "17:12"),
+            Click(Act::Shift(Period::Add(1))),
+            Click(Act::Shift(Period::Remove(1, 1))),
+            CheckPeriods(["01:30", "09:29", "09:30", "17:12", "17:30", "01:29"]),
+            Click(Act::Save),
+            Resize(960., 620.),
+            Click(Act::Shift(Period::Open)),
+            Click(Act::Shift(Period::Offset(-60))),
+            Click(Act::Shift(Period::Add(0))),
+            Click(Act::Shift(Period::Add(1))),
+            Click(Act::Shift(Period::Add(2))),
+            CheckShiftScroll,
+            Key(Box::new(Escape)),
+            Resize(1160., 774.),
             Click(Act::Select(4)),
             Click(Act::Flag("visit_friends_once", true)),
             Click(Act::InspectorTab(1)),
@@ -344,6 +396,160 @@ async fn run(
                                 .clone();
                             state.update(cx, |s, cx| s.set_value(text, window, cx));
                         }
+                        ReuseShift => {
+                            let previous = ui.task().unwrap().params.clone();
+                            let path = previous["filename"].as_str().context("缺少副本路径")?;
+                            let input = ui
+                                .inputs
+                                .get("task-filename")
+                                .context("缺少排班表输入框")?
+                                .0
+                                .clone();
+                            input.update(cx, |s, cx| s.set_value(path.to_owned(), window, cx));
+                            ui.dispatch(Act::Save, window, cx);
+                            ensure!(ui.task().unwrap().params == previous);
+                            ensure!(
+                                Settings::load(&home())?.current().tasks[ui.selected].params
+                                    == previous
+                            );
+                        }
+                        LoadLegacyShift => {
+                            let file = ui.task().unwrap().params["filename"].clone();
+                            let source = home().join("user/外部排班表.json");
+                            std::fs::copy(file.as_str().unwrap(), &source)?;
+                            ui.settings.current_mut().tasks[ui.selected].params["filename"] =
+                                json!(source);
+                            ui.settings.save(&home())?;
+                            ui.reset_fields();
+                        }
+                        ImportShift | PasteShift | RawShift | ImportLegacyShift => {
+                            let key = if ui.raw { "raw" } else { "task-filename" };
+                            let input = ui.inputs.get(key).context("缺少排班表输入框")?.0.clone();
+                            let previous = ui.task().unwrap().params.clone();
+                            let original = std::fs::read(previous["filename"].as_str().unwrap())?;
+                            let source = home().join("user/外部排班表.json");
+                            if matches!(act, ImportShift) {
+                                // Exercise the native picker's completion without opening a dialog.
+                                let saved = std::fs::read(home().join("settings.json"))?;
+                                std::fs::write(&source, "{}")?;
+                                ui.path_picked(key, &input, &source, window, cx);
+                                ensure!(ui.notice.take().is_some());
+                                ensure!(ui.task().unwrap().params == previous);
+                                ensure!(std::fs::read(home().join("settings.json"))? == saved);
+                                std::fs::write(&source, &original)?;
+                                ui.path_picked(key, &input, &source, window, cx);
+                            } else if matches!(act, ImportLegacyShift) {
+                                ensure!(
+                                    input.read(cx).value() == source.to_string_lossy().as_ref()
+                                );
+                                ui.dispatch(
+                                    Act::Edit(Edit::Set("filename", json!(source))),
+                                    window,
+                                    cx,
+                                );
+                            } else {
+                                std::fs::write(&source, &original)?;
+                                let text = if ui.raw {
+                                    let mut raw = previous.clone();
+                                    raw["filename"] = json!(source);
+                                    raw.to_string()
+                                } else {
+                                    source.to_string_lossy().into_owned()
+                                };
+                                input.update(cx, |s, cx| s.set_value(text, window, cx));
+                                ui.dispatch(Act::Save, window, cx);
+                            }
+                            ensure!(std::fs::read(&source)? == original);
+                            std::fs::remove_file(&source)?;
+                            let restored = Settings::load(&home())?;
+                            let params = &restored.current().tasks[ui.selected].params;
+                            ensure!(*params == ui.task().unwrap().params);
+                            ensure!(params["filename"] != previous["filename"]);
+                            if matches!(act, ImportLegacyShift | RawShift) {
+                                ensure!(
+                                    params["plan_index"] == 1 && params["plan_by_time"] == true
+                                );
+                            } else {
+                                ensure!(
+                                    params["plan_index"] == 0 && params["plan_by_time"] == false
+                                );
+                            }
+                            let path = std::path::Path::new(params["filename"].as_str().unwrap());
+                            ensure!(crate::choices::is_shift_copy(path));
+                            ensure!(std::fs::read(path)? == original);
+                            // A late callback on the old field must not replace this selection.
+                            ui.path_picked(key, &input, &source, window, cx);
+                            if matches!(act, PasteShift) {
+                                ui.dispatch(
+                                    Act::Edit(Edit::Set("filename", serde_json::Value::Null)),
+                                    window,
+                                    cx,
+                                );
+                                ensure!(ui.task().unwrap().params["filename"].is_null());
+                                ensure!(path.is_file());
+                                ui.dispatch(
+                                    Act::Edit(Edit::Set("filename", json!(path))),
+                                    window,
+                                    cx,
+                                );
+                                ensure!(ui.task().unwrap().params["filename"] == json!(path));
+                            }
+                        }
+                        TypePeriod(node, text) => {
+                            let editor = ui.shift_editor.as_ref().context("时段编辑器已关闭")?;
+                            let state = editor.inputs.get(&node).context("缺少时间输入框")?;
+                            state.update(cx, |s, cx| {
+                                s.focus(window, cx);
+                                s.set_value(text, window, cx);
+                            });
+                        }
+                        Resize(width, height) => window.resize(size(px(width), px(height))),
+                        CheckShiftScroll => {
+                            let editor = ui.shift_editor.as_ref().context("缺少时段编辑器")?;
+                            let scroll = &editor.scroll;
+                            ensure!(
+                                scroll.max_offset().height > px(0.)
+                                    && scroll.bounds().size.height > px(100.)
+                                    && scroll.bounds().bottom()
+                                        < window.viewport_size().height - px(70.),
+                                "小窗口的排班表不可滚动 · {:?} {:?}",
+                                scroll.bounds(),
+                                scroll.max_offset()
+                            );
+                            let input = &editor.inputs[&(2, 1, 1)];
+                            input.update(cx, |s, cx| s.focus(window, cx));
+                        }
+                        CheckPeriods(expected) => {
+                            let editor = ui.shift_editor.as_ref().context("缺少时段编辑器")?;
+                            let bounds = editor.scroll.bounds();
+                            ensure!(
+                                bounds.size.height > px(100.)
+                                    && bounds.bottom() < window.viewport_size().height - px(70.),
+                                "时段列表布局异常 · {bounds:?}"
+                            );
+                            ensure!(editor.inputs.len() == expected.len());
+                            for (n, time) in expected.iter().enumerate() {
+                                let value = editor.inputs[&(n / 2, 0, n % 2)].read(cx).value();
+                                ensure!(
+                                    value.as_str() == *time,
+                                    "时段 {n} 显示 {value}，预期 {time}"
+                                );
+                            }
+                        }
+                        RejectPeriod => {
+                            let file = ui.task().unwrap().params["filename"]
+                                .as_str()
+                                .context("未切换到本地副本")?
+                                .to_owned();
+                            ensure!(
+                                std::path::Path::new(&file)
+                                    .starts_with(home().join("custom_infrast"))
+                            );
+                            let before = std::fs::read(&file)?;
+                            ui.dispatch(Act::Save, window, cx);
+                            ensure!(ui.shift_editor.is_some() && ui.notice.take().is_some());
+                            ensure!(std::fs::read(&file)? == before);
+                        }
                         Key(action) => {
                             let id = ui
                                 .dropdown
@@ -494,6 +700,13 @@ async fn run(
         ensure!(first.tasks[3].params["threshold"] == 0.36);
         ensure!(first.tasks[3].params["facility"][0] == "Trade");
         ensure!(first.tasks[3].params["plan_index"] == 1);
+        let shift = &first.tasks[3].params;
+        ensure!(shift["cycle_plan"] == true && shift["plan_by_time"] == true);
+        let saved = crate::data::read(shift["filename"].as_str().context("缺少排班表路径")?)
+            .context("排班表未保存")?;
+        ensure!(saved["plans"][0]["period"] == json!([["01:30", "09:29"]]));
+        ensure!(saved["plans"][1]["period"] == json!([["09:30", "17:12"]]));
+        ensure!(saved["plans"][2]["period"] == json!([["17:30", "01:29"]]));
         ensure!(first.tasks[4].params["blacklist"] == json!([]));
         ensure!(first.tasks[6].params["blackflow_start_rewards"] == 64);
         ensure!(first.tasks[7].params["plans"][0]["skill_mastery"] == json!([0, 0, 3]));

@@ -186,6 +186,95 @@ impl Form<'_, '_> {
                     ),
             )
     }
+    fn shift_file(&mut self, path: &str, table: Option<&crate::choices::Shift>) -> Div {
+        let p = self.p;
+        let imported = table.is_some() && crate::choices::is_shift_copy(std::path::Path::new(path));
+        let header = row()
+            .child(title("本地排班表", p))
+            .child(div().flex_1())
+            .when(home().join("custom_infrast").is_dir(), |r| {
+                r.child(
+                    button(
+                        "shift-copies",
+                        "副本目录",
+                        Act::Reveal("custom_infrast"),
+                        p,
+                        self.cx,
+                    )
+                    .text_color(rgb(p.muted))
+                    .h(px(28.))
+                    .text_size(px(12.5)),
+                )
+            });
+        let mut pane = col().flex_none().gap_1p5().child(header);
+        if let Some(table) = table {
+            let mut info = row().gap_2().child(
+                txt(table.title.clone(), 12.5, p.ink)
+                    .flex_1()
+                    .min_w_0()
+                    .truncate(),
+            );
+            if imported {
+                info = info.child(pill("已导入 MaaMac", p)).child(glyph(
+                    "clear-shift",
+                    I::Close,
+                    set("filename", Value::Null),
+                    p,
+                    self.cx,
+                ));
+            } else {
+                info = info.child(
+                    button(
+                        "import-shift",
+                        "导入当前表",
+                        set("filename", path),
+                        p,
+                        self.cx,
+                    )
+                    .text_color(rgb(p.accent))
+                    .h(px(28.))
+                    .text_size(px(12.5)),
+                );
+            }
+            pane = pane.child(info);
+        }
+        let input = self.desk.input(
+            "task-filename",
+            if imported { "" } else { path },
+            if imported {
+                "更换文件，或粘贴新路径后保存"
+            } else {
+                "选择 JSON 文件，或粘贴路径后保存"
+            },
+            false,
+            self.w,
+            self.cx,
+        );
+        pane = pane.child(
+            row()
+                .gap_1()
+                .child(div().flex_1().min_w_0().child(input))
+                .child(glyph(
+                    "pick-task-filename",
+                    I::FolderOpen,
+                    Act::Pick("task-filename".into()),
+                    p,
+                    self.cx,
+                )),
+        );
+        if path.is_empty() {
+            pane = pane.child(hint(
+                "选择本地文件后会自动导入 MaaMac，原文件可移走或删除。",
+                p,
+            ));
+        } else if table.is_some() && !imported {
+            pane = pane.child(hint(
+                "此任务仍使用外部文件。导入后，移动或删除原文件都不影响排班。",
+                p,
+            ));
+        }
+        pane
+    }
     pub(super) fn shift(&mut self) -> Div {
         let p = self.p;
         let v = &self.t.params;
@@ -217,23 +306,17 @@ impl Form<'_, '_> {
                 .child(txt(format!("{} 班", f.plans.len()), 11.5, p.muted)),
             );
         }
-        pane = pane.child(self.desk.field(
-            "task-filename",
-            "本地排班表",
-            if path.starts_with("builtin://") {
-                ""
-            } else {
-                path
-            },
-            "选择 JSON 文件后保存",
-            self.w,
-            self.cx,
-        ));
-        let external = if !path.is_empty() && !path.starts_with("builtin://") {
-            crate::choices::Shift::read(std::path::Path::new(path), path.into())
+        let local_path = if path.starts_with("builtin://") {
+            ""
         } else {
-            None
+            path
         };
+        let local = if local_path.is_empty() {
+            None
+        } else {
+            crate::choices::Shift::read(std::path::Path::new(local_path), local_path.into())
+        };
+        pane = pane.child(self.shift_file(local_path, local.as_ref()));
         let Some(shift) = self
             .desk
             .index
@@ -241,7 +324,7 @@ impl Form<'_, '_> {
             .shifts
             .iter()
             .find(|f| f.key == path)
-            .or(external.as_ref())
+            .or(local.as_ref())
         else {
             if !path.is_empty() {
                 pane = pane.child(txt("无法读取该排班表，请重新选择。", 12., p.danger));
@@ -281,7 +364,24 @@ impl Form<'_, '_> {
                 ));
             }
         }
-        pane = pane.child(title("排班方案", p));
+        pane = pane.child(
+            row()
+                .gap_2()
+                .child(title("排班方案", p))
+                .child(div().flex_1())
+                .child(
+                    button(
+                        "edit-shift",
+                        "编辑时段",
+                        Act::Shift(shift::Action::Open),
+                        p,
+                        self.cx,
+                    )
+                    .text_color(rgb(p.accent))
+                    .h(px(28.))
+                    .text_size(px(12.5)),
+                ),
+        );
         let now = chrono::Local::now().time();
         let current = if auto {
             shift.plans.iter().position(|s| s.covers(now))
@@ -305,7 +405,10 @@ impl Form<'_, '_> {
                         p,
                         self.cx,
                     )
-                    .justify_start(),
+                    .justify_start()
+                    .h_auto()
+                    .min_h(px(27.))
+                    .py_1(),
                 )
             };
         }

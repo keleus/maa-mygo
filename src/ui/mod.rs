@@ -7,6 +7,7 @@ mod menu;
 mod pages;
 mod recognition;
 mod reorder;
+mod shift;
 #[cfg(feature = "ui-smoke")]
 mod smoke;
 mod stages;
@@ -111,6 +112,7 @@ enum Act {
     FilterEvents,
     OpenStages,
     Edit(Edit),
+    Shift(shift::Action),
     InspectorTab(usize),
     Expand(&'static str),
     MultiFile,
@@ -133,6 +135,7 @@ struct Desktop {
     index: crate::data::Index,
     picker: stages::Picker,
     inspector_tab: usize,
+    shift_editor: Option<shift::Editor>,
     dropdown: dropdown::Dropdown,
     recruit_tags: Vec<String>,
     emulator: Option<&'static str>,
@@ -252,6 +255,7 @@ impl Desktop {
             index: Default::default(),
             picker: Default::default(),
             inspector_tab: 0,
+            shift_editor: None,
             dropdown: Default::default(),
             recruit_tags: vec![],
             emulator: None,
@@ -294,9 +298,21 @@ impl Desktop {
         self.dirty = false;
     }
     fn flush(&mut self, cx: &App) -> Result<()> {
+        self.commit_fields(cx, None)
+    }
+    fn commit_fields(
+        &mut self,
+        cx: &App,
+        selected_shift: Option<&serde_json::Value>,
+    ) -> Result<()> {
+        ensure!(self.shift_editor.is_none(), "请先保存或取消排班时段编辑");
         let mut next = self.settings.clone();
         let mut changed = false;
         for (key, (state, original)) in &self.inputs {
+            // A selection replaces a partially typed path, even if it was invalid.
+            if selected_shift.is_some() && key == "task-filename" {
+                continue;
+            }
             let txt = state.read(cx).value().to_string();
             if key.starts_with("aux-") || txt == *original {
                 continue;
@@ -415,8 +431,26 @@ impl Desktop {
                 _ => (),
             }
         }
+        if let Some(key) = selected_shift {
+            let task = &mut next.current_mut().tasks[self.selected];
+            crate::editor::edit(task, Edit::Set("filename", key.clone()))?;
+            changed = true;
+        }
         if changed {
-            next.save(&home())?;
+            // The file dialog, a pasted path and advanced JSON share one import
+            // transaction. Don't reimport on unrelated edits to older profiles.
+            if self.task().is_some_and(|t| {
+                t.kind == "Infrast"
+                    && (selected_shift.is_some()
+                        || next.current().tasks[self.selected].params["filename"]
+                            != t.params["filename"])
+            }) {
+                crate::choices::save_shift_selection(&mut next, self.selected)?;
+                self.inputs.remove("task-filename");
+                self.inputs.remove("raw");
+            } else {
+                next.save(&home())?;
+            }
             if self.settings.current().id != next.current().id
                 || self.settings.current().device != next.current().device
             {
@@ -426,6 +460,31 @@ impl Desktop {
         }
         self.dirty = false;
         Ok(())
+    }
+    fn path_picked(
+        &mut self,
+        key: &str,
+        input: &Entity<InputState>,
+        path: &std::path::Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Changing profile or task replaces the input while the dialog is open.
+        if self.inputs.get(key).is_none_or(|(state, _)| state != input) {
+            return;
+        }
+        if key == "task-filename" && self.task().is_some_and(|t| t.kind == "Infrast") {
+            let Some(path) = path.to_str() else {
+                self.notice = Some("排班表路径无法识别，请重命名后再选择".into());
+                cx.notify();
+                return;
+            };
+            self.dispatch(Act::Edit(Edit::Set("filename", json!(path))), window, cx);
+        } else {
+            input.update(cx, |s, cx| {
+                s.set_value(path.to_string_lossy().to_string(), window, cx)
+            });
+        }
     }
     fn dispatch(&mut self, act: Act, window: &mut Window, cx: &mut Context<Self>) {
         self.notice = None;
@@ -466,6 +525,9 @@ impl Desktop {
             )
         {
             anyhow::bail!("请先完成或跳过初始化向导");
+        }
+        if matches!(act, Act::Shift(_)) || self.shift_editor.is_some() && act != Act::Stop {
+            return self.shift_action(act, window, cx);
         }
         match &act {
             Act::Expand(key) => {
@@ -582,12 +644,19 @@ impl Desktop {
             return Ok(());
         }
         if let Act::Pick(key) = act {
-            let input = self.inputs.get(&key).unwrap().0.clone();
+            let input = self.inputs.get(&key).context("请重新选择文件")?.0.clone();
+            let weak = cx.entity().downgrade();
+            let prompt =
+                if key == "task-filename" && self.task().is_some_and(|t| t.kind == "Infrast") {
+                    "导入排班表"
+                } else {
+                    "选择"
+                };
             let dialog = cx.prompt_for_paths(PathPromptOptions {
                 files: true,
                 directories: key == "launch",
                 multiple: false,
-                prompt: Some("选择".into()),
+                prompt: Some(prompt.into()),
             });
             window
                 .spawn(cx, async move |cx| {
@@ -595,13 +664,21 @@ impl Desktop {
                         && let Some(path) = paths.first()
                     {
                         let _ = cx.update(|window, cx| {
-                            input.update(cx, |s, cx| {
-                                s.set_value(path.to_string_lossy().to_string(), window, cx)
-                            })
+                            let _ = weak.update(cx, |ui, cx| {
+                                ui.path_picked(&key, &input, path, window, cx);
+                            });
                         });
                     }
                 })
                 .detach();
+            return Ok(());
+        }
+        if let Act::Edit(Edit::Set("filename", key)) = &act
+            && self.task().is_some_and(|t| t.kind == "Infrast")
+        {
+            self.commit_fields(cx, Some(key))?;
+            self.confirm = None;
+            self.reset_fields();
             return Ok(());
         }
         self.flush(cx)?;

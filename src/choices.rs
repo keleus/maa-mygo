@@ -1,12 +1,14 @@
 //! Names and choices are read from the same versioned resources used by MaaCore.
-use crate::{data::read, editor::values, update::Runtime};
-use anyhow::{Context, Result, ensure};
-use chrono::{Local, NaiveTime};
+mod shift;
+use crate::{data::read, editor::values};
+use anyhow::{Result, ensure};
 use serde_json::Value;
-use std::{
-    collections::BTreeMap,
-    path::{Path, PathBuf},
+#[cfg(test)]
+pub use shift::shift_path;
+pub use shift::{
+    Shift, ShiftDraft, ShiftTime, is_shift_copy, resolve_shift, save_shift_selection, shift_key,
 };
+use std::{collections::BTreeMap, path::PathBuf};
 
 #[derive(Default)]
 pub struct Choices {
@@ -36,113 +38,6 @@ pub fn profession(s: &str) -> Option<(&'static str, &'static str)> {
         "SPECIAL" => ("Special", "特种"),
         _ => return None,
     })
-}
-pub struct Shift {
-    pub key: String,
-    pub title: String,
-    pub plans: Vec<Plan>,
-}
-pub struct Plan {
-    pub name: String,
-    pub periods: Vec<(NaiveTime, NaiveTime)>,
-}
-impl Plan {
-    pub fn covers(&self, at: NaiveTime) -> bool {
-        use chrono::Timelike;
-        let at = at.with_second(0).unwrap().with_nanosecond(0).unwrap();
-        self.periods.iter().any(|(a, b)| {
-            if a <= b {
-                *a <= at && at <= *b
-            } else {
-                at >= *a || at <= *b
-            }
-        })
-    }
-    pub fn label(&self) -> String {
-        let mut v = self.name.clone();
-        for (start, end) in &self.periods {
-            v.push_str(&format!(
-                "  {}–{}",
-                start.format("%H:%M"),
-                end.format("%H:%M")
-            ));
-        }
-        v
-    }
-}
-fn time(v: &Value) -> Option<NaiveTime> {
-    let s = v.as_str()?;
-    if s == "24:00" {
-        return NaiveTime::from_hms_opt(23, 59, 59);
-    }
-    NaiveTime::parse_from_str(s, "%H:%M")
-        .or_else(|_| NaiveTime::parse_from_str(s, "%H:%M:%S"))
-        .ok()
-}
-impl Shift {
-    pub fn read(path: &Path, key: String) -> Option<Self> {
-        let doc = read(path)?;
-        let title = doc["title"]
-            .as_str()
-            .unwrap_or(path.file_stem()?.to_str()?)
-            .to_owned();
-        let mut plans = vec![];
-        for (i, plan) in doc["plans"].as_array()?.iter().enumerate() {
-            let periods = values(&plan["period"])
-                .iter()
-                .filter_map(|v| Some((time(&v[0])?, time(&v[1])?)))
-                .collect();
-            let name = plan["name"]
-                .as_str()
-                .map(str::to_owned)
-                .unwrap_or_else(|| format!("第 {} 班", i + 1));
-            plans.push(Plan { name, periods });
-        }
-        (!plans.is_empty()).then_some(Self { key, title, plans })
-    }
-}
-pub fn shift_path(rt: &Runtime, s: &str) -> Result<PathBuf> {
-    if let Some(name) = s.strip_prefix("builtin://") {
-        ensure!(
-            Path::new(name).file_name().and_then(|x| x.to_str()) == Some(name)
-                && name.ends_with(".json"),
-            "排班表名称无效"
-        );
-        return rt
-            .layers()
-            .into_iter()
-            .rev()
-            .map(|p| p.join("resource/custom_infrast").join(name))
-            .find(|p| p.is_file())
-            .context("当前资源版本未提供此排班表，请重新选择");
-    }
-    Ok(PathBuf::from(s))
-}
-pub fn shift_key(p: &Value) -> String {
-    format!(
-        "{}#{}",
-        p["filename"].as_str().unwrap_or_default(),
-        p["plan_index"].as_u64().unwrap_or(0)
-    )
-}
-pub fn resolve_shift(rt: &Runtime, p: &mut Value, verify: bool) -> Result<u64> {
-    let path = shift_path(rt, p["filename"].as_str().context("未选择排班表")?)?;
-    let shift = Shift::read(&path, String::new()).context("无法读取排班表或缺少方案")?;
-    if p["plan_by_time"] == true && !verify {
-        let now = Local::now().time();
-        let n = shift
-            .plans
-            .iter()
-            .position(|s| s.covers(now))
-            .context("当前时间不在排班表的任一时段内")?;
-        p["plan_index"] = serde_json::json!(n);
-    }
-    ensure!(
-        p["plan_index"].as_u64().unwrap_or(0) < shift.plans.len() as u64,
-        "排班方案不存在，请重新选择"
-    );
-    p["filename"] = serde_json::json!(path);
-    Ok(shift.plans.len() as u64)
 }
 impl Choices {
     pub fn load(roots: &[PathBuf]) -> Self {

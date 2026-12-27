@@ -474,7 +474,9 @@ impl Render for Desktop {
                     .child(primary("yes", "确认", act, p, cx).bg(rgb(p.danger))),
             );
         }
-        if let Some(note) = &self.notice {
+        if let Some(note) = &self.notice
+            && self.shift_editor.is_none()
+        {
             main = main.child(
                 row()
                     .pb_3()
@@ -539,5 +541,8 @@ impl Render for Desktop {
             }))
             .child(self.sidebar(cx))
             .child(main.child(body).child(status))
+            .when_some(self.shift_editor.as_ref(), |root, editor| {
+                root.child(editor.render(self.notice.as_deref(), p, window, cx))
+            })
     }
 }
