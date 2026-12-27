@@ -36,7 +36,7 @@ impl Render for Floating {
                 .w(size.width)
                 .font_family(".AppleSystemUIFont")
                 .shadow_lg()
-                .child(Switch::new("drag-switch").small().checked(task.enabled));
+                .child(Switch::new(task.id).small().checked(task.enabled));
             // GPUI fixes a drag view's root at the cursor offset, so the
             // threshold correction must be applied to a child of that root.
             let wrapper = div().w(size.width).h(size.height).child(card);

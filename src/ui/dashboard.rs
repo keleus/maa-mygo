@@ -224,8 +224,10 @@ impl Desktop {
         for (_, i) in sort.positions() {
             let t = &profile.tasks[i];
             let selected = i == self.selected && !self.adding_task;
+            // GPUI keeps the switch's previous value under the card's ID.
+            // A row number would animate from the previous occupant on drop.
             let task = task_card(t, selected, height, p)
-                .id(("task", i))
+                .id(t.id)
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, e: &MouseDownEvent, _, _| {
@@ -234,7 +236,7 @@ impl Desktop {
                 )
                 .cursor_pointer()
                 .hover(move |s| s.bg(rgb(p.tint)))
-                .child(toggle(format!("switch-{i}"), t.enabled, Act::Toggle(i), cx))
+                .child(toggle("enabled", t.enabled, Act::Toggle(i), cx))
                 .on_click(cx.listener(move |this, _, w, cx| this.dispatch(Act::Select(i), w, cx)));
             list = list.child(sort.slot(i, sort.handle(task, i, &t.title(), cx)));
         }

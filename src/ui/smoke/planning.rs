@@ -82,7 +82,7 @@ impl WindowTest<'_> {
         })
     }
 
-    fn click_tile(&mut self, kind: &str) -> Result<()> {
+    fn click_at(&mut self, locate: impl FnOnce() -> Result<Point<Pixels>>) -> Result<()> {
         use objc2_app_kit::NSEventType;
         let (view, height) = self.handle.update(self.cx, |_, w, cx| {
             w.refresh();
@@ -90,7 +90,7 @@ impl WindowTest<'_> {
             (test_view(w), w.viewport_size().height)
         })?;
         let view = view?;
-        let at = add_task::tile(kind)?.center();
+        let at = locate()?;
         mouse_event(&view, height, NSEventType::LeftMouseDown, at)?;
         mouse_event(&view, height, NSEventType::LeftMouseUp, at)
     }
@@ -119,6 +119,25 @@ pub(super) async fn run(
     test.check_columns(1160., 774.).await?;
     test.click(Act::ChooseTask)?;
     drag(weak, handle, test.cx, "", 1, 3, DropAt::Escape).await?;
+    // Move the enabled Fight card past the disabled Mall card and back.
+    // The full task records, including each switch value, must follow the cards.
+    ensure!(initial.current().tasks[1].enabled && !initial.current().tasks[4].enabled);
+    drag(weak, handle, test.cx, "", 1, 4, DropAt::Target).await?;
+    // A click on the displaced switch must now edit Mall at its new index.
+    for enabled in [true, false] {
+        test.click_at(|| {
+            let card = reorder::observed("", 3).context("未找到换位后的信用收支卡片")?;
+            Ok(point(card.right() - px(27.), card.center().y))
+        })?;
+        test.frame(|ui, _, _| {
+            let tasks = &ui.profile().tasks;
+            ensure!(tasks[3].id == initial.current().tasks[4].id && tasks[3].enabled == enabled);
+            ensure!(tasks[4].id == initial.current().tasks[1].id && tasks[4].enabled);
+            Ok(())
+        })?;
+        Timer::after(Duration::from_millis(180)).await;
+    }
+    drag(weak, handle, test.cx, "", 4, 1, DropAt::Target).await?;
     test.cx.update(|cx| cx.dispatch_action(&menu::NewProfile))?;
     test.frame(|ui, _, _| {
         ensure!(ui.profile_draft.is_some(), "新建配置菜单未打开选择框");
@@ -188,7 +207,7 @@ pub(super) async fn run(
         Ok(())
     })?;
     test.click(Act::ChooseTask)?;
-    test.click_tile("Infrast")?;
+    test.click_at(|| Ok(add_task::tile("Infrast")?.center()))?;
     let base = test.frame(|ui, _, _| {
         let task = ui.task().context("未选中新任务")?;
         ensure!(ui.inspector_tab == 1 && !task.enabled && task.params["facility"] == json!([]));
