@@ -53,7 +53,7 @@ pub(super) fn install(view: &Entity<Desktop>, window: &Window, cx: &mut App) {
     bind!("cmd-shift-r", RunQueue, Act::Run(Mode::Run));
     bind!("cmd-.", StopRun, Act::Stop);
     bind!("cmd-shift-k", CheckQueue, Act::Run(Mode::Verify));
-    bind!("cmd-n", NewProfile, Act::New(false));
+    bind!("cmd-n", NewProfile, Act::NewProfile);
     bind!("cmd-1", ShowQueue, Act::Page(Queue));
     bind!("cmd-2", ShowTimers, Act::Page(Timers));
     bind!("cmd-3", ShowHistory, Act::Page(History));

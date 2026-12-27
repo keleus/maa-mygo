@@ -6,6 +6,7 @@ mod editor;
 mod guide;
 mod menu;
 mod pages;
+mod profile;
 mod recognition;
 mod reorder;
 mod shift;
@@ -66,7 +67,8 @@ enum Act {
 
     Page(Page),
     Profile(usize),
-    New(bool),
+    NewProfile,
+    ProfileSource(profile::Source),
     Delete,
     Select(usize),
     Toggle(usize),
@@ -137,6 +139,7 @@ struct Desktop {
     picker: stages::Picker,
     inspector_tab: usize,
     shift_editor: Option<shift::Editor>,
+    profile_draft: Option<profile::Draft>,
     dropdown: dropdown::Dropdown,
     recruit_tags: Vec<String>,
     emulator: Option<&'static str>,
@@ -258,6 +261,7 @@ impl Desktop {
             picker: Default::default(),
             inspector_tab: 0,
             shift_editor: None,
+            profile_draft: None,
             dropdown: Default::default(),
             recruit_tags: vec![],
             emulator: None,
@@ -310,6 +314,7 @@ impl Desktop {
         selected_shift: Option<&serde_json::Value>,
     ) -> Result<()> {
         ensure!(self.shift_editor.is_none(), "请先保存或取消排班时段编辑");
+        ensure!(self.profile_draft.is_none(), "请先完成或取消新建配置");
         let mut next = self.settings.clone();
         let mut changed = false;
         for (key, (state, original)) in &self.inputs {
@@ -520,7 +525,7 @@ impl Desktop {
         if self.settings.onboarding != Step::Complete
             && matches!(
                 act,
-                Act::New(_)
+                Act::NewProfile
                     | Act::Page(_)
                     | Act::Run(Mode::Run)
                     | Act::Single
@@ -532,6 +537,9 @@ impl Desktop {
         }
         if matches!(act, Act::Shift(_)) || self.shift_editor.is_some() && act != Act::Stop {
             return self.shift_action(act, window, cx);
+        }
+        if act == Act::NewProfile || self.profile_draft.is_some() && act != Act::Stop {
+            return self.profile_action(act, window, cx);
         }
         match &act {
             Act::Expand(key) => {
@@ -711,7 +719,6 @@ impl Desktop {
             act,
             Act::Page(_)
                 | Act::Profile(_)
-                | Act::New(_)
                 | Act::Delete
                 | Act::Select(_)
                 | Act::Add(_)
@@ -723,7 +730,7 @@ impl Desktop {
             self.inspector_tab = 0;
             self.recruit_tags.clear();
         }
-        if matches!(act, Act::Profile(_) | Act::New(_) | Act::Delete) {
+        if matches!(act, Act::Profile(_) | Act::Delete) {
             self.emulator = None;
         }
         self.close_dropdown();
@@ -770,23 +777,6 @@ impl Desktop {
                 next.selected = i;
                 selection = 0;
                 self.raw = false;
-            }
-            Act::New(copy) => {
-                let base = if copy {
-                    format!("{} 副本", p.name)
-                } else {
-                    "新配置".into()
-                };
-                let name = crate::import::unique(&next, &base);
-                let new = if copy {
-                    next.current().duplicate(name)
-                } else {
-                    Profile::new(&name)
-                };
-                next.profiles.push(new);
-                next.selected = next.profiles.len() - 1;
-                selection = 0;
-                self.page = Profiles;
             }
             Act::Delete => {
                 ensure!(next.profiles.len() > 1, "需要保留一套配置");
@@ -1188,9 +1178,11 @@ impl Desktop {
                 Theme::change(theme(next.dark), Some(window), cx);
                 Theme::global_mut(cx).colors.primary = rgb(0x088777).into();
             }
-            if self.settings.current().id != next.current().id
-                || self.settings.current().device != next.current().device
-            {
+            if self.profile().id != next.current().id {
+                self.use_profiles(next);
+                return Ok(());
+            }
+            if self.profile().device != next.current().device {
                 self.scan = Default::default();
             }
             self.settings = next;
@@ -1208,10 +1200,7 @@ impl Desktop {
     fn import(&mut self, path: &std::path::Path) -> Result<()> {
         let (next, note) = crate::import::load(&self.settings, path)?;
         next.save(&home())?;
-        self.settings = next;
-        self.selected = 0;
-        self.raw = false;
-        self.reset_fields();
+        self.use_profiles(next);
         self.service.log(note);
         self.sync_status();
         Ok(())

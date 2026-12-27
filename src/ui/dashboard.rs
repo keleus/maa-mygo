@@ -84,7 +84,7 @@ impl Desktop {
                 .mt_4()
                 .px_2()
                 .child(txt("我的配置", 11.5, p.muted))
-                .child(glyph("new", I::Plus, Act::New(false), p, cx)),
+                .child(glyph("new", I::Plus, Act::NewProfile, p, cx)),
         );
         let mut list = col()
             .id("profiles")
@@ -188,12 +188,16 @@ impl Desktop {
                     .child(strong(title, 23., p.ink))
                     .child(
                         txt(
-                            format!(
-                                "{}   /   {}   ·   {}",
-                                profile.name,
-                                client_name(&profile.device.client),
-                                profile.device.address
-                            ),
+                            if self.page == Updates {
+                                "所有配置共用核心、游戏资源和更新设置".to_owned()
+                            } else {
+                                format!(
+                                    "{}   /   {}   ·   {}",
+                                    profile.name,
+                                    client_name(&profile.device.client),
+                                    profile.device.address
+                                )
+                            },
                             12.5,
                             p.muted,
                         )
@@ -523,6 +527,7 @@ impl Render for Desktop {
         }
         if let Some(note) = &self.notice
             && self.shift_editor.is_none()
+            && self.profile_draft.is_none()
         {
             main = main.child(
                 row()
@@ -593,6 +598,9 @@ impl Render for Desktop {
             .child(main.child(body).child(status))
             .when_some(self.shift_editor.as_ref(), |root, editor| {
                 root.child(editor.render(self.notice.as_deref(), p, window, cx))
+            })
+            .when_some(self.profile_draft.as_ref(), |root, draft| {
+                root.child(draft.render(self, cx))
             })
     }
 }

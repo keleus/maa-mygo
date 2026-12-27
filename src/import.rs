@@ -127,9 +127,7 @@ fn from_windows(
     skipped: &mut usize,
     review: &mut usize,
 ) -> Result<Profile> {
-    let mut p = Profile::new(name);
-    p.tasks.clear();
-    p.timers.clear();
+    let mut p = Profile::blank(name);
     let gui = &source["Gui"];
     let game = &gui["RuntimeSettings"];
     let connection = &gui["ConnectSettings"];

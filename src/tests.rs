@@ -690,3 +690,37 @@ fn new_cards_are_off_and_do_not_copy_the_starter_examples() {
     assert_eq!(starter.current().tasks[1].params["stage"], "1-7");
     assert_eq!(starter.current().tasks[1].params["times"], 6);
 }
+
+#[test]
+fn blank_profiles_keep_global_preferences_but_no_local_jobs_or_devices() {
+    let mut s = Settings {
+        dark: true,
+        menu_bar: true,
+        prevent_sleep: false,
+        auto_resource: false,
+        auto_core: true,
+        core_channel: crate::update::Channel::Beta,
+        update_hours: 14,
+        ..Default::default()
+    };
+    s.current_mut().device.client = "YoStarKR".into();
+    s.current_mut().device.address = "other:5432".into();
+    s.current_mut().notify = true;
+    s.current_mut().timers[0].enabled = true;
+    let before = json!(s.current());
+    s.profiles.push(Profile::blank("空白"));
+    s.selected = 1;
+    let fresh = s.current();
+    assert!(fresh.tasks.is_empty() && fresh.timers.is_empty());
+    assert_eq!(fresh.device, Device::default());
+    assert!(!fresh.notify && !fresh.back_home);
+    assert_ne!(fresh.id, s.profiles[0].id);
+    s.current_mut().device.address = "mine:1234".into();
+    s.save(&crate::model::home()).unwrap();
+    let saved = Settings::load(&crate::model::home()).unwrap();
+    assert_eq!(before, json!(saved.profiles[0]));
+    assert_eq!(saved.current().device.address, "mine:1234");
+    assert!(saved.dark && saved.menu_bar && !saved.prevent_sleep);
+    assert!(saved.auto_core && !saved.auto_resource && saved.update_hours == 14);
+    assert_eq!(saved.core_channel, crate::update::Channel::Beta);
+}

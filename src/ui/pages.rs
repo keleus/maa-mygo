@@ -187,7 +187,7 @@ impl Desktop {
                     .child(
                         title_line(
                             "游戏与连接",
-                            "区服和触控方式随配置切换。测试连接不会执行任务。",
+                            "设备、区服和启动设置仅保存在当前配置中。测试连接不会执行任务。",
                             p,
                         )
                         .child(button(
@@ -248,11 +248,10 @@ impl Desktop {
                         p,
                     )
                     .child(button("import", "导入", Act::Import, p, cx))
-                    .child(button("dup", "复制当前", Act::New(true), p, cx))
                     .child(primary(
                         "add-profile",
                         "＋ 新建配置",
-                        Act::New(false),
+                        Act::NewProfile,
                         p,
                         cx,
                     )),
@@ -271,10 +270,10 @@ impl Desktop {
                                 txt(
                                     format!(
                                         "{}   ·   {}   ·   {} 项任务   ·   {} 个定时",
-                                        pr.device.client,
+                                        dashboard::client_name(&pr.device.client),
                                         pr.device.address,
-                                        pr.enabled_count(),
-                                        pr.timers.iter().filter(|t| t.enabled).count()
+                                        pr.tasks.len(),
+                                        pr.timers.len()
                                     ),
                                     12.5,
                                     p.muted,
@@ -284,17 +283,67 @@ impl Desktop {
                             ),
                     );
                 }
-                body.child(list).child(card(p).child(title_line("当前配置","任务参数、设备和运行后操作分别保存。",p)
-                    .child(button("export","导出 JSON",Act::Export,p,cx))
-                    .when(self.settings.profiles.len()>1,|r|r.child(button("delete-profile","删除配置",Act::Delete,p,cx).text_color(rgb(p.danger)))))
-                    .child(self.field("name","配置名称",&profile.name,"如 晚间基建",window,cx))
-                    .child(self.field("run-limit","执行时限（分钟，0 表示不限）",&profile.run_limit_minutes.to_string(),"0",window,cx))
-                    .child(row().gap_2().child(flag("notify","完成后发送 macOS 通知",profile.notify,p,cx).flex_1()).child(button("privacy","管理权限",Act::Guide(Step::Permissions),p,cx)))
-                    .child(flag("back","任务结束后返回游戏主页",profile.back_home,p,cx)))
-                    .child(card(p).child(section("全局偏好","适用于所有配置",p)).child(flag("dark","深色外观",self.settings.dark,p,cx))
-                        .child(flag("bar","在菜单栏显示 MaaMac，关闭窗口后继续运行",self.settings.menu_bar,p,cx))
-                        .child(flag("sleep","任务执行期间防止系统空闲休眠",self.settings.prevent_sleep,p,cx))
-                        .child(row().gap_2().child(button("guide","初始化向导",Act::Guide(Step::Welcome),p,cx)).child(button("home","打开数据目录",Act::Reveal(""),p,cx)).child(button("repo","上游项目 ↗",Act::Open("https://github.com/MaaAssistantArknights/MaaAssistantArknights"),p,cx))))
+                let local = card(p)
+                    .child(
+                        title_line(
+                            "当前配置",
+                            "设备、区服、任务、定时和运行设置随配置切换。",
+                            p,
+                        )
+                        .child(button("export", "导出 JSON", Act::Export, p, cx))
+                        .when(self.settings.profiles.len() > 1, |r| {
+                            r.child(
+                                button("delete-profile", "删除配置", Act::Delete, p, cx)
+                                    .text_color(rgb(p.danger)),
+                            )
+                        }),
+                    )
+                    .child(self.field("name", "配置名称", &profile.name, "如 晚间基建", window, cx))
+                    .child(self.field(
+                        "run-limit",
+                        "执行时限（分钟，0 表示不限）",
+                        &profile.run_limit_minutes.to_string(),
+                        "0",
+                        window,
+                        cx,
+                    ))
+                    .child(
+                        row()
+                            .gap_2()
+                            .min_h(px(39.))
+                            .child(txt("完成后发送 macOS 通知", 13., p.ink))
+                            .child(
+                                button("privacy", "管理权限", Act::Guide(Step::Permissions), p, cx)
+                                    .text_size(px(12.))
+                                    .h(px(26.))
+                                    .px_2(),
+                            )
+                            .child(div().flex_1())
+                            .child(toggle(
+                                "notify",
+                                profile.notify,
+                                Act::Flag("notify", !profile.notify),
+                                cx,
+                            )),
+                    )
+                    .child(flag(
+                        "back",
+                        "任务结束后返回游戏主页",
+                        profile.back_home,
+                        p,
+                        cx,
+                    ));
+                let global = card(p)
+                    .child(title_line("全局偏好", "所有配置共用以下偏好、核心、游戏资源和更新设置。", p)
+                        .child(button("to-updates", "更新中心", Act::Page(Updates), p, cx)))
+                    .child(flag("dark", "深色外观", self.settings.dark, p, cx))
+                    .child(flag("bar", "在菜单栏显示 MaaMac，关闭窗口后继续运行", self.settings.menu_bar, p, cx))
+                    .child(flag("sleep", "任务执行期间防止系统空闲休眠", self.settings.prevent_sleep, p, cx))
+                    .child(row().gap_2()
+                        .child(button("guide", "初始化向导", Act::Guide(Step::Welcome), p, cx))
+                        .child(button("home", "打开数据目录", Act::Reveal(""), p, cx))
+                        .child(button("repo", "上游项目 ↗", Act::Open("https://github.com/MaaAssistantArknights/MaaAssistantArknights"), p, cx)));
+                body.child(list).child(local).child(global)
             }
             Updates => {
                 let inst = self.service.installed.clone();

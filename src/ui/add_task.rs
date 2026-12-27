@@ -101,7 +101,7 @@ impl Desktop {
     pub(super) fn task_chooser(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
         let key = "aux-task-search";
-        let opening = !self.inputs.contains_key(key);
+        let opening = self.profile_draft.is_none() && !self.inputs.contains_key(key);
         let search = self
             .input(key, "", "搜索任务名称或类型", false, w, cx)
             .prefix(icon(I::Search, 15.).text_color(rgb(p.muted)))
@@ -111,6 +111,7 @@ impl Desktop {
             w.on_next_frame(move |w, cx| {
                 let _ = ui.update(cx, |ui, cx| {
                     if ui.page == Queue
+                        && ui.profile_draft.is_none()
                         && let Some((input, _)) = ui.inputs.get(key)
                     {
                         input.update(cx, |s, cx| s.focus(w, cx));

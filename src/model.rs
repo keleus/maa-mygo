@@ -434,6 +434,7 @@ pub struct Profile {
     pub reminder_minutes: u32,
 }
 impl Profile {
+    /// Only the first-run example gets a starter queue and a sample time.
     pub fn new(name: &str) -> Self {
         let tasks = [
             "StartUp",
@@ -452,11 +453,18 @@ impl Profile {
         })
         .collect();
         Self {
+            tasks,
+            timers: vec![Timer::new("08:00")],
+            ..Self::blank(name)
+        }
+    }
+    pub fn blank(name: &str) -> Self {
+        Self {
             id: Uuid::new_v4(),
             name: name.into(),
             device: Device::default(),
-            tasks,
-            timers: vec![Timer::new("08:00")],
+            tasks: vec![],
+            timers: vec![],
             notify: false,
             back_home: false,
             run_limit_minutes: 0,
