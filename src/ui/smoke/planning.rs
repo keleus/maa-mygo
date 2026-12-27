@@ -189,6 +189,7 @@ pub(super) async fn run(
             t.kind == "Fight"
                 && !t.enabled
                 && t.params.get("stage").is_none()
+                && t.params["series"] == 0
                 && t.params.get("times").is_none()
                 && !ui.inputs.contains_key("aux-task-search")
         );

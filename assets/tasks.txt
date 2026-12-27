@@ -2,7 +2,7 @@
 @StartUp|开始唤醒|从登录界面进入游戏|{"start_game_enabled":false}
 start_game_enabled|自动启动游戏|bool
 account_name|切换至已登录账号|text|唯一的昵称或手机号片段
-@Fight|理智作战|关卡代理与掉落目标|{"stage":"1-7","times":6,"series":1,"medicine":0,"stone":0,"medicine_expire_days":0,"DrGrandet":false}
+@Fight|理智作战|关卡代理与掉落目标|{"stage":"1-7","series":0,"medicine":0,"stone":0,"medicine_expire_days":0,"DrGrandet":false}
 stage|作战关卡|text|留空使用当前或上次关卡
 times|作战次数|int|留空不限次数
 series|连战倍率|int|−1 不切换，0 自动，1 至 10 指定

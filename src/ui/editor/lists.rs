@@ -24,7 +24,7 @@ impl Form<'_, '_> {
         let theme = self.theme();
         let opts = match (self.t.kind.as_str(), k) {
             (_, "series") => {
-                def = json!(1);
+                def = json!(catalog::default_series(&self.t.kind));
                 let mut opts = numbered(&[(-1, "不切换"), (0, "自动")]);
                 opts.extend((1..=10).map(|n| (json!(n), format!("{n} 连战"))));
                 opts
@@ -286,9 +286,8 @@ impl Form<'_, '_> {
         }
         pane
     }
-    pub(super) fn order(&self, key: &'static str, i: usize) -> Div {
+    pub(super) fn order(&self, key: &'static str, i: usize, len: usize) -> Div {
         let p = self.p;
-        let len = values(&self.t.params[key]).len();
         row()
             .flex_none()
             .when(i > 0, |r| {
@@ -317,10 +316,10 @@ impl Form<'_, '_> {
                 self.cx,
             ))
     }
-    pub(super) fn ordered(&self, key: &'static str, choices: &Options) -> Div {
+    fn ordered(&self, key: &'static str, choices: &[(Value, String)]) -> Div {
         let p = self.p;
         let mut panel = col().gap_1().flex_none();
-        let rows = values(&self.t.params[key]);
+        let rows = options::ordered_values(&self.t.params, key);
         let sort = self.desk.sort_list(Some(key), rows.len());
         for (pos, i) in sort.positions() {
             let v = &rows[i];
@@ -337,7 +336,7 @@ impl Form<'_, '_> {
                 .bg(rgb(p.tint))
                 .child(txt(format!("{:02}", pos + 1), 11.5, p.muted))
                 .child(txt(label.clone(), 13., p.ink).min_w_0().flex_1().truncate())
-                .child(self.order(key, i));
+                .child(self.order(key, i, rows.len()));
             panel = panel.child(sort.slot(i, sort.grip(line, i, &label, self.cx)));
         }
         panel
@@ -345,21 +344,37 @@ impl Form<'_, '_> {
     pub(super) fn backups(&mut self) -> Div {
         let p = self.p;
         let mut area = col().flex_none().gap_2();
-        if !values(&self.t.params["backup_stages"]).is_empty() {
-            let stage = self
+        let has_backups = !values(&self.t.params["backup_stages"]).is_empty();
+        if !has_backups
+            && self.t.params["stage"]
+                .as_str()
+                .is_none_or(|s| s.trim().is_empty())
+        {
+            return area.child(hint("选定关卡后，可继续添加其他关卡并调整优先级。", p));
+        }
+        if has_backups {
+            let preview = self
                 .desk
                 .index
                 .calendar(&self.desk.profile().device.client)
                 .fight_stage(self.t)
-                .unwrap_or_else(|| "无开放关卡，跳过".into());
+                .map(|code| {
+                    format!(
+                        "当前选用 · {}",
+                        crate::stages::annihilation_name(&code).unwrap_or(&code)
+                    )
+                })
+                .unwrap_or_else(|| "当前均未开放，跳过此项".into());
+            let choices = codes(&crate::stages::ANNIHILATION);
             area = area
-                .child(title("备用关卡", p))
-                .child(self.ordered("backup_stages", &vec![]))
-                .child(txt(
-                    format!("按当前区服开放时间选择 · {stage}"),
-                    12.,
-                    p.accent,
-                ));
+                .child(
+                    row()
+                        .gap_2()
+                        .child(title("关卡优先级", p))
+                        .child(txt(preview, 12., p.accent).min_w_0().flex_1().truncate()),
+                )
+                .child(self.ordered(options::FIGHT_STAGES, &choices))
+                .child(hint("拖动或用箭头排序，每次只打第一个开放的关卡。", p));
         }
         area.child(
             self.desk

@@ -408,7 +408,7 @@ impl Desktop {
             Some((index, k))
                 if self.selected == index
                     && self.task().is_some_and(|t| {
-                        crate::editor::values(&t.params[k]).len() == data.scope.len
+                        crate::editor::ordered_values(&t.params, k).len() == data.scope.len
                     }) =>
             {
                 Act::Edit(Edit::Move(k, data.from, to))

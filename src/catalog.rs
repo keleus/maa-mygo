@@ -63,12 +63,19 @@ pub fn description(kind: &str) -> &'static str {
 pub fn defaults(kind: &str) -> Value {
     spec(kind).map_or(json!({}), |s| s.defaults.clone())
 }
+pub fn default_series(kind: &str) -> i64 {
+    spec(kind)
+        .and_then(|s| s.defaults["series"].as_i64())
+        .unwrap_or(1)
+}
 
 // The starter queue and the control protocol have their own established
 // presets. A new queue card must not silently pick the user's targets.
 pub fn draft_params(kind: &str) -> Value {
     match kind {
-        "Fight" => json!({"medicine":0, "stone":0, "medicine_expire_days":0}),
+        "Fight" => {
+            json!({"series":default_series(kind), "medicine":0, "stone":0, "medicine_expire_days":0})
+        }
         "Recruit" => json!({
             "times":0, "select":[], "confirm":[], "refresh":false,
             "force_refresh":false, "set_time":false, "expedite":false
@@ -395,7 +402,7 @@ pub fn stock_tasks(p: &Value, inventory: &Value) -> Result<Vec<Task>> {
             "stage":stage,"drops":{(item):target-count},"stone":plan["stone"].as_u64().unwrap_or(0),
             "medicine":plan["medicine"].as_u64().or_else(||p["medicine"].as_u64()).unwrap_or(0),
             "medicine_expire_days":p["medicine_expire_days"].as_u64().unwrap_or(0),
-            "series":p["series"].as_i64().unwrap_or(1)
+            "series":p["series"].as_i64().unwrap_or_else(|| default_series("Stock"))
         });
         plans.push((count as f64 / target as f64, t));
     }

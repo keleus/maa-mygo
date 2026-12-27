@@ -2,6 +2,7 @@
 use crate::model::Task;
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
+use std::borrow::Cow;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Edit {
@@ -18,6 +19,74 @@ pub enum Edit {
 pub fn values(v: &Value) -> &[Value] {
     v.as_array().map(Vec::as_slice).unwrap_or_default()
 }
+
+// A single sortable list in the editor, stored as the existing primary and backups.
+pub const FIGHT_STAGES: &str = "@fight_stages";
+pub fn ordered_values<'a>(p: &'a Value, key: &str) -> Cow<'a, [Value]> {
+    if key != FIGHT_STAGES {
+        return Cow::Borrowed(values(&p[key]));
+    }
+    let first = p
+        .get("stage")
+        .filter(|v| v.as_str().is_some_and(|s| !s.trim().is_empty()));
+    Cow::Owned(
+        first
+            .into_iter()
+            .chain(values(&p["backup_stages"]))
+            .cloned()
+            .collect(),
+    )
+}
+
+fn reorder_fight_stages(t: &mut Task, from: usize, to: Option<usize>) -> Result<()> {
+    ensure!(t.kind == "Fight", "请选择理智作战");
+    let p = &mut t.params;
+    let mut stages = ordered_values(p, FIGHT_STAGES).into_owned();
+    ensure!(
+        from < stages.len() && to.is_none_or(|i| i < stages.len()),
+        "关卡列表已更新"
+    );
+    let stage = stages.remove(from);
+    if let Some(to) = to {
+        stages.insert(to, stage);
+    }
+    let mut stages = stages.into_iter();
+    set(p, "stage", stages.next().unwrap_or(Value::Null))?;
+    let backups = if stages.len() == 0 {
+        Value::Null
+    } else {
+        Value::Array(stages.collect())
+    };
+    set(p, "backup_stages", backups)
+}
+
+pub fn choose_fight_stage(t: &mut Task, stage: String, backup: bool) -> Result<()> {
+    ensure!(t.kind == "Fight", "请选择理智作战");
+    let p = &mut t.params;
+    let has_primary = p["stage"].as_str().is_some_and(|s| !s.trim().is_empty());
+    let backups = values(&p["backup_stages"]);
+    if backup {
+        ensure!(has_primary, "请先设置首选关卡，再添加备用关卡");
+        ensure!(!stage.trim().is_empty(), "请指定关卡");
+        ensure!(
+            p["stage"] != stage && !backups.iter().any(|s| *s == stage),
+            "该关卡已在优先级列表中"
+        );
+        list(p, "backup_stages")?.push(json!(stage));
+    } else {
+        ensure!(
+            !stage.trim().is_empty() || backups.is_empty(),
+            "请先清空备用关卡，再选择上次作战"
+        );
+        if let Some(i) = backups.iter().position(|s| *s == stage) {
+            // Promoting a backup keeps the old primary as the next choice.
+            return reorder_fight_stages(t, i + usize::from(has_primary), Some(0));
+        }
+        p["stage"] = json!(stage);
+    }
+    Ok(())
+}
+
 fn list<'a>(p: &'a mut Value, k: &str) -> Result<&'a mut Vec<Value>> {
     if p[k].is_null() {
         p[k] = json!([])
@@ -95,6 +164,8 @@ pub fn edit(t: &mut Task, change: Edit) -> Result<()> {
             }
             set(&mut p[k], sub, v)?;
         }
+        Edit::Move(FIGHT_STAGES, i, j) => reorder_fight_stages(t, i, Some(j))?,
+        Edit::Remove(FIGHT_STAGES, i) => reorder_fight_stages(t, i, None)?,
         Edit::Move(k, i, j) => {
             let arr = list(p, k)?;
             ensure!(i < arr.len() && j < arr.len(), "列表已更新");

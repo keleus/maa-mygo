@@ -17,7 +17,8 @@ fn no_automatic_runs_or_paid_refills_by_default() {
     for k in ["stone", "medicine", "medicine_expire_days"] {
         assert_eq!(fight.params[k], 0);
     }
-    assert_eq!(fight.params["times"], 6);
+    assert_eq!(fight.params["series"], 0);
+    assert!(fight.params.get("times").is_none());
 }
 #[test]
 fn schema_and_editor_round_trip() {
@@ -452,6 +453,51 @@ fn ordered_items_and_mall_blacklist_are_exclusive() {
     assert!(edit(&mut t, Add(k, json!(""))).is_err());
 }
 #[test]
+fn fight_priority_moves_and_removes_the_primary_without_changing_limits() {
+    use crate::editor::{Edit::*, FIGHT_STAGES, choose_fight_stage, edit, ordered_values};
+    let mut task = Task::draft("Fight");
+    assert!(ordered_values(&task.params, FIGHT_STAGES).is_empty());
+    assert!(choose_fight_stage(&mut task, "CE-6".into(), true).is_err());
+    choose_fight_stage(&mut task, "CE-6".into(), false).unwrap();
+    for code in ["CA-5", "1-7"] {
+        choose_fight_stage(&mut task, code.into(), true).unwrap();
+    }
+    task.params["times"] = json!(3);
+    task.params["series"] = json!(2);
+    let original = task.params.clone();
+    for code in ["", "CE-6", "CA-5"] {
+        assert!(choose_fight_stage(&mut task, code.into(), true).is_err());
+    }
+    assert!(choose_fight_stage(&mut task, "".into(), false).is_err());
+    assert!(edit(&mut task, Move(FIGHT_STAGES, 0, 3)).is_err());
+    assert!(edit(&mut task, Remove(FIGHT_STAGES, 3)).is_err());
+    assert_eq!(task.params, original);
+
+    edit(&mut task, Move(FIGHT_STAGES, 0, 2)).unwrap();
+    assert_eq!(task.params["stage"], "CA-5");
+    assert_eq!(task.params["backup_stages"], json!(["1-7", "CE-6"]));
+    edit(&mut task, Move(FIGHT_STAGES, 2, 0)).unwrap();
+    assert_eq!(task.params, original);
+    choose_fight_stage(&mut task, "1-7".into(), false).unwrap();
+    assert_eq!(task.params["stage"], "1-7");
+    assert_eq!(task.params["backup_stages"], json!(["CE-6", "CA-5"]));
+    assert!(task.params.get(FIGHT_STAGES).is_none());
+    catalog::validate(&task).unwrap();
+
+    edit(&mut task, Remove(FIGHT_STAGES, 0)).unwrap();
+    assert_eq!(task.params["stage"], "CE-6");
+    assert_eq!(task.params["backup_stages"], json!(["CA-5"]));
+    edit(&mut task, Remove(FIGHT_STAGES, 1)).unwrap();
+    assert!(task.params.get("backup_stages").is_none());
+    assert_eq!(task.params["stage"], "CE-6");
+    assert_eq!(task.params["series"], 2);
+    assert_eq!(task.params["times"], 3);
+    choose_fight_stage(&mut task, String::new(), false).unwrap();
+    assert!(ordered_values(&task.params, FIGHT_STAGES).is_empty());
+    catalog::validate(&task).unwrap();
+}
+
+#[test]
 fn recruitment_preview_observes_exclusive_and_short_duration_tags() {
     let pool = json!({"operators":[
         {"rarity":1,"name":"Lancet-2","tags":["支援机械","治疗"]},
@@ -534,6 +580,7 @@ fn per_plan_refill_overrides_global_default_and_inventory_updates_use_incrementa
     let input = json!({"medicine":3,"plans":[{"item":"a","target":21,"stage":"1-7","medicine":0,"stone":1},{"item":"b","target":10,"stage":"1-7"}]});
     let tasks = catalog::stock_tasks(&input, &stock).unwrap();
     assert_eq!(tasks[0].params["medicine"], 0);
+    assert_eq!(tasks[0].params["series"], 1);
     assert_eq!(tasks[0].params["stone"], 1);
     assert_eq!(tasks[1].params["medicine"], 3);
     assert_eq!(tasks[1].params["stone"], 0);
@@ -663,6 +710,7 @@ fn new_cards_are_off_and_do_not_copy_the_starter_examples() {
     for key in ["stage", "times", "backup_stages", "drops"] {
         assert!(fight.params.get(key).is_none());
     }
+    assert_eq!(fight.params["series"], 0);
     assert_eq!(fight.params["medicine"], 0);
     assert_eq!(fight.params["stone"], 0);
     let recruit = Task::draft("Recruit");
@@ -689,7 +737,37 @@ fn new_cards_are_off_and_do_not_copy_the_starter_examples() {
     crate::catalog::validate(&step).unwrap();
     let starter = Settings::default();
     assert_eq!(starter.current().tasks[1].params["stage"], "1-7");
-    assert_eq!(starter.current().tasks[1].params["times"], 6);
+    assert_eq!(starter.current().tasks[1].params["series"], 0);
+    assert!(starter.current().tasks[1].params.get("times").is_none());
+}
+
+#[test]
+fn fight_defaults_and_saved_limits_reach_the_core_unchanged() {
+    let profile = Profile::new("作战");
+    for task in [Task::new("Fight"), Task::draft("Fight")] {
+        catalog::validate(&task).unwrap();
+        let params = profile.params(&task);
+        assert_eq!(params["series"], 0);
+        assert!(params.get("times").is_none());
+        assert!(task.summary().contains("不限次数"));
+    }
+
+    let mut legacy = Task::draft("Fight");
+    legacy.params = json!({"stage":"1-7","times":4});
+    let params = profile.params(&legacy);
+    assert_eq!(params["series"], 0);
+    assert_eq!(params["times"], 4);
+    assert!(legacy.params.get("series").is_none());
+
+    let saved: Task = serde_json::from_value(json!({
+        "kind":"Fight", "enabled":true, "params":{"stage":"CE-6","series":1,"times":6}
+    }))
+    .unwrap();
+    for task in [saved.duplicate(), saved] {
+        let params = profile.params(&task);
+        assert_eq!(params["series"], 1);
+        assert_eq!(params["times"], 6);
+    }
 }
 
 #[test]

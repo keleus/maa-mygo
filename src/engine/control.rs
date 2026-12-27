@@ -406,7 +406,8 @@ mod tests {
         assert_eq!(next.params["medicine"], 2);
         assert_eq!(next.params["stage"], "1-7");
         assert_eq!(next.params["times"], 1);
-        assert_eq!(task.params["times"], 6);
+        assert!(task.params.get("times").is_none());
+        assert_eq!(next.params["series"], 0);
         for params in [
             json!({"stage":"CE-6"}),
             json!({"times":0}),

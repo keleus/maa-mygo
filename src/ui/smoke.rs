@@ -143,6 +143,10 @@ async fn run(
             Click(Act::Browse(Target::Backup, false)),
             Type("aux-stage-search", "r8-11"),
             Key(Box::new(Enter { secondary: false })),
+            Drag(crate::editor::FIGHT_STAGES, 1, 0, DropAt::Target),
+            CheckStage("R8-11"),
+            Click(Act::Edit(Edit::Move(crate::editor::FIGHT_STAGES, 0, 1))),
+            CheckStage("LS-6"),
             Click(Act::InspectorTab(2)),
             Click(Act::Material("30012".into())),
             Click(Act::TaskDay(6)),
@@ -703,7 +707,8 @@ async fn run(
         let stock = second.tasks.last().context("缺少补货任务")?;
         ensure!(second.device.address == "127.0.0.1:6610");
         ensure!(first.tasks[1].params["stage"] == "CE-6");
-        ensure!(first.tasks[1].params["times"] == 6);
+        ensure!(first.tasks[1].params.get("times").is_none());
+        ensure!(first.tasks[1].params["series"] == 0);
         ensure!(first.tasks[2].params["recruitment_time"]["3"] == 460);
         ensure!(first.tasks[2].params["recruit_limit"] == 2);
         ensure!(first.tasks[2].params["first_tags"][0] == "先锋干员");
@@ -809,7 +814,9 @@ async fn drag(
             if key.is_empty() {
                 json!(ui.profile().tasks)
             } else {
-                ui.task().unwrap().params[key].clone()
+                serde_json::Value::Array(
+                    crate::editor::ordered_values(&ui.task().unwrap().params, key).into_owned(),
+                )
             }
         })
     };

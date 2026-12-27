@@ -113,7 +113,7 @@ pub struct Menu {
     pub empty: String,
     pub permanent: Vec<Stage>,
 }
-const ANNIHILATION: [(&str, &str); 4] = [
+pub(crate) const ANNIHILATION: [(&str, &str); 4] = [
     ("Annihilation", "剿灭作战"),
     ("Chernobog@Annihilation", "切尔诺伯格"),
     ("LungmenOutskirts@Annihilation", "龙门外环"),

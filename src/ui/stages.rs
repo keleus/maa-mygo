@@ -224,12 +224,21 @@ impl Desktop {
             .index
             .menu(&self.profile().device.client, chrono::Utc::now());
         let primary = target == Target::Primary;
+        let ranked = primary
+            && self
+                .task()
+                .is_some_and(|t| !crate::editor::values(&t.params["backup_stages"]).is_empty());
         let mut body = col().gap_1p5().min_w_0().flex_none().w_full();
         if primary {
+            let label = if ranked {
+                "首选关卡"
+            } else {
+                "作战关卡"
+            };
             body = body.child(
                 row()
                     .gap_2()
-                    .child(strong("作战关卡", 13., p.ink).flex_1())
+                    .child(strong(label, 13., p.ink).flex_1())
                     .child(txt(
                         super::dashboard::client_name(&self.profile().device.client).to_owned(),
                         12.,
@@ -321,7 +330,7 @@ impl Desktop {
                 .chain(&self.index.main)
                 .find(|s| s.code == code);
             let (title, extra) = if target == Target::Backup {
-                ("从列表添加备用关卡", "可输入编号")
+                ("添加备用关卡", "可与首选一起排序")
             } else if !primary && code.is_empty() {
                 ("选择补货关卡", "可输入编号")
             } else {
@@ -435,10 +444,11 @@ impl Desktop {
                     12.,
                     p.danger,
                 ));
-            } else if !self
-                .index
-                .calendar(&self.profile().device.client)
-                .open(code)
+            } else if !ranked
+                && !self
+                    .index
+                    .calendar(&self.profile().device.client)
+                    .open(code)
             {
                 body = body.child(txt("当前关卡未开放，可改选或添加备用关卡", 12., p.danger));
             }

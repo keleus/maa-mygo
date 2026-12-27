@@ -1017,43 +1017,11 @@ impl Desktop {
                     Edit::Item("plans", i, "stage", json!(stage)),
                 )?;
             }
-            Act::Stage(stage) => {
-                let t = &mut p.tasks[selection];
-                ensure!(t.kind == "Fight", "请选择理智作战");
-                if self.picker.target == Some(stages::Target::Backup) {
-                    ensure!(
-                        t.params["stage"].as_str().is_some_and(|s| !s.is_empty()),
-                        "请先设置首选关卡，再添加备用关卡"
-                    );
-                    ensure!(
-                        !stage.is_empty() && t.params["stage"] != stage,
-                        "备用关卡不能与首选关卡相同"
-                    );
-                    let entries = &mut t.params["backup_stages"];
-                    if entries.is_null() {
-                        *entries = json!([]);
-                    }
-                    let list = entries.as_array_mut().context("备用关卡格式错误")?;
-                    ensure!(!list.iter().any(|s| *s == stage), "该关卡已在备用列表中");
-                    list.push(json!(stage));
-                } else {
-                    ensure!(
-                        !stage.is_empty()
-                            || t.params["backup_stages"]
-                                .as_array()
-                                .is_none_or(Vec::is_empty),
-                        "请先清空备用关卡，再选择上次作战"
-                    );
-                    t.params["stage"] = json!(stage);
-                    if let Some(backups) = t
-                        .params
-                        .get_mut("backup_stages")
-                        .and_then(serde_json::Value::as_array_mut)
-                    {
-                        backups.retain(|s| *s != stage);
-                    }
-                }
-            }
+            Act::Stage(stage) => crate::editor::choose_fight_stage(
+                &mut p.tasks[selection],
+                stage,
+                self.picker.target == Some(stages::Target::Backup),
+            )?,
             Act::InspectorTab(i) => {
                 self.inspector_tab = i;
                 save = false;

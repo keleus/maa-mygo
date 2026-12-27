@@ -248,6 +248,33 @@ mod tests {
         assert!(en.open("CE-6"));
     }
     #[test]
+    fn fight_priority_preview_and_runtime_use_the_same_first_open_stage() {
+        use crate::editor::{Edit, FIGHT_STAGES, edit};
+        let cal = Calendar::new(&Value::Null, "Official", monday());
+        let mut fight = Task::new("Fight");
+        fight.params["stage"] = json!("CE-6");
+        fight.params["backup_stages"] = json!(["AP-5", "1-7"]);
+        assert_eq!(cal.fight_stage(&fight).as_deref(), Some("AP-5"));
+        edit(&mut fight, Edit::Move(FIGHT_STAGES, 2, 1)).unwrap();
+        assert_eq!(cal.fight_stage(&fight).as_deref(), Some("1-7"));
+        let mut run = Profile::new("优先级");
+        run.tasks = vec![fight.clone()];
+        cal.apply(&mut run, |_| {});
+        assert_eq!(run.tasks.len(), 1);
+        let params = run.params(&run.tasks[0]);
+        assert_eq!(params["stage"], "1-7");
+        assert_eq!(params["series"], 0);
+        for key in ["times", "backup_stages", FIGHT_STAGES] {
+            assert!(params.get(key).is_none());
+        }
+        assert_eq!(fight.params["stage"], "CE-6");
+        assert_eq!(fight.params["backup_stages"], json!(["1-7", "AP-5"]));
+        fight.params["backup_stages"] = json!(["CA-5"]);
+        run.tasks = vec![fight];
+        cal.apply(&mut run, |_| {});
+        assert!(run.tasks.is_empty());
+    }
+    #[test]
     fn first_open_backup_and_whole_task_weekdays() {
         let mut p = Profile::new("A");
         p.tasks = vec![Task::new("Fight"), Task::new("Infrast"), Task::new("Stock")];

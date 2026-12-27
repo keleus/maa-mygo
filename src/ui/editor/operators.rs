@@ -80,10 +80,12 @@ impl Form<'_, '_> {
                     self.cx,
                 ));
             }
-            let mut item_view =
-                card(p)
-                    .py_2()
-                    .child(sort.grip(head.child(self.order(key, i)), i, name, self.cx));
+            let mut item_view = card(p).py_2().child(sort.grip(
+                head.child(self.order(key, i, rows.len())),
+                i,
+                name,
+                self.cx,
+            ));
             if key == "plans" {
                 item_view = item_view.child(self.plan(i, item));
             }
@@ -355,7 +357,7 @@ impl Form<'_, '_> {
                     .gap_2()
                     .child(txt(format!("{:02}", pos + 1), 12., p.muted))
                     .child(title(label.to_owned(), p).min_w_0().flex_1().truncate())
-                    .child(self.order(key, i));
+                    .child(self.order(key, i, list.len()));
                 let mut panel = card(p).py_2().child(sort.grip(line, i, label, self.cx));
                 if t.kind == "Copilot" {
                     let raid = entry["is_raid"] == true;

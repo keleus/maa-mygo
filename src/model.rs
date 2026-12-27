@@ -626,6 +626,11 @@ impl Profile {
         if let Some(o) = p.as_object_mut() {
             o.remove("enable");
             o.remove("backup_stages");
+            if t.kind == "Fight" {
+                // Older cards can omit series. MaaCore would otherwise use a single run.
+                o.entry("series")
+                    .or_insert_with(|| json!(catalog::default_series("Fight")));
+            }
             for key in [
                 "visit_friends_once",
                 "credit_fight_once",
