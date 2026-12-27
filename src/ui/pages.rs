@@ -243,7 +243,7 @@ impl Desktop {
                     },
                     p,
                 ));
-                if !d.play() && (d.launch.is_empty() || d.bluestacks()) {
+                if device::desktop_controls(d, self.emulator) {
                     opts = opts.child(flag(
                         "launch-bluestacks",
                         "运行前自动启动 BlueStacks Desktop",
@@ -256,11 +256,12 @@ impl Desktop {
                     opts = opts
                         .child(flag(
                             "bluestacks-fullscreen",
-                            "启动游戏时在蓝叠内全屏",
+                            "启动游戏时在安卓桌面内全屏",
                             d.bluestacks_fullscreen,
                             p,
                             cx,
                         ))
+                        .child(txt(device::resolution_hint(&d.client), 12., p.muted))
                         .child(
                             row()
                                 .gap_3()

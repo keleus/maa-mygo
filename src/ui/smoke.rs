@@ -36,6 +36,7 @@ enum Interaction {
     CheckDropdown(&'static str, serde_json::Value),
     StartScan,
     VerifyScan,
+    CheckLaunch,
     Drag(&'static str, usize, usize, DropAt),
 }
 use Interaction::*;
@@ -160,6 +161,9 @@ async fn run(
             Click(Act::Preset(device::BLUESTACK)),
             StartScan,
             VerifyScan,
+            Click(Act::Flag("launch-bluestacks", true)),
+            CheckLaunch,
+            Click(Act::Flag("bluestacks-fullscreen", false)),
             Click(Act::Choice("touch", "MacPlayTools")),
             Click(Act::Choice("client", "YoStarJP")),
             Click(Act::Page(Queue)),
@@ -605,6 +609,21 @@ async fn run(
                         VerifyScan => {
                             ensure!(!ui.scan.running && !ui.scan.bad, "{}", ui.scan.text);
                             ensure!(ui.scan.online == ["127.0.0.1:6610"]);
+                        }
+                        CheckLaunch => {
+                            ensure!(ui.service.waiting.is_empty() && ui.service.active.is_none());
+                            let before = json!(ui.profile());
+                            // Take the pending request before the worker tick. Never open an app.
+                            ui.dispatch(Act::Run(Mode::LaunchGame), window, cx);
+                            let Some(Job::Run(job, Mode::LaunchGame)) =
+                                ui.service.waiting.pop_front()
+                            else {
+                                anyhow::bail!("未产生独立启动请求 · {:?}", ui.notice);
+                            };
+                            ensure!(job.device.bluestacks() && job.device.bluestacks_fullscreen);
+                            ensure!(job.device.address == "127.0.0.1:6610");
+                            ensure!(job.tasks.is_empty() && job.timers.is_empty());
+                            ensure!(!job.back_home && !job.notify && json!(ui.profile()) == before);
                         }
                         MeasureInspector | CheckInspector => {
                             let handle = &ui.inspector_scroll;

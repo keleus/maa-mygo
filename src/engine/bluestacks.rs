@@ -45,14 +45,23 @@ fn launcher<'a>(output: &'a str, package: &str) -> Option<&'a str> {
 }
 
 fn focused(output: &str, package: &str) -> bool {
-    let line = output
+    let mut focus = output
         .lines()
-        .find(|l| l.contains("mCurrentFocus=") && l.contains('/'))
-        .or_else(|| output.lines().find(|l| l.contains("mFocusedApp=")));
-    line.is_some_and(|line| {
-        line.split_whitespace()
-            .any(|field| field.split_once('/').is_some_and(|(p, _)| p == package))
-    })
+        .map(str::trim)
+        .filter(|l| l.starts_with("mCurrentFocus="));
+    focus.next().is_some_and(|line| {
+        line.starts_with("mCurrentFocus=Window{") && has_component(line, package)
+    }) && focus.next().is_none()
+}
+
+fn has_component(line: &str, package: &str) -> bool {
+    line.split_whitespace()
+        .any(|field| field.split_once('/').is_some_and(|(p, _)| p == package))
+}
+
+fn timed_out(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<io::Error>()
+        .is_some_and(|e| e.kind() == io::ErrorKind::TimedOut)
 }
 
 fn wait(deadline: Instant, reason: &str) -> Result<()> {
@@ -112,8 +121,13 @@ impl Player<'_> {
             !result.text.contains("failed to authenticate"),
             "请在蓝叠中允许 ADB 调试"
         );
-        // adb connect may return exit code 0 even on connection refused.
-        self.online()
+        // The handshake may finish before the device appears in the list.
+        // A refusal can also exit with code 0.
+        Ok(self.online()?
+            || result
+                .text
+                .lines()
+                .any(|l| l.starts_with("connected to ") || l.starts_with("already connected to ")))
     }
 
     fn open(&self, instance: &str, package: Option<&str>) -> Result<()> {
@@ -172,9 +186,7 @@ impl Player<'_> {
                 Ok(true) => return Ok(()),
                 Ok(false) => (),
                 // The port forward can accept TCP well before adbd can complete a handshake.
-                Err(e)
-                    if e.downcast_ref::<io::Error>()
-                        .is_some_and(|e| e.kind() == io::ErrorKind::TimedOut) => {}
+                Err(e) if timed_out(&e) => (),
                 Err(e) => return Err(e),
             }
             wait(self.deadline, "蓝叠和 Android 就绪")?;
@@ -260,8 +272,13 @@ pub(super) fn prepare(d: &mut Device, runtime: &Runtime, start_game: bool) -> Re
         device: d,
         deadline: begin + BOOT_TIMEOUT,
     };
-    let online = player.connect()?;
-    if !online {
+    let cold = match player.connect() {
+        Ok(connected) => !connected,
+        // A booting VM can already accept TCP while ADB is still stalled.
+        Err(e) if timed_out(&e) => false,
+        Err(e) => return Err(e),
+    };
+    if cold {
         player.open(&instance.name, package.as_deref())?;
     }
     player.wait_android()?;
@@ -269,13 +286,18 @@ pub(super) fn prepare(d: &mut Device, runtime: &Runtime, start_game: bool) -> Re
         adb::bluestacks_instance(&d.address)?.name == instance.name,
         "蓝叠实例端口已变化，请在设备连接页重新选择"
     );
+    let desktop = player.shell(&["pm", "path", "com.bluestacks.polaris"])?;
+    ensure!(
+        desktop.success && desktop.text.lines().any(|s| s.starts_with("package:")),
+        "该端口未连接蓝叠 Desktop，请核对设备地址"
+    );
     log(format!(
         "蓝叠 {} 已就绪 · {:.1} 秒",
         instance.name,
         begin.elapsed().as_secs_f32()
     ));
     if let Some(package) = package {
-        player.start_game(&package, !online)?;
+        player.start_game(&package, cold)?;
         if d.bluestacks_fullscreen {
             player
                 .fullscreen(&package)
@@ -283,4 +305,68 @@ pub(super) fn prepare(d: &mut Device, runtime: &Runtime, start_game: bool) -> Re
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const GAME: &str = "com.hypergryph.arknights";
+
+    #[test]
+    fn only_a_resolved_component_in_the_requested_client_can_start() {
+        let component = "com.hypergryph.arknights/com.u8.sdk.U8UnityContext";
+        assert_eq!(
+            launcher(&format!("priority=0\n{component}\n"), GAME),
+            Some(component)
+        );
+        for invalid in [
+            "No activity found",
+            "com.hypergryph.arknights.bilibili/.Main",
+            "com.hypergryph.arknights/",
+            "com.hypergryph.arknights/.Main --display 1",
+            "com.hypergryph.arknights/.Main;foo",
+        ] {
+            assert_eq!(launcher(invalid, GAME), None);
+        }
+    }
+
+    #[test]
+    fn focused_app_alone_cannot_hide_an_overlay_or_another_client() {
+        let window = "mCurrentFocus=Window{aaa u0 com.hypergryph.arknights/.Main}";
+        let app = "mFocusedApp=ActivityRecord{bbb u0 com.hypergryph.arknights/.Main t7}";
+        assert!(focused(&format!("  {window}\n  {app}"), GAME));
+        assert!(!focused(&format!("mCurrentFocus=null\n{app}"), GAME));
+        assert!(!focused(
+            &format!("mCurrentFocus=Window{{abc u0 SystemDialog}}\n{app}"),
+            GAME
+        ));
+        assert!(!focused(
+            &window.replace("arknights/", "arknights.bilibili/"),
+            GAME
+        ));
+    }
+
+    #[test]
+    fn resolves_package_from_active_resource_layers_and_rejects_invalid_values() {
+        let runtime = Runtime {
+            core: "core".into(),
+            ota: "ota".into(),
+            ..Runtime::default()
+        };
+        let layers = runtime.layers();
+        for (dir, json) in layers.iter().zip([
+            r#"{"packageName":{"Official":"com.hypergryph.arknights","YoStarEN":"com.YoStarEN.Arknights"}}"#,
+            r#"{"packageName":{"Official":"com.test.official","Bilibili":"com.bad;bad"}}"#,
+        ]) {
+            std::fs::create_dir_all(dir.join("resource")).unwrap();
+            std::fs::write(dir.join("resource/config.json"), json).unwrap();
+        }
+        assert_eq!(package(&runtime, "Official").unwrap(), "com.test.official");
+        assert_eq!(
+            package(&runtime, "YoStarEN").unwrap(),
+            "com.YoStarEN.Arknights"
+        );
+        assert!(package(&runtime, "Bilibili").is_err());
+        assert!(package(&runtime, "unknown").is_err());
+    }
 }

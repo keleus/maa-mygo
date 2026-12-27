@@ -215,32 +215,36 @@ pub fn detect(path: &str, target: &str) -> Report {
 
 // BlueStacks Android Desktop stores the effective port separately for each instance.
 // Only read its port settings. No network probing or enumeration of unrelated ports.
-fn instance_port(conf: &str) -> Option<u16> {
+fn instance_port(conf: &str) -> Option<(&str, u16)> {
     let mut fallback = None;
     for line in conf.lines() {
         let Some((key, value)) = line.split_once('=') else {
             continue;
         };
-        if !key.starts_with("bst.instance.") || !key.ends_with(".adb_port") {
+        let Some(name) = key
+            .strip_prefix("bst.instance.")
+            .and_then(|k| k.strip_suffix(".adb_port"))
+        else {
             continue;
-        }
+        };
         let Ok(port) = value.trim().trim_matches('"').parse::<u16>() else {
             continue;
         };
         if port == 0 {
             continue;
         }
-        if key.ends_with(".status.adb_port") {
-            return Some(port);
+        if let Some(name) = name.strip_suffix(".status") {
+            return Some((name, port));
         }
-        fallback = Some(port);
+        fallback = Some((name, port));
     }
     fallback
 }
 pub(crate) struct Instance {
     pub name: String,
     pub port: u16,
-    pub adb_disabled: bool,
+    adb_disabled: bool,
+    matches_file: bool,
 }
 
 fn instances(dir: &Path) -> Vec<Instance> {
@@ -258,7 +262,7 @@ fn instances(dir: &Path) -> Vec<Instance> {
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
             && let Ok(conf) = fs::read_to_string(&file_path)
-            && let Some(port) = instance_port(&conf)
+            && let Some((owner, port)) = instance_port(&conf)
         {
             let key = format!("bst.instance.{name}.enable_adb_access");
             let adb_disabled = conf.lines().any(|l| {
@@ -269,6 +273,7 @@ fn instances(dir: &Path) -> Vec<Instance> {
                 name: name.into(),
                 port,
                 adb_disabled,
+                matches_file: name == owner,
             });
         }
     }
@@ -295,7 +300,10 @@ pub fn bluestacks() -> Vec<String> {
 }
 pub(crate) fn bluestacks_instance(address: &str) -> anyhow::Result<Instance> {
     let dir = instance_dir().ok_or_else(|| anyhow::anyhow!("无法定位蓝叠实例目录"))?;
-    let mut matching = instances(&dir).into_iter().filter(|i| {
+    select_instance(&dir, address)
+}
+fn select_instance(dir: &Path, address: &str) -> anyhow::Result<Instance> {
+    let mut matching = instances(dir).into_iter().filter(|i| {
         address == format!("127.0.0.1:{}", i.port) || address == format!("localhost:{}", i.port)
     });
     let instance = matching.next().ok_or_else(|| {
@@ -304,6 +312,10 @@ pub(crate) fn bluestacks_instance(address: &str) -> anyhow::Result<Instance> {
     anyhow::ensure!(
         matching.next().is_none(),
         "多个蓝叠实例使用 {address}，请核对实例端口"
+    );
+    anyhow::ensure!(
+        instance.matches_file,
+        "蓝叠实例名称与配置文件不匹配，请核对实例"
     );
     anyhow::ensure!(
         !instance.adb_disabled,
@@ -448,5 +460,34 @@ mod tests {
         let ports = instance_addresses(tmp.path());
         assert_eq!(ports, [TCP, "127.0.0.1:6620"]);
         assert_eq!(preset_address("127.0.0.1:5555", &ports), "127.0.0.1:5555");
+    }
+
+    #[test]
+    fn launch_requires_one_local_matching_instance_with_debugging() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let path = dir.join("Baklava64_u1.conf");
+        let conf = "bst.instance.Baklava64_u1.adb_port=\"5555\"\nbst.instance.Baklava64_u1.status.adb_port=\"6610\"\n";
+        fs::write(&path, conf).unwrap();
+        assert_eq!(select_instance(dir, TCP).unwrap().name, "Baklava64_u1");
+        assert_eq!(select_instance(dir, "localhost:6610").unwrap().port, 6610);
+        for addr in ["127.0.0.1:5555", "10.0.0.1:6610", "emulator-6610", ""] {
+            assert!(select_instance(dir, addr).is_err());
+        }
+        fs::write(
+            &path,
+            format!("{conf}bst.instance.Baklava64_u1.enable_adb_access=\"0\""),
+        )
+        .unwrap();
+        assert!(select_instance(dir, TCP).is_err());
+        fs::write(&path, conf.replace("Baklava64_u1", "other")).unwrap();
+        assert!(select_instance(dir, TCP).is_err());
+        fs::write(&path, conf).unwrap();
+        fs::write(
+            dir.join("other.conf"),
+            conf.replace("Baklava64_u1", "other"),
+        )
+        .unwrap();
+        assert!(select_instance(dir, TCP).is_err());
     }
 }

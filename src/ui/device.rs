@@ -2,8 +2,23 @@ use super::*;
 use std::path::Path;
 
 pub(super) const MAC_GUIDE: &str = "https://docs.maa.plus/zh-cn/manual/device/macos.html";
-pub(super) const BLUESTACK: &str = "BlueStack Desktop";
+pub(super) const BLUESTACK: &str = "BlueStacks Desktop";
+const AIR: &str = "BlueStacks Air";
 const ADB_TOOLS: &str = "https://developer.android.com/tools/releases/platform-tools";
+
+// An enabled Desktop configuration survives reopening the page. A generic
+// ADB address or the Air shortcut alone does not opt into window management.
+pub(super) fn desktop_controls(d: &model::Device, preset: Option<&str>) -> bool {
+    d.bluestacks() || (!d.play() && d.launch.is_empty() && preset == Some(BLUESTACK))
+}
+
+pub(super) fn resolution_hint(client: &str) -> &'static str {
+    if client == "YoStarEN" {
+        "美服需要横屏 1920×1080。请让游戏铺满安卓桌面，Mac 窗口可以自由缩放。"
+    } else {
+        "推荐横屏 1280×720 或 1920×1080。请让游戏铺满安卓桌面，Mac 窗口可以自由缩放。"
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Scan {
@@ -188,25 +203,31 @@ impl Desktop {
             ));
         }
         if !d.play() {
+            let selected = if d.bluestacks() {
+                Some(BLUESTACK)
+            } else {
+                self.emulator
+            };
             let mut presets = row().flex_wrap().gap_2();
-            for name in [BLUESTACK, "MuMu Pro", "Android Studio"] {
+            for name in [BLUESTACK, AIR, "MuMu Pro", "Android Studio"] {
                 presets = presets.child(
                     button(format!("emulator-{name}"), name, Act::Preset(name), p, cx)
                         .text_size(px(12.))
                         .h(px(28.))
-                        .when(self.emulator == Some(name), |s| {
+                        .when(selected == Some(name), |s| {
                             s.bg(rgb(p.soft)).text_color(rgb(p.accent))
                         }),
                 );
             }
             pane=pane.child(col().gap_2().child(strong("模拟器快捷设置",13.,p.ink)).child(presets)
-                .child(txt(match self.emulator{
-                    Some(BLUESTACK)=>"在「设置 → 高级」开启 Android 调试，按模拟器显示的地址连接。此设置也适用于 Air。",
+                .child(txt(match selected{
+                    Some(BLUESTACK)=>"在「设置 → 高级」开启 Android 调试。只有 Desktop 支持在蓝叠内自动切换游戏窗口。",
+                    Some(AIR)=>"在「设置 → 高级」开启 Android 调试，按 Air 显示的地址连接。Air 使用普通 ADB 连接。",
                     Some("MuMu Pro")=>"在 MuMu 内开启 ADB 调试，填入当前实例显示的地址或从检测结果选择。多开时各实例端口不同。",
                     Some("Android Studio")=>"先启动虚拟设备，点「连接并检测 ADB」，再选择 emulator- 开头的序列号。",
                     _=>"快捷设置使用 MaaTouch。也可以直接填入设备地址。"
                 },12.,p.muted)));
-            if self.emulator == Some(BLUESTACK) && !self.bluestacks_ports.is_empty() {
+            if selected == Some(BLUESTACK) && !self.bluestacks_ports.is_empty() {
                 let mut line = row()
                     .gap_2()
                     .flex_wrap()
@@ -305,5 +326,51 @@ impl Desktop {
             }
         }
         pane
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AIR, BLUESTACK, desktop_controls, resolution_hint};
+    use crate::model;
+
+    #[test]
+    fn bluestacks_window_controls_are_exclusive_to_desktop() {
+        let mut d = model::Device {
+            address: "127.0.0.1:6610".into(),
+            ..Default::default()
+        };
+        assert!(desktop_controls(&d, Some(BLUESTACK)));
+        for preset in [None, Some(AIR), Some("MuMu Pro"), Some("Android Studio")] {
+            assert!(!desktop_controls(&d, preset));
+        }
+        for app in [
+            "/Applications/BlueStacks.app",
+            "/Applications/BlueStacks Air.app",
+            "/Applications/MuMuPlayer.app",
+        ] {
+            d.launch = app.into();
+            assert!(!desktop_controls(&d, Some(BLUESTACK)));
+            d.clear_bluestacks();
+            assert_eq!(d.launch, app);
+        }
+        d.launch = model::BLUESTACKS_APP.into();
+        d.bluestacks_fullscreen = true;
+        assert!(desktop_controls(&d, None));
+        d.clear_bluestacks();
+        assert!(!desktop_controls(&d, Some(AIR)));
+        assert!(d.launch.is_empty() && !d.bluestacks_fullscreen);
+        d.touch = "MacPlayTools".into();
+        assert!(!desktop_controls(&d, Some(BLUESTACK)));
+    }
+
+    #[test]
+    fn bluestacks_resolution_guidance_accounts_for_the_english_client() {
+        for client in ["Official", "Bilibili", "YoStarJP", "YoStarKR", "txwy"] {
+            assert!(resolution_hint(client).contains("1280×720"));
+            assert!(resolution_hint(client).contains("1920×1080"));
+        }
+        assert!(!resolution_hint("YoStarEN").contains("1280×720"));
+        assert!(resolution_hint("YoStarEN").contains("1920×1080"));
     }
 }

@@ -358,6 +358,13 @@ impl Device {
         !self.play() && Path::new(&self.launch).file_name() == Path::new(BLUESTACKS_APP).file_name()
     }
 
+    pub fn clear_bluestacks(&mut self) {
+        if self.bluestacks() {
+            self.launch.clear();
+        }
+        self.bluestacks_fullscreen = false;
+    }
+
     pub fn play(&self) -> bool {
         self.touch == "MacPlayTools"
     }

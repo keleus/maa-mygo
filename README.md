@@ -2,7 +2,7 @@
 
 用 Rust、GPUI 和 GPUI Component 编写的独立 macOS 客户端。它动态加载 [MaaAssistantArknights](https://github.com/MaaAssistantArknights/MaaAssistantArknights) 发布的 MaaCore，负责配置、定时、任务编排、结果展示和更新。本项目与 [MAA 官网](https://maa.plus/) 提供的 Mac 客户端分别安装、分别保存数据。
 
-**v0.3.2 为 Apple Silicon 预览版。** 侧栏的“识别工具”可以直接执行单次识别。当前源码支持直接在队列添加任务、拖动整张卡片排序，以及为同一配置的每个定时选择任务。可在首次设置和更新中心选择 MaaCore 稳定版、公测版或内测版。BlueStack Desktop 支持读取本机实例的端口并主动连接。任务设置覆盖标签计算、排班方案、信用购物清单、肉鸽主题联动、养成和作业队列。详见[已实现的交互和仍缺少的功能](docs/parity.md)。
+**v0.3.2 为 Apple Silicon 预览版。** 侧栏的“识别工具”可以直接执行单次识别。当前源码支持直接在队列添加任务、拖动整张卡片排序，以及为同一配置的每个定时选择任务。可在首次设置和更新中心选择 MaaCore 稳定版、公测版或内测版。BlueStacks Desktop 支持自动启动、连接 ADB 和直接全屏打开明日方舟。任务设置覆盖标签计算、排班方案、信用购物清单、肉鸽主题联动、养成和作业队列。详见[已实现的交互和仍缺少的功能](docs/parity.md)。
 
 ![理智作战下拉选关，美服活动示例](docs/images/activity.png)
 
@@ -33,11 +33,24 @@
 
 | 选择 | 接入建议 |
 | --- | --- |
-| [BlueStack Desktop / Air](https://www.bluestacks.com/mac) | 在“设置 → 高级”启用 Android 调试，按模拟器提示保存或重启。选择 BlueStack Desktop 快捷设置并使用 MaaTouch。地址以模拟器显示为准，例如 Desktop 的 `127.0.0.1:6610`，部分 Air 实例使用 `127.0.0.1:5555` |
+| BlueStacks Desktop | 在“设置 → 高级”打开 Android 调试，按提示保存或重启。选择 BlueStacks Desktop 快捷设置，用 MaaTouch 连接实例显示的地址，例如 `127.0.0.1:6610`。可自动打开游戏并在安卓桌面内全屏 |
+| [BlueStacks Air](https://www.bluestacks.com/mac) | 选择 BlueStacks Air 快捷设置，开启 Android 调试后用 MaaTouch 连接 Air 显示的地址，例如 `127.0.0.1:5555`。Air 使用普通 ADB 连接，不执行 Desktop 窗口操作 |
 | [MuMu 模拟器 Pro](https://www.mumus.com.cn/download/index.html) | 使用 MaaTouch 和当前实例的 ADB 地址。多开时逐一选择设备，官方文档注明该组合测试较少 |
 | [Android Studio AVD](https://developer.android.com/studio/run/managing-avds) | 适合已有 Android SDK 的用户。先启动虚拟设备，再从“连接并检测 ADB”中选择 `emulator-` 开头的序列号。优先使用 MaaTouch |
 
-选择 BlueStack Desktop 时，MaaMac 会读取本机 BlueStacks 实例配置中的 ADB 端口。单个实例可替换默认地址，多开时可点选对应端口。已有的自定义地址会保留。点击“连接并检测 ADB”会先查询设备列表，如果指定的网络地址尚未在线，再执行一次针对该地址的 `adb connect` 并核对设备状态。USB 序列号和 `emulator-5554` 等设备名只查询列表。未授权时请在设备上允许调试。正常 ADB 模式下，测试连接和执行任务也会尝试连接指定的网络地址。
+选择 BlueStacks Desktop 时，MaaMac 会读取本机 BlueStacks 实例配置中的 ADB 端口。单个实例可替换默认地址，多开时可点选对应端口。已有的自定义地址会保留。点击“连接并检测 ADB”会先查询设备列表，如果指定的网络地址尚未在线，再执行一次针对该地址的 `adb connect` 并核对设备状态。USB 序列号和 `emulator-5554` 等设备名只查询列表。未授权时请在设备上允许调试。正常 ADB 模式下，测试连接和执行任务也会尝试连接指定的网络地址。
+
+### 用 BlueStacks Desktop 直接打开明日方舟
+
+在“设备连接”选择“BlueStacks Desktop”快捷设置和本机实例的 ADB 地址，然后在“启动与性能”打开“运行前自动启动 BlueStacks Desktop”。启用时会同时开启“启动游戏时在安卓桌面内全屏”，可以单独关闭。
+
+- **只打开游戏**。点“只启动明日方舟”。MaaMac 只连接当前实例并打开所选区服，停在游戏自己的启动页面。不会代点登录、切换账号或执行队列。没有任务也能使用。
+- **运行队列时打开游戏**。把“开始唤醒”放在当天实际执行的队首，启用其中的“自动启动游戏”。如果队首没有要求启动游戏，MaaMac 只启动模拟器并连接设备，后续任务按原顺序运行。
+- **窗口模式**。游戏在安卓桌面内选“全屏”，Mac 上的蓝叠窗口仍可自由缩放。“最大化”会保留安卓标题栏。若无法确认当前游戏窗口或系统按钮，MaaMac 会停止此次启动。可以手动选择“全屏”再重试。
+
+[MAA 官方手册](https://docs.maa.plus/zh-cn/manual/newbie.html)推荐安卓横屏 1280×720 或 1920×1080，美服要求 1920×1080。在 1920×1080 的安卓桌面内全屏时，ADB 可以直接截取完整的 1080p 游戏画面。若把游戏缩成安卓小窗，截图还会包含桌面和标题栏。MaaCore 会[把整张截图缩放到识别尺寸](https://github.com/MaaAssistantArknights/MaaAssistantArknights/blob/v6.23.5/src/MaaCore/Controller/Controller.cpp#L145-L156)，并按[统一的比例换算点击坐标](https://github.com/MaaAssistantArknights/MaaAssistantArknights/blob/v6.23.5/src/MaaCore/Controller/ControlScaleProxy.cpp#L40-L66)。MaaMac 无需为全屏识别再截一次图。
+
+冷启动会请求蓝叠直接打开游戏，并等待 Android 和 ADB 就绪，整个准备过程最长 90 秒。模拟器已在线时会复用它。游戏没有进入前台时，会通过 ADB 查找本机安装的游戏入口并启动。只有 BlueStacks Desktop 使用这套启动和窗口控制流程。测试连接和验证队列都不会自动打开蓝叠或游戏。
 
 ## 理智作战与活动关卡
 
@@ -205,6 +218,8 @@ scripts/install.sh
 
 ### 本地验证
 
+按照[本地规则](AGENTS.md)，日常改动只运行相关单元测试，例如 `cargo test --locked bluestacks`。以下全量验证用于发版或较大改动。
+
 ```sh
 cargo fmt --check
 cargo clippy --all-targets --all-features --locked -- -D warnings
@@ -232,6 +247,7 @@ scripts/test-ui.sh
 export MAA_MAC_BIN="$PWD/dist/MaaMac.app/Contents/MacOS/maa-mac"
 python3 -B scripts/test-isolation.py
 python3 -B scripts/test-control.py
+python3 -B scripts/test-bluestacks.py
 python3 -B scripts/verify-core.py
 ```
 
@@ -257,6 +273,7 @@ bin="$PWD/dist/MaaMac.app/Contents/MacOS/maa-mac"
 | `--config 配置名` | 选中配置并启动 GUI |
 | `--verify [配置名]` · ⇧⌘K | 只验证已启用任务 |
 | `--connect [配置名]` | 测试设备连接 |
+| `--launch-game [配置名]` | 使用已开启蓝叠自动启动的配置打开游戏并连接 MaaCore，跳过任务队列 |
 | `--control [配置名]` | 建立底层控制会话，从标准输入逐行读取 JSON 指令 |
 | `--run [配置名]` · ⇧⌘R | 执行已启用任务 |
 | `--rollback` | 切换到上一组核心和资源 |

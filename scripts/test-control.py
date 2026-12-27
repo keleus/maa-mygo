@@ -4,23 +4,11 @@ import os
 from pathlib import Path
 import struct
 import subprocess
-from test_support import isolated_test
+from test_support import frame, isolated_test
 import uuid
-import zlib
 
 root = Path(__file__).resolve().parents[1]
 binary = Path(os.getenv("MAA_MAC_BIN", root / "target/debug/maa-mac")).resolve()
-
-
-def chunk(kind, data):
-    return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
-
-
-def frame():
-    header = struct.pack(">IIBBBBB", 1280, 720, 8, 2, 0, 0, 0)
-    pixels = (b"\0" + b"\x17\x58\xa3" * 1280) * 720
-    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
-            + chunk(b"IDAT", zlib.compress(pixels)) + chunk(b"IEND", b""))
 
 
 with isolated_test() as (folder, env):

@@ -789,8 +789,8 @@ impl Desktop {
                 "gzip" => p.device.gzip = on,
                 "launch-bluestacks" => {
                     ensure!(
-                        p.device.launch.is_empty() || p.device.bluestacks(),
-                        "请先清空自定义启动路径"
+                        device::desktop_controls(&p.device, self.emulator),
+                        "请先选择 BlueStacks Desktop 并清空其他启动路径"
                     );
                     if on {
                         self.emulator = Some(device::BLUESTACK);
@@ -800,10 +800,13 @@ impl Desktop {
                         p.device.launch = model::BLUESTACKS_APP.into();
                         p.device.bluestacks_fullscreen = true;
                     } else {
-                        p.device.launch.clear();
+                        p.device.clear_bluestacks();
                     }
                 }
-                "bluestacks-fullscreen" => p.device.bluestacks_fullscreen = on,
+                "bluestacks-fullscreen" => {
+                    ensure!(p.device.bluestacks(), "仅 BlueStacks Desktop 支持窗口操作");
+                    p.device.bluestacks_fullscreen = on;
+                }
                 "dark" => next.dark = on,
                 "bar" => next.menu_bar = on,
                 "res" => next.auto_resource = on,
@@ -834,8 +837,10 @@ impl Desktop {
                     }
                     "client" => p.device.client = v.into(),
                     "touch" => {
-                        if v == "MacPlayTools" && p.device.bluestacks() {
-                            p.device.launch.clear();
+                        if v == "MacPlayTools" {
+                            p.device.clear_bluestacks();
+                            self.emulator = None;
+                            self.bluestacks_ports.clear();
                         }
                         p.device.touch = v.into();
                     }
@@ -894,6 +899,12 @@ impl Desktop {
                 }
                 let mode = if let Act::Run(m) = act { m } else { Mode::Run };
                 let mut job = p.clone();
+                if mode == Mode::LaunchGame {
+                    job.tasks.clear();
+                    job.timers.clear();
+                    job.notify = false;
+                    job.back_home = false;
+                }
                 if matches!(act, Act::Single) {
                     job.tasks = vec![p.tasks[selection].clone()];
                     job.tasks[0].enabled = true;
@@ -1054,8 +1065,9 @@ impl Desktop {
                     self.bluestacks_ports = crate::adb::bluestacks();
                     p.device.address =
                         crate::adb::preset_address(&p.device.address, &self.bluestacks_ports);
-                } else if p.device.bluestacks() {
-                    p.device.launch.clear();
+                } else {
+                    p.device.clear_bluestacks();
+                    self.bluestacks_ports.clear();
                 }
                 if name == "Android Studio"
                     && let Some(addr) = self.scan.online.iter().find(|s| s.starts_with("emulator-"))
