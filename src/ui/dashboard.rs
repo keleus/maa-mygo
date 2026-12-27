@@ -1,4 +1,12 @@
 use super::*;
+pub(super) fn card_height(window: &Window) -> Pixels {
+    px(if window.viewport_size().height < px(700.) {
+        52.
+    } else {
+        56.
+    })
+}
+
 impl Desktop {
     fn sidebar(&self, cx: &Context<Self>) -> Div {
         let p = self.palette;
@@ -28,12 +36,20 @@ impl Desktop {
                 .child(strong("MaaMac", 19., p.ink)),
         );
         for (i, (page, symbol, title)) in PAGES.iter().enumerate() {
-            if i == 0 || i == 5 {
+            if *page == Queue || *page == Device {
                 rail = rail.child(
-                    txt(if i == 0 { "工作台" } else { "管理" }, 11.5, p.muted)
-                        .px_2()
-                        .mb_1p5()
-                        .when(i == 5, |d| d.mt_5()),
+                    txt(
+                        if *page == Queue {
+                            "工作台"
+                        } else {
+                            "管理"
+                        },
+                        11.5,
+                        p.muted,
+                    )
+                    .px_2()
+                    .mb_1p5()
+                    .when(*page == Device, |d| d.mt_5()),
                 );
             }
             let active = self.page == *page;
@@ -196,66 +212,34 @@ impl Desktop {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .gap_1p5()
-            .px_3()
-            .pb_3();
+            .gap_2()
+            .px_4()
+            .py_3();
+        let height = card_height(window);
         let sort = self.sort_list(None, profile.tasks.len());
         for (_, i) in sort.positions() {
             let t = &profile.tasks[i];
-            let selected = i == self.selected;
-            let sym = match t.kind.as_str() {
-                "Fight" => I::Map,
-                "StartUp" => I::Sun,
-                "Mall" => I::Inbox,
-                "Infrast" => I::Building2,
-                "Recruit" => I::CircleUser,
-                "Award" => I::Star,
-                "Roguelike" => I::Globe,
-                "CloseDown" => I::Moon,
-                _ => I::Frame,
-            };
-            let color = if !t.enabled {
-                p.muted
-            } else if selected {
-                p.accent
-            } else {
-                p.ink
-            };
-            let task = row()
+            let selected = i == self.selected && !self.adding_task;
+            let task = task_card(t, selected, height, p)
                 .id(("task", i))
-                .gap_2p5()
-                .flex_none()
-                .px_3()
-                .h(px(58.))
-                .rounded(px(11.))
-                .border_1()
-                .border_color(rgb(if selected { p.accent } else { p.line }))
                 .cursor_pointer()
                 .hover(move |s| s.bg(rgb(p.tint)))
-                .when(selected, |s| s.bg(rgb(p.soft)))
-                .child(
-                    row()
-                        .size(px(33.))
-                        .flex_none()
-                        .justify_center()
-                        .rounded(px(9.))
-                        .bg(rgb(if selected { p.card } else { p.tint }))
-                        .child(icon(sym, 17.).text_color(rgb(color))),
-                )
-                .child(
-                    col()
-                        .gap_1()
-                        .flex_1()
-                        .min_w_0()
-                        .child(strong(t.title(), 14., color).truncate())
-                        .child(txt(t.summary(), 11.5, p.muted).truncate()),
-                )
                 .child(toggle(format!("switch-{i}"), t.enabled, Act::Toggle(i), cx))
                 .on_click(cx.listener(move |this, _, w, cx| this.dispatch(Act::Select(i), w, cx)));
             list = list.child(sort.slot(i, sort.handle(task, i, &t.title(), cx)));
         }
+        let choosing = self.adding_task || profile.tasks.is_empty();
         if profile.tasks.is_empty() {
-            list = list.child(txt("从任务库添加第一项任务", 13., p.muted).p_3());
+            list = list.child(
+                col()
+                    .items_center()
+                    .justify_center()
+                    .flex_1()
+                    .gap_2()
+                    .child(icon(I::GalleryVerticalEnd, 26.).text_color(rgb(p.muted)))
+                    .child(strong("队列为空", 14., p.ink))
+                    .child(txt("从右侧选择第一项任务", 12.5, p.muted)),
+            );
         }
         let left = panel(p)
             .w(relative(0.43))
@@ -267,11 +251,17 @@ impl Desktop {
                     .flex_none()
                     .px_4()
                     .gap_2()
-                    .child(strong("执行顺序", 15., p.ink))
-                    .child(pill(format!("已启用 {count} / {}", profile.tasks.len()), p))
+                    .child(strong("执行顺序", 16., p.ink))
                     .child(div().flex_1())
-                    .child(glyph("add", I::Plus, Act::Page(Library), p, cx)),
+                    .when(!choosing, |r| {
+                        r.child(
+                            button("add", "＋ 添加任务", Act::ChooseTask, p, cx)
+                                .bg(rgb(p.soft))
+                                .text_color(rgb(p.accent)),
+                        )
+                    }),
             )
+            .child(divider(p))
             .child(list)
             .child(divider(p))
             .child(
@@ -280,13 +270,16 @@ impl Desktop {
                     .px_4()
                     .h(px(52.))
                     .flex_none()
-                    .child(txt("拖动任务可排序", 12., p.muted))
-                    .child(
-                        button("more", "＋ 添加任务", Act::Page(Library), p, cx)
-                            .text_color(rgb(p.accent)),
-                    ),
+                    .child(pill(format!("已启用 {count} / {}", profile.tasks.len()), p))
+                    .when(profile.tasks.len() > 1, |r| {
+                        r.child(txt("拖动卡片调整顺序", 12., p.muted))
+                    }),
             );
-        let inspector = self.inspector(window, cx);
+        let inspector = if choosing {
+            self.task_chooser(window, cx)
+        } else {
+            self.inspector(window, cx)
+        };
         let next = self
             .settings
             .next(chrono::Local::now())
@@ -433,6 +426,54 @@ impl Desktop {
             .child(footer)
     }
 }
+pub(super) fn task_card(t: &Task, selected: bool, height: Pixels, p: Palette) -> Div {
+    let sym = match t.kind.as_str() {
+        "Fight" => I::Map,
+        "StartUp" => I::Sun,
+        "Mall" => I::Inbox,
+        "Infrast" => I::Building2,
+        "Recruit" => I::CircleUser,
+        "Award" => I::Star,
+        "Roguelike" => I::Globe,
+        "CloseDown" => I::Moon,
+        _ => I::Frame,
+    };
+    let color = if !t.enabled {
+        p.muted
+    } else if selected {
+        p.accent
+    } else {
+        p.ink
+    };
+    row()
+        .gap_2p5()
+        .flex_none()
+        .px_3()
+        .h(height)
+        .rounded(px(11.))
+        .border_1()
+        .border_color(rgb(if selected { p.accent } else { p.line }))
+        .bg(rgb(p.card))
+        .when(selected, |s| s.bg(rgb(p.soft)))
+        .child(
+            row()
+                .size(px(33.))
+                .flex_none()
+                .justify_center()
+                .rounded(px(9.))
+                .bg(rgb(if selected { p.card } else { p.tint }))
+                .child(icon(sym, 17.).text_color(rgb(color))),
+        )
+        .child(
+            col()
+                .gap_1()
+                .flex_1()
+                .min_w_0()
+                .child(strong(t.title(), 14., color).truncate())
+                .child(txt(t.summary(), 11.5, p.muted).truncate()),
+        )
+}
+
 pub(super) fn client_name(s: &str) -> &str {
     match s {
         "Official" => "官服",

@@ -396,6 +396,17 @@ impl Form<'_, '_> {
         );
         if !items.is_empty() {
             area = area.child(self.ordered(k, &choices));
+        } else if k == "facility" {
+            area = area.child(
+                button(
+                    "common-facilities",
+                    "选择常用设施",
+                    set("facility", catalog::defaults("Infrast")["facility"].clone()),
+                    p,
+                    self.cx,
+                )
+                .text_color(rgb(p.accent)),
+            );
         }
         if k == "blackflow_start_animals" {
             area = area.child(hint("可选 0 至 2 只，同种可重复，羽蛇最多一只。", p));

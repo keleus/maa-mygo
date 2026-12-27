@@ -437,7 +437,7 @@ impl Form<'_, '_> {
                 "step-stage",
                 "地图关卡",
                 v[k]["stage_name"].as_str().unwrap_or(""),
-                "1-7",
+                "输入地图关卡编号",
                 self.w,
                 self.cx,
             ),

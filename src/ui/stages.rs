@@ -322,6 +322,8 @@ impl Desktop {
                 .find(|s| s.code == code);
             let (title, extra) = if target == Target::Backup {
                 ("从列表添加备用关卡", "可输入编号")
+            } else if !primary && code.is_empty() {
+                ("选择补货关卡", "可输入编号")
             } else {
                 selected.map_or((code, ""), |s| (s.display(), s.detail.as_str()))
             };

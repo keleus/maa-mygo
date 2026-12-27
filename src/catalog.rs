@@ -64,6 +64,26 @@ pub fn defaults(kind: &str) -> Value {
     spec(kind).map_or(json!({}), |s| s.defaults.clone())
 }
 
+// The starter queue and the control protocol have their own established
+// presets. A new queue card must not silently pick the user's targets.
+pub fn draft_params(kind: &str) -> Value {
+    match kind {
+        "Fight" => json!({"medicine":0, "stone":0, "medicine_expire_days":0}),
+        "Recruit" => json!({
+            "times":0, "select":[], "confirm":[], "refresh":false,
+            "force_refresh":false, "set_time":false, "expedite":false
+        }),
+        "Infrast" => json!({"facility":[], "drones":"_NotUse", "mode":0}),
+        "Mall" => json!({
+            "visit_friends":true, "shopping":false, "buy_first":[], "blacklist":[],
+            "credit_fight":false
+        }),
+        "SwitchTheme" => json!({"themes":[]}),
+        "SingleStep" => json!({"type":"copilot", "subtype":"stage", "details":{}}),
+        _ => defaults(kind),
+    }
+}
+
 impl Field {
     pub fn display(&self, p: &Value) -> String {
         let v = &p[self.key];
@@ -259,6 +279,18 @@ pub fn validate(t: &Task) -> Result<()> {
             stock_tasks(p, &json!({}))?;
         }
         "SwitchTheme" => ensure!(list("themes"), "请输入主题"),
+        "SingleStep" if p["subtype"] == "stage" => ensure!(
+            p["details"]["stage_name"]
+                .as_str()
+                .is_some_and(|s| !s.trim().is_empty()),
+            "请填写地图关卡"
+        ),
+        "SingleStep" if p["subtype"] == "action" => ensure!(
+            p["details"]["actions"]
+                .as_array()
+                .is_some_and(|a| !a.is_empty()),
+            "请至少添加一个作业动作"
+        ),
         "Custom" => ensure!(list("task_names"), "请输入任务入口"),
         "Roguelike" => {
             let mode = p["mode"].as_i64().unwrap_or(0);

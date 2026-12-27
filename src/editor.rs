@@ -82,8 +82,7 @@ pub fn edit(t: &mut Task, change: Edit) -> Result<()> {
                 }
                 ("SingleStep", "subtype") => {
                     p["details"] = match p["subtype"].as_str() {
-                        Some("stage") => json!({"stage_name":"1-7"}),
-                        Some("action") => json!({"actions":[{"type":"SpeedUp"}]}),
+                        Some("action") => json!({"actions":[]}),
                         _ => json!({}),
                     }
                 }

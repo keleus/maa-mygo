@@ -90,11 +90,17 @@ fn every_day() -> [bool; 7] {
 }
 
 impl Task {
+    pub fn draft(kind: &str) -> Self {
+        Self::with_params(kind, false, catalog::draft_params(kind))
+    }
     pub fn new(kind: &str) -> Self {
+        Self::with_params(kind, true, catalog::defaults(kind))
+    }
+    fn with_params(kind: &str, enabled: bool, params: Value) -> Self {
         Self {
             kind: kind.into(),
-            enabled: true,
-            params: catalog::defaults(kind),
+            enabled,
+            params,
             name: String::new(),
             days: every_day(),
         }
@@ -140,6 +146,9 @@ impl Task {
                     "当前账号"
                 },
             ),
+            "Infrast" if !p["facility"].as_array().is_some_and(|a| !a.is_empty()) => {
+                "请选择换班设施".into()
+            }
             "Infrast" => format!(
                 "{} 个设施  ·  {}% 心情阈值",
                 p["facility"].as_array().map_or(0, Vec::len),

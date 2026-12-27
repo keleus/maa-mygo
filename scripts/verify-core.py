@@ -39,6 +39,17 @@ with isolated_test() as (folder, env):
                          "tasks":[{"kind":kind,"enabled":True,"params":params}]})
 
     # Non-default payloads emitted by the task editor, using local official fixtures only.
+    scenario("Fight · no preset stage or count", "Fight",
+             {"medicine":0, "stone":0, "medicine_expire_days":0}, inherit=False)
+    scenario("Infrast · choose one facility", "Infrast",
+             {"mode":0, "facility":["Trade"], "drones":"_NotUse"}, inherit=False)
+    scenario("Mall · no shopping presets", "Mall",
+             {"visit_friends":True, "shopping":False, "buy_first":[],
+              "blacklist":[], "credit_fight":False}, inherit=False)
+    scenario("Recruit · no preset tags", "Recruit", {
+        "times":0, "select":[], "confirm":[], "refresh":False,
+        "force_refresh":False, "set_time":False, "expedite":False
+    }, inherit=False)
     for stage in ("Chernobog@Annihilation","LungmenOutskirts@Annihilation","LungmenDowntown@Annihilation"):
         scenario(f"Fight · {stage}", "Fight", {"stage":stage,"times":1})
     scenario("Rogue · fast flight","Roguelike",{"theme":"BlackFlow","mode":0,"blackflow_flight":True})

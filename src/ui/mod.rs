@@ -1,3 +1,4 @@
+mod add_task;
 mod dashboard;
 mod device;
 mod dropdown;
@@ -38,7 +39,6 @@ use widgets::*;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Page {
     Queue,
-    Library,
     Timers,
     Results,
     History,
@@ -47,9 +47,8 @@ enum Page {
     Profiles,
 }
 use Page::*;
-const PAGES: [(Page, I, &str); 8] = [
+const PAGES: [(Page, I, &str); 7] = [
     (Queue, I::LayoutDashboard, "任务队列"),
-    (Library, I::GalleryVerticalEnd, "任务库"),
     (Timers, I::Calendar, "定时计划"),
     (Results, I::Frame, "识别工具"),
     (History, I::SquareTerminal, "运行记录"),
@@ -71,6 +70,7 @@ enum Act {
     Delete,
     Select(usize),
     Toggle(usize),
+    ChooseTask,
     Add(&'static str),
     Duplicate,
     Remove,
@@ -145,6 +145,7 @@ struct Desktop {
     page: Page,
     report: Option<Tool>,
     selected: usize,
+    adding_task: bool,
     raw: bool,
     inputs: HashMap<String, (Entity<InputState>, String)>,
     dirty: bool,
@@ -260,7 +261,7 @@ impl Desktop {
             recruit_tags: vec![],
             emulator: None,
             bluestacks_ports: vec![],
-            stock_stage: "1-7".into(),
+            stock_stage: String::new(),
             scan: Default::default(),
             permissions: Default::default(),
             guide_scroll: Default::default(),
@@ -272,6 +273,7 @@ impl Desktop {
             page: Queue,
             report: Some(Tool::Depot),
             selected,
+            adding_task: false,
             raw: false,
             inputs: HashMap::new(),
             dirty: false,
@@ -293,7 +295,7 @@ impl Desktop {
     fn reset_fields(&mut self) {
         self.close_dropdown();
         self.close_picker();
-        self.stock_stage = "1-7".into();
+        self.stock_stage.clear();
         self.inputs.clear();
         self.dirty = false;
     }
@@ -690,7 +692,7 @@ impl Desktop {
             Act::Delete => Some("删除此配置和所有关联定时？"),
             Act::Remove => Some("从队列移除此任务？"),
             Act::Clear => Some("清空本地运行记录？"),
-            Act::Reset => Some("将此任务恢复为默认参数？"),
+            Act::Reset => Some("清除已设参数并关闭此任务？"),
             Act::Update(Update::Rollback) => Some("切换到上一次的核心与资源？"),
             Act::Choice("policy", "interrupt") => {
                 Some("定时到点时将停止正在执行的游戏任务，确定启用？")
@@ -723,6 +725,17 @@ impl Desktop {
             self.emulator = None;
         }
         self.close_dropdown();
+        let leave_picker = matches!(
+            act,
+            Act::Page(_)
+                | Act::Profile(_)
+                | Act::Delete
+                | Act::Select(_)
+                | Act::Add(_)
+                | Act::Quick(_)
+                | Act::Reorder(..)
+                | Act::Report(_)
+        );
         let mut next = self.settings.clone();
         let mut selection = self.selected;
         let p = next.current_mut();
@@ -789,10 +802,16 @@ impl Desktop {
                 save = false;
             }
             Act::Toggle(i) => p.tasks[i].enabled = !p.tasks[i].enabled,
+            Act::ChooseTask => {
+                self.adding_task = !self.adding_task;
+                self.page = Queue;
+                save = false;
+            }
             Act::Add(kind) => {
-                let mut t = Task::new(kind);
-                t.enabled = false;
-                p.tasks.push(t);
+                p.tasks.push(Task::draft(kind));
+                if kind == "Infrast" {
+                    self.inspector_tab = 1;
+                }
                 selection = p.tasks.len() - 1;
                 self.page = Queue;
                 self.raw = false;
@@ -835,7 +854,8 @@ impl Desktop {
             }
             Act::Reset => {
                 let t = &mut p.tasks[selection];
-                t.params = catalog::defaults(&t.kind);
+                t.params = catalog::draft_params(&t.kind);
+                t.enabled = false;
             }
             Act::Flag(k, on) => match k {
                 "notify" => p.notify = on,
@@ -1167,6 +1187,9 @@ impl Desktop {
                 self.scan = Default::default();
             }
             self.settings = next;
+        }
+        if leave_picker {
+            self.adding_task = false;
         }
         if selection != self.selected && self.page == Queue {
             self.queue_scroll.scroll_to_item(selection);

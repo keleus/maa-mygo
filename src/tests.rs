@@ -645,3 +645,48 @@ fn annihilation_names_round_trip_as_case_sensitive_core_codes() {
         assert_eq!(crate::stages::annihilation_name(code), Some(name));
     }
 }
+
+#[test]
+fn new_cards_are_off_and_do_not_copy_the_starter_examples() {
+    for spec in SPECS.iter() {
+        let draft = Task::draft(spec.kind);
+        assert!(!draft.enabled && draft.name.is_empty());
+        assert_eq!(draft.days, [true; 7]);
+        for field in &spec.fields {
+            if let Some(value) = draft.params.get(field.key) {
+                field.check(value).unwrap();
+            }
+        }
+    }
+    let fight = Task::draft("Fight");
+    for key in ["stage", "times", "backup_stages", "drops"] {
+        assert!(fight.params.get(key).is_none());
+    }
+    assert_eq!(fight.params["medicine"], 0);
+    assert_eq!(fight.params["stone"], 0);
+    let recruit = Task::draft("Recruit");
+    assert_eq!(recruit.params["times"], 0);
+    assert_eq!(recruit.params["confirm"], json!([]));
+    assert_eq!(recruit.params["select"], json!([]));
+    assert_eq!(recruit.params["refresh"], false);
+    assert!(recruit.params.get("preserve_tags").is_none());
+    assert_eq!(Task::draft("Mall").params["buy_first"], json!([]));
+    assert_eq!(Task::draft("Mall").params["blacklist"], json!([]));
+    assert_eq!(Task::draft("Infrast").params["facility"], json!([]));
+    assert_eq!(Task::draft("SwitchTheme").params["themes"], json!([]));
+    let mut step = Task::draft("SingleStep");
+    assert!(step.params["details"].get("stage_name").is_none());
+    assert!(crate::catalog::validate(&step).is_err());
+    crate::editor::edit(
+        &mut step,
+        crate::editor::Edit::Set("subtype", json!("action")),
+    )
+    .unwrap();
+    assert_eq!(step.params["details"]["actions"], json!([]));
+    assert!(crate::catalog::validate(&step).is_err());
+    step.params["details"]["actions"] = json!([{"type":"SpeedUp"}]);
+    crate::catalog::validate(&step).unwrap();
+    let starter = Settings::default();
+    assert_eq!(starter.current().tasks[1].params["stage"], "1-7");
+    assert_eq!(starter.current().tasks[1].params["times"], 6);
+}

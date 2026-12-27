@@ -125,7 +125,7 @@ impl Desktop {
                 {
                     let _ = cx.update(|w, cx| {
                         let _ = weak.update(cx, |ui, cx| {
-                            if ui.profile().id == profile && matches!(ui.page, Library | Results) {
+                            if ui.profile().id == profile && ui.page == Results {
                                 ui.dispatch(Act::Recognize(Video, Some(path.clone())), w, cx);
                             }
                         });
