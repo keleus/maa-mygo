@@ -311,6 +311,7 @@ pub struct Device {
     pub lite: bool,
     pub gzip: bool,
     pub launch: String,
+    pub bluestacks_fullscreen: bool,
     pub wait_seconds: u32,
 }
 pub fn find_adb() -> Option<String> {
@@ -347,6 +348,7 @@ impl Default for Device {
             lite: false,
             gzip: false,
             launch: String::new(),
+            bluestacks_fullscreen: false,
             wait_seconds: 10,
         }
     }

@@ -483,9 +483,9 @@ pub fn process(req: Request) -> Result<()> {
         if mode == Mode::Run && p.device.bluestacks() {
             // Only move the first task's launch forward. Later StartUp tasks
             // may deliberately follow a CloseDown or another task.
-            let startup = tasks.first_mut().filter(|t| {
-                t.kind == "StartUp" && t.params["start_game_enabled"] == true
-            });
+            let startup = tasks
+                .first_mut()
+                .filter(|t| t.kind == "StartUp" && t.params["start_game_enabled"] == true);
             bluestacks::prepare(&mut p.device, &runtime, startup.is_some())?;
             if let Some(task) = startup {
                 task.params["start_game_enabled"] = Value::Bool(false);

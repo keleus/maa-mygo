@@ -88,7 +88,8 @@ pub(crate) fn interruptible(
                 io::ErrorKind::Interrupted
             } else {
                 io::ErrorKind::TimedOut
-            }.into());
+            }
+            .into());
         }
         std::thread::sleep(Duration::from_millis(75));
     }
@@ -253,21 +254,29 @@ fn instances(dir: &Path) -> Vec<Instance> {
         }
         let file_path = file.path();
         if let Some(name) = file_path.file_stem().and_then(|n| n.to_str())
-            && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
             && let Ok(conf) = fs::read_to_string(&file_path)
             && let Some(port) = instance_port(&conf)
         {
             let key = format!("bst.instance.{name}.enable_adb_access");
             let adb_disabled = conf.lines().any(|l| {
-                l.split_once('=').is_some_and(|(k,v)| k == key && v.trim().trim_matches('"') == "0")
+                l.split_once('=')
+                    .is_some_and(|(k, v)| k == key && v.trim().trim_matches('"') == "0")
             });
-            found.push(Instance { name: name.into(), port, adb_disabled });
+            found.push(Instance {
+                name: name.into(),
+                port,
+                adb_disabled,
+            });
         }
     }
     found
 }
 fn instance_addresses(dir: &Path) -> Vec<String> {
-    let mut found: Vec<_> = instances(dir).into_iter()
+    let mut found: Vec<_> = instances(dir)
+        .into_iter()
         .map(|i| format!("127.0.0.1:{}", i.port))
         .collect();
     found.sort();
@@ -275,7 +284,8 @@ fn instance_addresses(dir: &Path) -> Vec<String> {
     found
 }
 fn instance_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME").map(PathBuf::from)
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
         .map(|p| p.join("Library/Application Support/BlueStacks_polar/instances"))
 }
 pub fn bluestacks() -> Vec<String> {
@@ -288,11 +298,17 @@ pub(crate) fn bluestacks_instance(address: &str) -> anyhow::Result<Instance> {
     let mut matching = instances(&dir).into_iter().filter(|i| {
         address == format!("127.0.0.1:{}", i.port) || address == format!("localhost:{}", i.port)
     });
-    let instance = matching.next().ok_or_else(|| anyhow::anyhow!(
-        "地址 {address} 未匹配蓝叠 Desktop 实例，请在设备连接页重新选择蓝叠端口"
-    ))?;
-    anyhow::ensure!(matching.next().is_none(), "多个蓝叠实例使用 {address}，请核对实例端口");
-    anyhow::ensure!(!instance.adb_disabled, "请先在蓝叠「设置 → 高级」打开 Android 调试");
+    let instance = matching.next().ok_or_else(|| {
+        anyhow::anyhow!("地址 {address} 未匹配蓝叠 Desktop 实例，请在设备连接页重新选择蓝叠端口")
+    })?;
+    anyhow::ensure!(
+        matching.next().is_none(),
+        "多个蓝叠实例使用 {address}，请核对实例端口"
+    );
+    anyhow::ensure!(
+        !instance.adb_disabled,
+        "请先在蓝叠「设置 → 高级」打开 Android 调试"
+    );
     Ok(instance)
 }
 pub fn preset_address(current: &str, ports: &[String]) -> String {

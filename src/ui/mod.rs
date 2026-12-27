@@ -798,10 +798,12 @@ impl Desktop {
                         p.device.address =
                             crate::adb::preset_address(&p.device.address, &self.bluestacks_ports);
                         p.device.launch = model::BLUESTACKS_APP.into();
+                        p.device.bluestacks_fullscreen = true;
                     } else {
                         p.device.launch.clear();
                     }
                 }
+                "bluestacks-fullscreen" => p.device.bluestacks_fullscreen = on,
                 "dark" => next.dark = on,
                 "bar" => next.menu_bar = on,
                 "res" => next.auto_resource = on,

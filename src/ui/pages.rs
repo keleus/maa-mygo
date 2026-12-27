@@ -253,21 +253,29 @@ impl Desktop {
                     ));
                 }
                 if d.bluestacks() {
-                    opts = opts.child(
-                        row()
-                            .gap_3()
-                            .child(button(
-                                "launch-game",
-                                "只启动明日方舟",
-                                Act::Run(Mode::LaunchGame),
-                                p,
-                                cx,
-                            ))
-                            .child(
-                                txt("连接当前实例并打开游戏，不执行任务队列。", 12., p.muted)
-                                    .flex_1(),
-                            ),
-                    );
+                    opts = opts
+                        .child(flag(
+                            "bluestacks-fullscreen",
+                            "启动游戏时在蓝叠内全屏",
+                            d.bluestacks_fullscreen,
+                            p,
+                            cx,
+                        ))
+                        .child(
+                            row()
+                                .gap_3()
+                                .child(button(
+                                    "launch-game",
+                                    "只启动明日方舟",
+                                    Act::Run(Mode::LaunchGame),
+                                    p,
+                                    cx,
+                                ))
+                                .child(
+                                    txt("连接当前实例并打开游戏，不执行任务队列。", 12., p.muted)
+                                        .flex_1(),
+                                ),
+                        );
                 } else {
                     opts = opts
                         .child(self.field(
