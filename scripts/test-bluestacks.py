@@ -97,6 +97,7 @@ esac
     profile = {"id": str(uuid.uuid4()), "name": "test", "timers": [], "tasks": [],
                "device": {"touch": "adb", "client": "Official", "address": "127.0.0.1:6610",
                           "adb": str(adb), "launch": str(app), "wait_seconds": 600,
+                          "launch_hidden": case in ("cold", "fallback"),
                           "bluestacks_fullscreen": case != "off"}}
     if case != "cold":
         (folder / "running").touch()

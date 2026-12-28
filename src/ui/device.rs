@@ -335,6 +335,22 @@ mod tests {
     use crate::model;
 
     #[test]
+    fn hidden_launch_requires_an_android_launch_path() {
+        let mut d: model::Device =
+            serde_json::from_value(serde_json::json!({"launch":model::BLUESTACKS_APP})).unwrap();
+        assert!(!d.hidden_launch());
+        d.launch_hidden = true;
+        assert!(d.hidden_launch());
+        d.launch = "/Applications/MuMuPlayer.app".into();
+        assert!(d.hidden_launch());
+        d.touch = "MacPlayTools".into();
+        assert!(!d.hidden_launch());
+        d.touch = "adb".into();
+        d.launch.clear();
+        assert!(!d.hidden_launch());
+    }
+
+    #[test]
     fn bluestacks_window_controls_are_exclusive_to_desktop() {
         let mut d = model::Device {
             address: "127.0.0.1:6610".into(),

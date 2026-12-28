@@ -138,7 +138,7 @@ impl Player<'_> {
         );
         let vm = format!("--vm={instance}");
         let mut args = vec!["-g", "-n"];
-        if model::background_test() {
+        if model::background_test() || self.device.hidden_launch() {
             args.push("-j");
         }
         args.extend([
@@ -278,6 +278,7 @@ pub(super) fn prepare(d: &mut Device, runtime: &Runtime, start_game: bool) -> Re
         Err(e) if timed_out(&e) => false,
         Err(e) => return Err(e),
     };
+    let since = std::time::SystemTime::now();
     if cold {
         player.open(&instance.name, package.as_deref())?;
     }
@@ -296,6 +297,9 @@ pub(super) fn prepare(d: &mut Device, runtime: &Runtime, start_game: bool) -> Re
         instance.name,
         begin.elapsed().as_secs_f32()
     ));
+    if cold {
+        super::minimize::new_player(d, since);
+    }
     if let Some(package) = package {
         player.start_game(&package, cold)?;
         if d.bluestacks_fullscreen {

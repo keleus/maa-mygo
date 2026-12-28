@@ -185,7 +185,9 @@ async fn run(
             StartScan,
             VerifyScan,
             Click(Act::Flag("launch-bluestacks", true)),
+            Click(Act::Flag("launch-hidden", true)),
             CheckLaunch,
+            Click(Act::Flag("launch-hidden", false)),
             Click(Act::Flag("bluestacks-fullscreen", false)),
             Click(Act::Choice("touch", "MacPlayTools")),
             Click(Act::Choice("client", "YoStarJP")),
@@ -643,7 +645,11 @@ async fn run(
                             else {
                                 anyhow::bail!("未产生独立启动请求 · {:?}", ui.notice);
                             };
-                            ensure!(job.device.bluestacks() && job.device.bluestacks_fullscreen);
+                            ensure!(
+                                job.device.bluestacks()
+                                    && job.device.bluestacks_fullscreen
+                                    && job.device.hidden_launch()
+                            );
                             ensure!(job.device.address == "127.0.0.1:6610");
                             ensure!(job.tasks.is_empty() && job.timers.is_empty());
                             ensure!(!job.back_home && !job.notify && json!(ui.profile()) == before);

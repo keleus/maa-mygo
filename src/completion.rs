@@ -190,6 +190,39 @@ fn emulator_app(device: &Device, pid: i32) -> Result<objc2::rc::Retained<NSRunni
     Ok(app)
 }
 
+// Only control a newly launched app when the configured local ADB port
+// identifies the exact player. A running instance may be in active use.
+pub(crate) fn new_player(
+    device: &Device,
+    since: std::time::SystemTime,
+    stopped: fn() -> bool,
+) -> Result<objc2::rc::Retained<NSRunningApplication>> {
+    ensure!(
+        !model::background_test() && device.hidden_launch(),
+        "未请求后台启动"
+    );
+    let Target::Local(port) = target(device)? else {
+        bail!("未指定本地端口")
+    };
+    let result = adb::interruptible(
+        "/usr/sbin/lsof",
+        &["-nP", "-a", &format!("-iTCP:{port}"), "-sTCP:LISTEN", "-t"],
+        Instant::now() + Duration::from_secs(2),
+        stopped,
+    )?;
+    ensure!(result.success, "未找到已启动的实例");
+    let app = emulator_app(device, listener(&result.text)?)?;
+    ensure!(
+        app.launchDate().is_some_and(|d| d.timeIntervalSince1970()
+            >= since
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs_f64()),
+        "已有实例"
+    );
+    Ok(app)
+}
+
 fn listener(output: &str) -> Result<i32> {
     let mut pids = output.split_whitespace().map(str::parse::<i32>);
     let pid = pids.next().context("未找到模拟器进程")??;

@@ -311,6 +311,7 @@ pub struct Device {
     pub lite: bool,
     pub gzip: bool,
     pub launch: String,
+    pub launch_hidden: bool,
     pub bluestacks_fullscreen: bool,
     pub wait_seconds: u32,
 }
@@ -348,12 +349,17 @@ impl Default for Device {
             lite: false,
             gzip: false,
             launch: String::new(),
+            launch_hidden: false,
             bluestacks_fullscreen: false,
             wait_seconds: 10,
         }
     }
 }
 impl Device {
+    pub fn hidden_launch(&self) -> bool {
+        self.launch_hidden && !self.play() && !self.launch.is_empty()
+    }
+
     pub fn bluestacks(&self) -> bool {
         !self.play() && Path::new(&self.launch).file_name() == Path::new(BLUESTACKS_APP).file_name()
     }

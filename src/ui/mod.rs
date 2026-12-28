@@ -844,6 +844,7 @@ impl Desktop {
                 "notify" => p.notify = on,
                 "back" => p.back_home = on,
                 "sleep" => next.prevent_sleep = on,
+                "launch-hidden" => p.device.launch_hidden = on,
                 "gpu" => p.device.gpu = on,
                 "pause" => p.device.pause = on,
                 "lite" => p.device.lite = on,

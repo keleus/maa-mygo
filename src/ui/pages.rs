@@ -296,6 +296,21 @@ impl Desktop {
                             cx,
                         ));
                 }
+                if !d.play() {
+                    opts = opts
+                        .child(flag(
+                            "launch-hidden",
+                            "后台启动并最小化模拟器",
+                            d.launch_hidden,
+                            p,
+                            cx,
+                        ))
+                        .child(txt(
+                            "仅处理新启动的本机实例。没有辅助功能权限时请求隐藏窗口，不会弹出授权提示。",
+                            12.,
+                            p.muted,
+                        ));
+                }
                 let opts = opts
                     .child(flag("gpu", "WebGPU 识别加速（实验）", d.gpu, p, cx))
                     .child(flag("pause", "暂停部署干员", d.pause, p, cx))

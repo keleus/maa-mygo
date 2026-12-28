@@ -2,6 +2,7 @@
 //! Keeping each job in its own process also isolates crashes and channel changes.
 mod bluestacks;
 mod control;
+mod minimize;
 mod recruit;
 pub use control::session;
 
@@ -458,14 +459,17 @@ fn launch(p: &Profile) -> Result<()> {
     };
     ensure!(path.is_dir(), "找不到应用 · {}", path.display());
     log(format!("启动应用，等待 {} 秒", d.wait_seconds));
-    ensure!(
-        Command::new("/usr/bin/open").arg(path).status()?.success(),
-        "启动应用失败"
-    );
+    let since = std::time::SystemTime::now();
+    let mut open = Command::new("/usr/bin/open");
+    if d.hidden_launch() || crate::model::background_test() {
+        open.args(["-g", "-j"]);
+    }
+    ensure!(open.arg(path).status()?.success(), "启动应用失败");
     for _ in 0..d.wait_seconds * 10 {
         ensure!(!stopped(), "已停止");
         thread::sleep(Duration::from_millis(100));
     }
+    minimize::new_player(d, since);
     Ok(())
 }
 
