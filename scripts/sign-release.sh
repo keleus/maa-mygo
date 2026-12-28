@@ -22,9 +22,17 @@ cert=$(/usr/bin/openssl x509 -in "$pem" -noout -fingerprint -sha1 | cut -d= -f2 
 password=$(/usr/bin/openssl rand -hex 32)
 /usr/bin/security create-keychain -p "$password" "$chain"
 /usr/bin/security unlock-keychain -p "$password" "$chain"
+# A custom keychain is not automatically searched by codesign on hosted Macs.
+# Append it temporarily. delete-keychain removes it from the search list.
+chains=()
+while IFS= read -r path; do
+    [[ -z "$path" || "$path" == "$chain" ]] || chains+=("$path")
+done < <(/usr/bin/security list-keychains -d user | sed -E 's/^[[:space:]]*"//; s/"$//')
+/usr/bin/security list-keychains -d user -s "$chain" ${chains[@]+"${chains[@]}"}
 /usr/bin/security import "$pem" -k "$chain" -f pemseq -x -T /usr/bin/codesign
 /usr/bin/security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$chain" >/dev/null
+/usr/bin/security find-identity -p codesigning "$chain" | grep -Fi "$cert"
 req="identifier \"local.maamac.desktop\" and certificate leaf = H\"$cert\""
-/usr/bin/codesign --force --keychain "$chain" --sign "$cert" --timestamp=none -r="designated => $req" "$app"
+/usr/bin/codesign --force --sign "$cert" --timestamp=none -r="designated => $req" "$app"
 /usr/bin/codesign --verify --strict --deep -R="$req" "$app"
 /usr/bin/codesign -d -r- "$app" 2>&1 | grep -iFx "designated => $req"

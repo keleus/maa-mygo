@@ -34,7 +34,8 @@ jobs:
           rustup default stable
           rustc -V
           echo "RUST_VERSION=$(rustc -V | cut -d' ' -f2)" >> "$GITHUB_ENV"
-      - uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+      - id: cargo-cache
+        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         with:
           path: |
             ~/.cargo/registry
@@ -46,6 +47,14 @@ jobs:
           test "$(lipo -archs dist/MaaMac.app/Contents/MacOS/maa-mac)" = arm64
           python3 -m venv "$RUNNER_TEMP/dmg-tools"
           "$RUNNER_TEMP/dmg-tools/bin/python" -m pip install 'dmgbuild==2.0.0'
+      - name: Cache compiled dependencies before signing
+        if: steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: |
+            ~/.cargo/registry
+            target/release
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
       - name: Sign using the pinned release certificate
         env:
           MAAMAC_SIGNING_IDENTITY_BASE64: ${{ secrets.MAAMAC_SIGNING_IDENTITY_BASE64 }}
