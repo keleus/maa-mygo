@@ -2,6 +2,7 @@
 //! Keeping each job in its own process also isolates crashes and channel changes.
 mod bluestacks;
 mod control;
+mod copilot;
 mod dorm;
 mod minimize;
 mod recruit;
@@ -44,6 +45,10 @@ pub enum Mode {
     /// use the profile's completion action.
     Queue,
     Rest(usize),
+    /// An explicit run on the standalone Copilot screen.
+    Battle,
+    /// Verify a standalone operation without replacing the daily queue check.
+    BattleVerify,
     Run,
     Verify,
     Connect,
@@ -52,12 +57,14 @@ pub enum Mode {
 }
 impl Mode {
     pub fn runs_tasks(self) -> bool {
-        matches!(self, Self::Run | Self::Queue | Self::Rest(_))
+        matches!(self, Self::Run | Self::Queue | Self::Battle | Self::Rest(_))
     }
 }
 
 // Distinct from human-readable @maa log lines, which may contain user data.
 pub const QUEUE_COMPLETED: &str = "@maamac:queue-completed";
+pub const COPILOT_COMPLETED: &str = "@maamac:copilot-completed:";
+pub const COPILOT_CURRENT: &str = "@maamac:copilot-current:";
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Request {
     pub runtime: Runtime,
@@ -96,12 +103,14 @@ api! {
 }
 
 unsafe extern "C" fn callback(code: i32, details: *const c_char, context: *mut c_void) {
-    if details.is_null() || context.is_null() || code == 20001 {
+    if details.is_null() || context.is_null() {
         return;
     }
     // SAFETY: Core lends this string until return. The boxed sender outlives AsstDestroy.
     let bytes = unsafe { CStr::from_ptr(details) }.to_bytes();
-    if code == 20002 && !std::str::from_utf8(bytes).is_ok_and(|s| s.contains(recruit::PREFIX)) {
+    if code == 20001 && !std::str::from_utf8(bytes).is_ok_and(|s| copilot::relevant_start(s))
+        || code == 20002 && !std::str::from_utf8(bytes).is_ok_and(|s| s.contains(recruit::PREFIX))
+    {
         return;
     }
     let data = serde_json::from_slice(bytes).unwrap_or(Value::Null);
@@ -115,6 +124,7 @@ struct Core {
     rx: Receiver<Event>,
     last_device_task: Cell<Option<&'static str>>,
     reading_dorm: Cell<bool>,
+    track_copilot: bool,
 }
 #[derive(Default)]
 struct Outcome {
@@ -123,6 +133,7 @@ struct Outcome {
     reported_fight: Option<u64>,
     idle: Option<Instant>,
     inventory: Option<Value>,
+    copilot: copilot::Progress,
     slots: recruit::Slots,
     dorms: usize,
 }
@@ -248,6 +259,7 @@ impl Core {
             rx,
             last_device_task: Cell::new(None),
             reading_dorm: Cell::new(false),
+            track_copilot: false,
         };
         for (k, v) in [
             (2, device.touch.as_str()),
@@ -300,6 +312,26 @@ impl Core {
         let kind = CString::new(t.kind.as_str())?;
         let args = CString::new(serde_json::to_vec(&p.params(t))?)?;
         let id = unsafe { (self.api.AsstAppendTask)(self.handle, kind.as_ptr(), args.as_ptr()) };
+        if id <= 0 && crate::copilot::is_task(&t.kind) {
+            // MaaCore queues structured precheck errors on its callback thread.
+            // Append failure ends this job before the normal event loop starts.
+            let until = Instant::now() + Duration::from_millis(300);
+            while let Ok((code, data)) = self
+                .rx
+                .recv_timeout(until.saturating_duration_since(Instant::now()))
+            {
+                if code == 20000
+                    && let Some(reason) = copilot::error(&data)
+                {
+                    bail!("{} · {reason}", t.label());
+                }
+                if code == 20003
+                    && let Some(detail) = copilot::progress(&data)
+                {
+                    log(detail);
+                }
+            }
+        }
         ensure!(id > 0, "核心拒绝了「{}」，请检查参数和资源", t.label());
         if t.kind != "VideoRecognition" {
             self.last_device_task
@@ -336,6 +368,35 @@ impl Core {
             let what = data["what"].as_str().unwrap_or("");
             let details = &data["details"];
             let title = catalog::label(chain);
+            if crate::copilot::is_task(chain) {
+                let previous = outcome.copilot.current();
+                if let Some(row) = outcome.copilot.completed(code, &data) {
+                    log(format!("作业列表 · 第 {} 项已通关", row + 1));
+                    if self.track_copilot {
+                        println!("{COPILOT_COMPLETED}{row}");
+                    }
+                }
+                if self.track_copilot && outcome.copilot.current() != previous {
+                    match outcome.copilot.current() {
+                        Some(row) => println!("{COPILOT_CURRENT}{row}"),
+                        None => println!("{COPILOT_CURRENT}-"),
+                    }
+                }
+                match code {
+                    20000 => {
+                        if let Some(reason) = copilot::error(&data) {
+                            log(reason);
+                        }
+                    }
+                    20001 if details["task"] == "BattleStartAll" => log("自动战斗 · 开始行动"),
+                    20003 => {
+                        if let Some(detail) = copilot::progress(&data) {
+                            log(detail);
+                        }
+                    }
+                    _ => (),
+                }
+            }
             match code {
                 0 | 1 => bail!("核心内部错误"),
                 3 => outcome.completed = true,
@@ -514,7 +575,10 @@ pub fn process(req: Request) -> Result<()> {
         AfterQueue::None
     };
     let original_mode = mode;
+    let track_copilot = mode == Mode::Battle && p.copilot.multi;
+    let battle_verify = mode == Mode::BattleVerify;
     let mode = match mode {
+        Mode::BattleVerify => Mode::Verify,
         mode if mode.runs_tasks() => Mode::Run,
         other => other,
     };
@@ -540,8 +604,12 @@ pub fn process(req: Request) -> Result<()> {
                 return Ok(());
             }
         }
+        let maps = std::cell::OnceCell::new();
         for t in p.tasks.iter_mut().filter(|t| t.enabled) {
-            crate::data::resolve(t)?;
+            if crate::copilot::is_task(&t.kind) {
+                let maps = maps.get_or_init(|| crate::copilot::Maps::load(&runtime));
+                crate::copilot::resolve(t, &runtime, maps, &STOP).with_context(|| t.title())?;
+            }
             if t.kind == "Infrast"
                 && t.params["mode"] == 10000
                 && (t.params["cycle_plan"] != true
@@ -556,7 +624,8 @@ pub fn process(req: Request) -> Result<()> {
         && p.tasks.iter().any(|t| t.enabled && recruit::limited(t));
     let scan_dorm =
         matches!(mode, Mode::Run | Mode::Verify) && p.tasks.iter().any(crate::rest::enabled);
-    let core = Core::open(&runtime, &p.device, scan_recruit, scan_dorm)?;
+    let mut core = Core::open(&runtime, &p.device, scan_recruit, scan_dorm)?;
+    core.track_copilot = track_copilot;
     if let Mode::Rest(rooms) = original_mode {
         ensure!(
             (1..=4).contains(&rooms) && p.tasks.len() == 1 && crate::rest::enabled(&p.tasks[0]),
@@ -585,6 +654,9 @@ pub fn process(req: Request) -> Result<()> {
         return Ok(());
     }
     let mut tasks = crate::data::expand(&p, mode == Mode::Verify);
+    if matches!(mode, Mode::Run | Mode::Verify) {
+        crate::roster::preflight(p.id, &tasks, mode == Mode::Run)?;
+    }
     if tasks.is_empty() && mode == Mode::Run {
         log("本周期内数据已同步，跳过识别");
         return Ok(());
@@ -737,17 +809,11 @@ pub fn process(req: Request) -> Result<()> {
                     log("材料已由前序关卡补齐，跳过本项");
                 }
             }
-        } else if task.kind == "Copilot"
-            && task.params["formation"] == true
-            && task.params["assist_operbox"] == true
-        {
+        } else if crate::roster::needed(task) {
             if pending && mode == Mode::Run {
                 core.execute(&p)?;
             }
-            ensure!(
-                results.join("OperBox.json").is_file(),
-                "请先运行干员识别，再使用干员名册预检"
-            );
+            crate::roster::require(p.id, &task.params)?;
             core.append(&p, task)?;
             pending = true;
         } else {
@@ -781,6 +847,8 @@ pub fn process(req: Request) -> Result<()> {
         } else if after != AfterQueue::None {
             log("未执行设备任务，跳过完成后动作");
         }
+    } else if battle_verify {
+        log("作业验证通过，未连接设备或执行任务");
     } else {
         log("队列验证通过，未连接设备或执行任务");
     }

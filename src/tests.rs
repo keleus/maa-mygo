@@ -248,7 +248,15 @@ fn malformed_online_codes_do_not_reach_the_network() {
         "maa://3/4",
     ] {
         t.params["filename"] = json!(code);
-        assert!(crate::data::resolve(&mut t).is_err());
+        assert!(
+            crate::copilot::resolve(
+                &mut t,
+                &Default::default(),
+                &Default::default(),
+                &Default::default(),
+            )
+            .is_err()
+        );
     }
 }
 
@@ -569,8 +577,20 @@ fn scripts_preserve_order_and_legacy_paradox_ids() {
     t.params["filename"] = json!("also.json");
     assert!(catalog::validate(&t).is_err());
     let mut paradox = Task::new("ParadoxCopilot");
-    paradox.params["list"] = json!(["old.json",{"filename":"new.json","id":23}]);
-    crate::data::resolve(&mut paradox).unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let old = folder.path().join("old.json");
+    let new = folder.path().join("new.json");
+    for path in [&old, &new] {
+        crate::model::write_json(path, &json!({"stage_name":"mem_12fce_1","actions":[]})).unwrap();
+    }
+    paradox.params["list"] = json!([old,{"filename":new,"id":23}]);
+    crate::copilot::resolve(
+        &mut paradox,
+        &Default::default(),
+        &Default::default(),
+        &Default::default(),
+    )
+    .unwrap();
     assert_eq!(paradox.params["list"][0]["id"], -1);
     assert_eq!(paradox.params["list"][1]["id"], 23);
 }
@@ -614,7 +634,7 @@ fn frontend_policy_keys_do_not_reach_maacore() {
         ("Infrast", vec!["plan_by_time", "cycle_plan"]),
         ("Mall", vec!["visit_friends_once", "credit_fight_once"]),
         ("Fight", vec!["inventory_target", "extend_medicine"]),
-        ("Copilot", vec!["assist_operbox"]),
+        ("Copilot", vec!["assist_operbox", "use_imported_roster"]),
     ] {
         let mut t = Task::new(kind);
         for k in keys {

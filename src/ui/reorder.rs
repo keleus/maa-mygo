@@ -423,6 +423,8 @@ impl Desktop {
             offsets,
             scroll: if scope.timers() {
                 self.timers_scroll.clone()
+            } else if key == Some(battle::LIST) {
+                self.battle.list_scroll.clone()
             } else if key.is_none() {
                 self.queue_scroll.clone()
             } else {
@@ -451,7 +453,7 @@ impl Desktop {
         };
         cx.notify();
         if self.page != data.scope.page
-            || !matches!(self.page, Queue | Timers)
+            || !matches!(self.page, Queue | Timers | Battle)
             || self.profile().id != data.scope.profile
             || preview.drag.scope != data.scope
             || preview.drag.from != data.from
@@ -468,6 +470,22 @@ impl Desktop {
             if data.scope.timers() && self.profile().timers.len() == data.scope.len {
                 self.dispatch(Act::MoveTimer(data.from, to), w, cx);
             }
+            return;
+        }
+        if self.page == Battle {
+            let book = &self.profile().copilot;
+            let action = match data.scope.list {
+                Some((_, battle::LIST)) if book.multi && book.items.len() == data.scope.len => {
+                    Act::Battle(battle::Action::Move(data.from, to))
+                }
+                Some((_, key @ "user_additional"))
+                    if crate::editor::values(&book.options[key]).len() == data.scope.len =>
+                {
+                    Act::Edit(Edit::Move(key, data.from, to))
+                }
+                _ => return,
+            };
+            self.dispatch(action, w, cx);
             return;
         }
         let action = match data.scope.list {

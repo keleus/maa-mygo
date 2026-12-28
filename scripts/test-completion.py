@@ -52,13 +52,13 @@ if __name__ == "__main__":
     assert log.index("执行完成 · 自定义任务") < log.index("已加入 · 关闭游戏"), log
     log, calls = run("Queue", "close_game", [custom, close])
     assert close_commands(calls) == expected and log.count("已加入 · 关闭游戏") == 1, (log, calls)
-    for mode in ("Run", "Verify", "Connect"):
+    for mode in ("Run", "Battle", "Verify", "Connect"):
         log, calls = run(mode, "close_game", [custom])
         assert not close_commands(calls) and marker not in log, (log, calls)
     for action in ("shutdown", "sleep", "close_emulator"):
         log, calls = run("Queue", action, [custom])
         assert log.splitlines().count(marker) == 1 and not close_commands(calls), (log, calls)
-    for mode in ("Run", "Verify"):
+    for mode in ("Run", "Battle", "Verify"):
         log, calls = run(mode, "shutdown", [custom])
         assert marker not in log and not close_commands(calls), (log, calls)
     # This is a valid weekly schedule with nothing due on today's server day.

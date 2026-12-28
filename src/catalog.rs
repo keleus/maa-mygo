@@ -167,7 +167,8 @@ impl Field {
                 "extra_tags_mode" => 0..=2,
                 "blackflow_start_rewards" => 0..=4095,
                 "support_unit_usage" => 0..=3,
-                "loop_times" | "runs" | "starts_count" => 1..=i64::MAX,
+                "loop_times" => 1..=9999,
+                "runs" | "starts_count" => 1..=i64::MAX,
                 _ => i64::MIN..=i64::MAX,
             };
             ensure!(range.contains(&n), "{}超出范围", self.title);
@@ -234,21 +235,8 @@ pub fn validate(t: &Task) -> Result<()> {
                 );
             }
         }
-        "Copilot" | "ParadoxCopilot" => {
-            let k = crate::editor::script_key(&t.kind);
-            ensure!(file() || list(k), "请选择作业文件或填写列表");
-            ensure!(
-                !file() || p.get(k).is_none(),
-                "单个作业与作业列表只能设置一项"
-            );
-            ensure!(
-                crate::editor::values(&p[k])
-                    .iter()
-                    .all(|v| crate::editor::script_item(v).is_some_and(|s| !s.trim().is_empty())),
-                "列表中存在空作业"
-            );
-        }
-        "VideoRecognition" | "SSSCopilot" => ensure!(file(), "请选择文件"),
+        "Copilot" | "ParadoxCopilot" | "SSSCopilot" => crate::copilot::validate(t)?,
+        "VideoRecognition" => ensure!(file(), "请选择文件"),
         "OperProgress" => {
             ensure!(list("plans"), "请先添加养成计划");
             for plan in crate::editor::values(&p["plans"]) {

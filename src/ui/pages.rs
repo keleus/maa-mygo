@@ -30,7 +30,7 @@ impl Desktop {
             .gap_3()
             .pb_2();
         match self.page {
-            Queue => unreachable!(),
+            Queue | Battle => unreachable!(),
             Results => body.child(self.result_page(window, cx)),
             Timers => {
                 let body = self.timer_list(body, &profile, window, cx);

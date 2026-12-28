@@ -130,12 +130,13 @@ find_playTime_target|常乐节点目标|int
 @SwitchTheme|更换主题|随机切换主界面主题|{"themes":["夜间"]}
 themes|主题列表|strings|如 夜间,银凇
 @Copilot|自动战斗|载入本地作业或作业列表|{"loop_times":1,"formation":false,"use_sanity_potion":false}
-filename|作业文件或作业码|path|本地文件、maa://123 或 maa://s123
+filename|作业文件或作业码|path|本地 JSON、prts://123 或 prts://s123
 copilot_list|作业列表|array|如 [{"filename":"/路径/作业.json"}]
 loop_times|循环次数|int
 use_sanity_potion|使用理智药|bool
 formation|自动编队|bool
-assist_operbox|使用已识别的干员名册预检|bool
+assist_operbox|用干员名册预检编队|bool
+use_imported_roster|使用导入的干员名册|bool
 formation_index|编队编号|int|0 至 4
 user_additional|额外干员|array
 add_trust|补充信赖干员|bool
@@ -143,10 +144,10 @@ ignore_requirements|忽略属性要求|bool
 support_unit_usage|助战方式|int|0 不用，1 补缺，2 指定，3 随机
 support_unit_name|指定助战|text
 @SSSCopilot|保全派驻|执行保全作业|{"loop_times":1}
-filename|作业文件或作业码|path|本地文件或 maa://123
+filename|作业文件或作业码|path|本地文件或 prts://123
 loop_times|循环次数|int
 @ParadoxCopilot|悖论模拟|单个文件或批量作业|{}
-filename|作业文件或作业码|path|本地文件或 maa://123
+filename|作业文件或作业码|path|本地文件或 prts://123
 list|作业列表|array|JSON 文件路径数组
 @Depot|仓库识别|识别材料并保存库存快照|{}
 @OperBox|干员识别|识别已拥有的干员|{}

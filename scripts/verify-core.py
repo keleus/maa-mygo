@@ -22,8 +22,12 @@ with isolated_test() as (folder, env):
     video = folder / "fixture.mp4"
     subprocess.run(["ffmpeg","-loglevel","error","-f","lavfi","-i","color=black:s=1280x720:d=1","-pix_fmt","yuv420p",str(video)], check=True)
     ordinary = str(scripts / "OF-1_credit_fight.json")
+    # A normal operation cannot serve as a Paradox simulation. Use a local
+    # memory-stage file for both shapes of the Paradox queue parameter.
+    paradox = folder / "paradox.json"
+    paradox.write_text(json.dumps({"stage_name": "mem_12fce_1", "opers": [], "actions": []}))
     defaults["Copilot"]["filename"] = ordinary
-    defaults["ParadoxCopilot"]["list"] = [ordinary]
+    defaults["ParadoxCopilot"]["list"] = [str(paradox)]
     defaults["SSSCopilot"]["filename"] = str(next(scripts.glob("*/SSS_*.json")))
     defaults["VideoRecognition"]["filename"] = str(video)
     defaults["OperProgress"]["plans"] = [{"name":"芬","elite":1}]
@@ -80,7 +84,7 @@ with isolated_test() as (folder, env):
     stored=folder/"results"/profiles[-1]["id"]
     stored.mkdir(parents=True)
     (stored/"OperBox.json").write_text(json.dumps({"own_opers":[{"name":"芬","id":"char_123_fang","own":True,"level":55,"elite":1}]}))
-    scenario("Paradox · batch", "ParadoxCopilot", {"list":[{"filename":ordinary,"id":1}]})
+    scenario("Paradox · batch", "ParadoxCopilot", {"list":[{"filename":str(paradox),"id":1}]})
     scenario("SingleStep · actions","SingleStep",{"subtype":"action","details":{"actions":[{"type":"SpeedUp"}]}})
     scenario("Stock · plan budget","Stock",{"plans":[{"item":"30012","target":30,"stage":"1-7","medicine":2,"stone":0}],"series":0})
     scenario("Custom · store", "Custom", {"params":{"event_shop":{"blacklist":["家具零件"]}}})

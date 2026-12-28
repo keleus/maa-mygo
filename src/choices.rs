@@ -20,6 +20,7 @@ pub struct Choices {
     pub recruitment: BTreeMap<String, Value>,
 }
 pub struct Operator {
+    pub id: String,
     pub name: String,
     pub role: &'static str,
     pub class: &'static str,
@@ -78,6 +79,7 @@ impl Choices {
                     search.push_str(c[field].as_str().unwrap_or(""));
                 }
                 operators.push(Operator {
+                    id: id.clone(),
                     name: name.into(),
                     role,
                     class,

@@ -333,6 +333,7 @@ impl Desktop {
             });
             let transient = key.starts_with("aux-");
             let catalog = key == "aux-stage-search";
+            let battle = key == "aux-battle";
             let connection = matches!(key, "address" | "adb");
             let address = key == "address";
             cx.subscribe(&state, move |this, input, ev: &InputEvent, cx| {
@@ -351,6 +352,14 @@ impl Desktop {
                         if input.read(cx).value().trim() != saved {
                             this.scan = Default::default();
                         }
+                    }
+                    if battle
+                        && this
+                            .inputs
+                            .get("aux-battle")
+                            .is_some_and(|(s, _)| s == &input)
+                    {
+                        this.battle_input_changed();
                     }
                     if catalog {
                         this.picker.changed();

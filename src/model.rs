@@ -469,6 +469,8 @@ pub struct Profile {
     pub name: String,
     pub device: Device,
     pub tasks: Vec<Task>,
+    #[serde(default, skip_serializing_if = "crate::copilot::Book::empty")]
+    pub copilot: crate::copilot::Book,
     pub timers: Vec<Timer>,
     #[serde(default)]
     pub notify: bool,
@@ -516,6 +518,7 @@ impl Profile {
             name: name.into(),
             device: Device::default(),
             tasks: vec![],
+            copilot: Default::default(),
             timers: vec![],
             notify: false,
             push: BTreeMap::new(),
@@ -625,6 +628,7 @@ impl Profile {
             timer.valid()?;
         }
         self.validate_task_ids()?;
+        self.copilot.validate()?;
         for task in &self.tasks {
             ensure!(
                 task.days.contains(&true),
@@ -672,6 +676,7 @@ impl Profile {
                 "extend_medicine",
                 "inventory_target",
                 "assist_operbox",
+                "use_imported_roster",
             ] {
                 o.remove(key);
             }
@@ -696,18 +701,10 @@ impl Profile {
                     o.insert(key.into(), json!(false));
                 }
             }
-            if t.kind == "Copilot"
-                && t.params["formation"] == true
-                && t.params["assist_operbox"] == true
-            {
+            if crate::roster::needed(t) {
                 o.insert(
                     "operbox_data_path".into(),
-                    json!(
-                        home()
-                            .join("results")
-                            .join(self.id.to_string())
-                            .join("OperBox.json")
-                    ),
+                    json!(crate::roster::selected(self.id, &t.params)),
                 );
             }
             if t.kind == "Copilot" && t.params["formation"] != true {
@@ -717,9 +714,14 @@ impl Profile {
                     "support_unit_usage",
                     "support_unit_name",
                     "add_trust",
+                    "ignore_requirements",
+                    "operbox_data_path",
                 ] {
                     o.remove(key);
                 }
+            }
+            if t.kind == "Copilot" && t.params["support_unit_usage"] != 2 {
+                o.remove("support_unit_name");
             }
             if t.kind == "Roguelike" {
                 o.retain(|k, _| crate::editor::rogue_active(&t.params, k));

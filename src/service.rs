@@ -1,7 +1,7 @@
 //! A single queue arbitrates manual runs, schedules and runtime maintenance.
 use crate::{
     completion::{AfterQueue, GRACE_SECONDS},
-    engine::{Mode, QUEUE_COMPLETED, Request},
+    engine::{COPILOT_COMPLETED, COPILOT_CURRENT, Mode, QUEUE_COMPLETED, Request},
     model::{Profile, ScheduledStart, Settings, home},
     push, rest,
     update::{self, Action, Channel, Installation},
@@ -39,6 +39,8 @@ impl Job {
                 match m {
                     Mode::Rest(_) => "智能休息轮换",
                     Mode::Verify => "验证队列",
+                    Mode::BattleVerify => "验证作业",
+                    Mode::Battle => "执行作业",
                     Mode::Connect => "测试连接",
                     Mode::LaunchGame => "只启动明日方舟",
                     _ => "执行任务",
@@ -60,6 +62,8 @@ impl Job {
 enum Message {
     Info(String),
     Rest(rest::Plan),
+    CopilotCompleted(usize),
+    CopilotCurrent(Option<usize>),
     PushFailure(String),
     Transfer(update::Transfer),
     End(Result<Finished>),
@@ -114,6 +118,7 @@ pub struct Service {
     pub installed: Installation,
     pub waiting: VecDeque<Job>,
     pub active: Option<Job>,
+    copilot_current: Option<usize>,
     pub run_title: String,
     pub run_number: u64,
     pub run_logs: VecDeque<(String, String)>,
@@ -142,6 +147,7 @@ impl Service {
             verification: None,
             waiting: VecDeque::new(),
             active: None,
+            copilot_current: None,
             run_title: String::new(),
             run_number: 0,
             run_logs: VecDeque::new(),
@@ -229,10 +235,10 @@ impl Service {
     }
     pub fn enqueue(&mut self, mut job: Job) -> Result<()> {
         if let Job::Run(ref mut p, mode) = job {
-            if mode.runs_tasks() || matches!(mode, Mode::Verify) {
+            if mode.runs_tasks() || matches!(mode, Mode::Verify | Mode::BattleVerify) {
                 p.check_run()?;
             }
-            if !mode.runs_tasks() {
+            if !mode.runs_tasks() || mode == Mode::Battle {
                 p.push.clear();
             }
             if mode == Mode::Queue {
@@ -421,11 +427,50 @@ impl Service {
         });
     }
 
+    fn same_battle_row(&self, profile: &Profile, index: usize) -> bool {
+        let Some(Job::Run(run, Mode::Battle)) = &self.active else {
+            return false;
+        };
+        let rows = &run.copilot.items;
+        !self.stop.load(Ordering::Relaxed)
+            && run.copilot.multi
+            && run.id == profile.id
+            && rows.len() == profile.copilot.items.len()
+            && rows
+                .get(index)
+                .is_some_and(|row| row.checked && Some(row) == profile.copilot.items.get(index))
+    }
+
+    pub fn current_battle_row(&self, profile: &Profile) -> Option<usize> {
+        self.copilot_current
+            .filter(|&i| self.same_battle_row(profile, i))
+    }
+
+    fn copilot_completed(&mut self, settings: &mut Settings, index: usize) {
+        let Some(Job::Run(run, Mode::Battle)) = &self.active else {
+            return;
+        };
+        let Some(id) = settings.profiles.iter().position(|p| p.id == run.id) else {
+            return;
+        };
+        if !self.same_battle_row(&settings.profiles[id], index) {
+            return;
+        }
+        let mut next = settings.clone();
+        next.profiles[id].copilot.items[index].checked = false;
+        match next.save(&home()) {
+            Ok(()) => *settings = next,
+            Err(e) => self.fail(format!("未能保存作业通关进度 · {e:#}")),
+        }
+    }
+
     pub fn tick(&mut self, settings: &mut Settings, editing: bool) -> bool {
         let mut changed = false;
         while let Ok(msg) = self.rx.try_recv() {
             changed = true;
             match msg {
+                Message::CopilotCompleted(row) => self.copilot_completed(settings, row),
+                Message::CopilotCurrent(row) => self.copilot_current = row,
                 Message::PushFailure(text) => {
                     self.record(text);
                 }
@@ -442,6 +487,7 @@ impl Service {
                 Message::Transfer(t) => self.transfer = Some(t),
                 Message::End(r) => {
                     self.transfer = None;
+                    self.copilot_current = None;
                     if let Some(revisit) = self.planned.take()
                         && matches!(r, Ok(Finished::Done(_)))
                         && !self.stop.load(Ordering::Relaxed)
@@ -650,6 +696,13 @@ fn execute(
                 }
             } else if l == QUEUE_COMPLETED {
                 completed = true;
+            } else if let Some(row) = l.strip_prefix(COPILOT_CURRENT) {
+                let _ = sender.send(Message::CopilotCurrent(row.parse().ok()));
+            } else if let Some(row) = l
+                .strip_prefix(COPILOT_COMPLETED)
+                .and_then(|s| s.parse().ok())
+            {
+                let _ = sender.send(Message::CopilotCompleted(row));
             }
         }
         completed
@@ -706,6 +759,7 @@ fn execute(
         match req.mode {
             Mode::Connect => "连接测试成功",
             Mode::Verify => "参数已通过核心验证",
+            Mode::BattleVerify => "作业已通过核心验证",
             Mode::LaunchGame => "明日方舟已打开，未执行任务队列",
             _ => "任务完成",
         }
@@ -795,7 +849,9 @@ mod completion_tests {
     fn only_a_successful_full_queue_can_begin_a_countdown() {
         for mode in [
             Mode::Verify,
+            Mode::BattleVerify,
             Mode::Run,
+            Mode::Battle,
             Mode::Connect,
             Mode::LaunchGame,
             Mode::Probe,
@@ -907,7 +963,13 @@ mod push_tests {
             .set_push_target(Webhook, "https://example.invalid/hook")
             .unwrap();
         profile.push.get_mut(&Webhook).unwrap().enabled = true;
-        for mode in [Mode::Connect, Mode::Verify, Mode::LaunchGame, Mode::Probe] {
+        for mode in [
+            Mode::Connect,
+            Mode::Verify,
+            Mode::BattleVerify,
+            Mode::LaunchGame,
+            Mode::Probe,
+        ] {
             service
                 .enqueue(Job::Run(Box::new(profile.clone()), mode))
                 .unwrap();
@@ -990,6 +1052,147 @@ mod push_tests {
         assert!(!service.error);
         let history = fs::read_to_string(home().join("history.log")).unwrap();
         assert!(history.contains("Webhook") && !history.contains("privateHook"));
+    }
+}
+
+#[cfg(test)]
+mod copilot_tests {
+    use super::*;
+    use crate::copilot::{Entry, Kind};
+
+    fn fixture(mode: Mode) -> (Service, Settings) {
+        let mut settings = Settings::default();
+        let p = settings.current_mut();
+        let mut row = Entry::new(
+            "maa://123".into(),
+            "1-7".into(),
+            "普通".into(),
+            Kind::Normal,
+        );
+        p.copilot.multi = true;
+        p.copilot.items.push(row.clone());
+        row.is_raid = true;
+        p.copilot.items.push(row);
+        let mut service = Service::new().unwrap();
+        service.active = Some(Job::Run(Box::new(p.copilot.run(p).unwrap()), mode));
+        (service, settings)
+    }
+
+    fn report(service: &mut Service, settings: &mut Settings, i: usize) {
+        service.tx.send(Message::CopilotCompleted(i)).unwrap();
+        assert!(service.tick(settings, false));
+    }
+
+    #[test]
+    fn current_operation_tracks_the_running_profile_until_stop_or_completion() {
+        let (mut service, mut s) = fixture(Mode::Battle);
+        service.tx.send(Message::CopilotCurrent(Some(1))).unwrap();
+        assert!(service.tick(&mut s, false));
+        assert_eq!(service.current_battle_row(s.current()), Some(1));
+        assert_eq!(
+            service.current_battle_row(&s.current().duplicate("副本".into())),
+            None
+        );
+        s.current_mut().copilot.items.swap(0, 1);
+        assert_eq!(service.current_battle_row(s.current()), None);
+        s.current_mut().copilot.items.swap(0, 1);
+        report(&mut service, &mut s, 1);
+        assert_eq!(service.current_battle_row(s.current()), None);
+        service.tx.send(Message::CopilotCurrent(Some(0))).unwrap();
+        service.tick(&mut s, false);
+        assert_eq!(service.current_battle_row(s.current()), Some(0));
+        service.cancel();
+        assert_eq!(service.current_battle_row(s.current()), None);
+        service
+            .tx
+            .send(Message::End(Ok(Finished::Stopped)))
+            .unwrap();
+        service.tick(&mut s, false);
+        assert_eq!(service.copilot_current, None);
+    }
+
+    #[test]
+    fn a_confirmed_battle_updates_only_its_original_profile_and_row() {
+        let (mut service, mut settings) = fixture(Mode::Battle);
+        let other = settings.current().duplicate("副本".into());
+        settings.profiles.push(other);
+        settings.selected = 1;
+        report(&mut service, &mut settings, 1);
+        assert!(settings.current().copilot.items.iter().all(|v| v.checked));
+        assert!(settings.profiles[0].copilot.items[0].checked);
+        assert!(!settings.profiles[0].copilot.items[1].checked);
+        let loaded = Settings::load(&home()).unwrap();
+        assert_eq!(loaded.profiles[0].copilot, settings.profiles[0].copilot);
+        report(&mut service, &mut settings, 0);
+        assert!(!settings.profiles[0].copilot.items[0].checked);
+    }
+
+    #[test]
+    fn checks_queues_stale_results_and_stops_never_clear_selected_rows() {
+        for mode in [
+            Mode::Verify,
+            Mode::BattleVerify,
+            Mode::Queue,
+            Mode::Run,
+            Mode::Connect,
+        ] {
+            let (mut service, mut settings) = fixture(mode);
+            report(&mut service, &mut settings, 0);
+            assert!(settings.current().copilot.items[0].checked);
+        }
+        for step in ["move", "remove", "change", "stop", "other", "invalid"] {
+            let (mut service, mut s) = fixture(Mode::Battle);
+            let b = &mut s.current_mut().copilot;
+            match step {
+                "move" => b.items.swap(0, 1),
+                "remove" => {
+                    b.items.remove(0);
+                }
+                "change" => b.items[0].nav_name_override = "EX-3".into(),
+                "stop" => service.cancel(),
+                "other" => s.current_mut().id = uuid::Uuid::new_v4(),
+                _ => (),
+            }
+            report(
+                &mut service,
+                &mut s,
+                if step == "invalid" { 200 } else { 0 },
+            );
+            assert!(
+                s.current().copilot.items.iter().all(|r| r.checked),
+                "{step}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_battle_check_preserves_the_daily_queue_verification() {
+        let (mut service, mut settings) = fixture(Mode::BattleVerify);
+        service.verification = Some(Check::new(
+            settings.current(),
+            Mode::Verify,
+            &service.installed.active,
+            true,
+            "日常队列已验证".into(),
+        ));
+        service
+            .tx
+            .send(Message::End(Ok(Finished::Done("作业验证通过".into()))))
+            .unwrap();
+        service.tick(&mut settings, false);
+        assert_eq!(
+            service.check(settings.current(), Mode::Verify),
+            Some((true, "日常队列已验证"))
+        );
+        assert!(settings.current().copilot.items.iter().all(|r| r.checked));
+    }
+
+    #[test]
+    fn failed_progress_write_leaves_the_old_selection_in_memory() {
+        let (mut service, mut s) = fixture(Mode::Battle);
+        fs::create_dir(home().join("settings.json")).unwrap();
+        report(&mut service, &mut s, 0);
+        assert!(service.error && s.current().copilot.items[0].checked);
     }
 }
 

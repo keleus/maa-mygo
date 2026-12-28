@@ -9,6 +9,7 @@ actions!(
         CheckQueue,
         NewProfile,
         ShowQueue,
+        ShowBattle,
         ShowTimers,
         ShowHistory,
         Preferences,
@@ -46,7 +47,10 @@ pub(super) fn install(cx: &mut App) {
             cx.bind_keys([KeyBinding::new($key, $action, None)]);
             cx.on_action(|_: &$action, cx| {
                 with_window(cx, |w, cx| {
-                    lifecycle::desktop(cx).update(cx, |ui, cx| ui.dispatch($perform, w, cx));
+                    lifecycle::desktop(cx).update(cx, |ui, cx| {
+                        let action = ui.menu_action($perform);
+                        ui.dispatch(action, w, cx);
+                    });
                 });
             });
         };
@@ -63,6 +67,7 @@ pub(super) fn install(cx: &mut App) {
     bind!("cmd-shift-k", CheckQueue, Act::Run(Mode::Verify));
     bind!("cmd-n", NewProfile, Act::NewProfile);
     bind!("cmd-1", ShowQueue, Act::Page(Queue));
+    bind!("cmd-5", ShowBattle, Act::Page(Battle));
     bind!("cmd-2", ShowTimers, Act::Page(Timers));
     bind!("cmd-3", ShowHistory, Act::Page(History));
     bind!("cmd-,", Preferences, Act::Page(Profiles));
@@ -86,8 +91,8 @@ pub(super) fn install(cx: &mut App) {
                 MenuItem::action("新建配置", NewProfile),
                 MenuItem::action("保存更改", Save),
                 MenuItem::separator(),
-                MenuItem::action("验证队列", CheckQueue),
-                MenuItem::action("运行队列", RunQueue),
+                MenuItem::action("验证当前队列或作业", CheckQueue),
+                MenuItem::action("运行当前队列或作业", RunQueue),
                 MenuItem::action("停止当前任务", StopRun),
             ],
         },
@@ -98,6 +103,7 @@ pub(super) fn install(cx: &mut App) {
                 MenuItem::action("最小化", Minimize),
                 MenuItem::separator(),
                 MenuItem::action("任务队列", ShowQueue),
+                MenuItem::action("自动战斗", ShowBattle),
                 MenuItem::action("定时计划", ShowTimers),
                 MenuItem::action("运行记录", ShowHistory),
             ],
@@ -105,6 +111,17 @@ pub(super) fn install(cx: &mut App) {
     ]);
 }
 impl Desktop {
+    // Only window shortcuts follow the current screen. The status bar's
+    // explicit queue command must keep targeting the daily queue.
+    pub(super) fn menu_action(&self, action: Act) -> Act {
+        match (self.page, action) {
+            (Battle, Act::Run(mode @ (Mode::Queue | Mode::Verify))) => {
+                Act::Battle(battle::Action::Run(mode == Mode::Verify))
+            }
+            (_, action) => action,
+        }
+    }
+
     pub(super) fn save_before_close(&mut self, cx: &mut Context<Self>) -> bool {
         if let Err(e) = self.flush(cx) {
             self.notice = Some(format!("{e:#}"));

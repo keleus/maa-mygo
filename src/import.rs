@@ -26,12 +26,24 @@ pub fn load(current: &Settings, path: &Path) -> Result<(Settings, String)> {
     );
     let bytes = std::fs::read(path)?;
     let value = serde_json::from_slice(bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes))?;
-    merge(current, value)
+    merge_from(current, value, path.parent())
 }
 
+#[cfg(test)]
 fn merge(current: &Settings, value: Value) -> Result<(Settings, String)> {
+    merge_from(current, value, None)
+}
+
+fn merge_from(
+    current: &Settings,
+    value: Value,
+    directory: Option<&Path>,
+) -> Result<(Settings, String)> {
     let mut next = current.clone();
     let mut skipped = 0;
+    let mut skipped_scripts = 0;
+    let mut scripts = 0;
+    let mut pending_scripts = 0;
     let mut needs_review = 0;
     let windows = value.get("Configurations").is_some();
     let (profiles, selected) = if windows {
@@ -47,6 +59,19 @@ fn merge(current: &Settings, value: Value) -> Result<(Settings, String)> {
             }
             let mut p = from_windows(name, config, &mut skipped, &mut needs_review)
                 .with_context(|| format!("导入配置 {name}"))?;
+            p.copilot = crate::copilot::Book::from_windows(
+                &config["Copilot"],
+                directory,
+                &mut skipped_scripts,
+            )
+            .with_context(|| format!("导入「{name}」的自动战斗设置"))?;
+            scripts += p.copilot.items.len() + usize::from(p.copilot.single.is_some());
+            pending_scripts += p
+                .copilot
+                .items
+                .iter()
+                .filter(|r| r.needs_download())
+                .count();
             if let Some(timers) = value["Timers"]["List"].as_array() {
                 for t in timers {
                     let target = if value["Timers"]["CustomConfig"] == true {
@@ -118,6 +143,21 @@ fn merge(current: &Settings, value: Value) -> Result<(Settings, String)> {
         note.push_str(&format!(
             "。Windows 迁移已清除源石预算，跳过 {skipped} 项，停用待复核 {needs_review} 项"
         ));
+        if scripts > 0 || skipped_scripts > 0 {
+            note.push_str(&format!(
+                "。已迁移 {scripts} 份作业，自动编队和理智药默认关闭"
+            ));
+            if pending_scripts > 0 {
+                note.push_str(&format!(
+                    "。{pending_scripts} 项只有编号，请在「自动战斗」中点「补齐作业」"
+                ));
+            }
+            if skipped_scripts != 0 {
+                note.push_str(&format!(
+                    "，另有 {skipped_scripts} 份需在「自动战斗」中单独选择本地文件"
+                ));
+            }
+        }
     }
     Ok((next, note))
 }

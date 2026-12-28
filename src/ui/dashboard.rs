@@ -177,6 +177,9 @@ impl Desktop {
         if self.dirty {
             actions = actions.child(self.save_row(cx));
         }
+        if self.page == Battle {
+            actions = actions.child(self.battle_actions(cx));
+        }
         if self.page == Queue {
             actions = actions.child(
                 button("verify", "验证队列", Act::Run(Mode::Verify), p, cx)
@@ -629,7 +632,9 @@ impl Render for Desktop {
             self.close_picker();
         }
         self.update_drag(window, cx);
-        if self.settings.onboarding != Step::Complete || matches!(self.page, Queue | Results) {
+        if self.settings.onboarding != Step::Complete
+            || matches!(self.page, Queue | Results | Battle)
+        {
             self.index.reload(&self.service.installed.active);
         }
         if self.settings.onboarding != Step::Complete {
@@ -644,6 +649,7 @@ impl Render for Desktop {
         }
         let body = match self.page {
             Queue => self.queue(window, cx).into_any_element(),
+            Battle => self.battle_page(window, cx).into_any_element(),
             _ => self.pages(window, cx).into_any_element(),
         };
         let active = self.service.active.is_some();

@@ -199,6 +199,7 @@ fn patched(mut task: Task, patch: Map<String, Value>, running: bool) -> Result<T
                     | "plan_by_time"
                     | "cycle_plan"
                     | "assist_operbox"
+                    | "use_imported_roster"
                     | "recruit_limit"
             ),
             "{key} 需要使用普通队列"

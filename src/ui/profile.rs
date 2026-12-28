@@ -100,6 +100,8 @@ impl Desktop {
         self.confirm = None;
         self.queue_menu = None;
         self.settings = next;
+        self.battle = Default::default();
+        self.roster = Default::default();
         self.scan = Default::default();
         self.push_tests.clear();
         self.emulator = None;

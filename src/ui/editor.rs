@@ -120,6 +120,61 @@ pub(super) struct Form<'a, 'b> {
     p: Palette,
 }
 impl Desktop {
+    pub(super) fn battle_options(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Div {
+        let book = &self.profile().copilot;
+        let task = book.configure();
+        let skip_additional = book.skip_additional;
+        let mut keys = Vec::new();
+        if book.kind() != crate::copilot::Kind::Paradox {
+            keys.push(
+                if book.multi && book.kind() == crate::copilot::Kind::Normal {
+                    "use_sanity_potion"
+                } else {
+                    "loop_times"
+                },
+            );
+        }
+        if book.kind() == crate::copilot::Kind::Normal {
+            keys.extend(tabs("Copilot")[1].1.split_whitespace());
+        }
+        let p = self.palette;
+        let mut form = Form {
+            desk: self,
+            t: &task,
+            w,
+            cx,
+            p,
+        };
+        let mut body = col().flex_none().gap_3();
+        for k in keys {
+            if form.visible(k)
+                && let Some(f) = catalog::spec("Copilot")
+                    .unwrap()
+                    .fields
+                    .iter()
+                    .find(|f| f.key == k)
+            {
+                if k == "user_additional" {
+                    body = body.child(
+                        row()
+                            .gap_2()
+                            .child(title("携带额外干员", p).flex_1())
+                            .child(toggle(
+                                "additional-enabled",
+                                !skip_additional,
+                                Act::Battle(battle::Action::Additional),
+                                form.cx,
+                            )),
+                    );
+                    if skip_additional {
+                        continue;
+                    }
+                }
+                body = body.child(form.field(f));
+            }
+        }
+        body
+    }
     pub(super) fn task_editor(&mut self, t: &Task, w: &mut Window, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
         Form {
@@ -332,12 +387,7 @@ impl Form<'_, '_> {
         let v = &self.t.params;
         let has = |room: &str| values(&v["facility"]).iter().any(|x| x == room);
         match k {
-            "loop_times" if self.t.kind == "Copilot" => {
-                values(&v["copilot_list"]).is_empty()
-                    && !v["filename"]
-                        .as_str()
-                        .is_some_and(|s| s.starts_with("maa://s"))
-            }
+            "loop_times" if self.t.kind == "Copilot" => !crate::copilot::is_batch(self.t),
             "preserve_tags" => self.on("preserve_enabled"),
             "first_tags" => self.on("prefer_enabled"),
             "set_time" | "recruit_limit" => v["times"] != 0,
@@ -408,24 +458,22 @@ impl Form<'_, '_> {
             | "fiammetta_targets"
             | "support_unit_name" => self.operators(f),
             "assist_operbox" => {
-                let file = home()
-                    .join("results")
-                    .join(self.desk.profile().id.to_string())
-                    .join("OperBox.json");
-                let note = std::fs::metadata(file)
-                    .and_then(|m| m.modified())
-                    .map(|t| {
-                        format!(
-                            "名册更新于 {}。干员识别不含专精和模组详情。",
-                            chrono::DateTime::<chrono::Local>::from(t).format("%m-%d %H:%M")
-                        )
-                    })
-                    .unwrap_or_else(|_| "请先完成一次干员识别，再开启预检。".into());
-                col()
+                let on = self.on(k);
+                let mut body = col()
                     .flex_none()
                     .gap_1()
-                    .child(flag(k, f.title, self.on(k), p, self.cx))
-                    .child(hint(note, p))
+                    .child(flag(k, f.title, on, p, self.cx));
+                if on {
+                    let imported = self.desk.roster_source(t);
+                    body = body
+                        .child(self.desk.roster_choices(imported, self.cx))
+                        .child(hint(self.desk.roster.note.clone(), p));
+                    if !imported && !self.desk.roster.owned.is_empty() {
+                        body =
+                            body.child(hint("本机识别缺少专精和模组，按技能预检可能误报缺员。", p));
+                    }
+                }
+                body
             }
             "recruitment_time" => self.recruit_time(),
             "select" | "confirm" => self.stars(f),

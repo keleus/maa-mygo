@@ -312,10 +312,7 @@ fn download(
     ensure!(path.metadata()?.len() <= limit, "文件超出大小限制");
     Ok(())
 }
-pub(crate) fn remote(url: &str) -> Result<Value> {
-    remote_with_stop(url, &AtomicBool::new(false))
-}
-fn remote_with_stop(url: &str, stop: &AtomicBool) -> Result<Value> {
+pub(crate) fn remote_with_stop(url: &str, stop: &AtomicBool) -> Result<Value> {
     let t = tempfile::NamedTempFile::new()?;
     curl(url, t.path(), 8 << 20, stop)?;
     Ok(serde_json::from_reader(File::open(t.path())?)?)

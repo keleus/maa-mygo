@@ -120,23 +120,15 @@ impl Form<'_, '_> {
         let q = name.to_lowercase();
         let mut results = col().gap_1().flex_none();
         let mut n = 0;
+        self.desk.roster_source(self.t);
         let operators = &self.desk.index.choices.operators;
         let mut matches = operators
             .iter()
             .filter(|o| o.search.contains(&q))
             .collect::<Vec<_>>();
-        let roster = crate::data::read(
-            home()
-                .join("results")
-                .join(self.desk.profile().id.to_string())
-                .join("OperBox.json"),
-        )
-        .unwrap_or_default();
-        let owned: std::collections::HashSet<_> = values(&roster["own_opers"])
-            .iter()
-            .filter_map(|o| o["name"].as_str())
-            .collect();
-        let is_owned = |name: &str| owned.contains(name);
+        let is_owned = |op: &crate::choices::Operator| {
+            self.desk.roster.owned.contains(&op.id) || self.desk.roster.owned.contains(&op.name)
+        };
         let common = match key {
             "fiammetta_targets" => ["但书", "龙舌兰", "巫恋", "红云"],
             "plans" => ["芬", "阿米娅", "能天使", "银灰"],
@@ -152,7 +144,7 @@ impl Form<'_, '_> {
             };
             (
                 relevance,
-                !is_owned(&o.name),
+                !is_owned(o),
                 common
                     .iter()
                     .position(|s| o.name == *s)
@@ -198,7 +190,7 @@ impl Form<'_, '_> {
                         .flex_1()
                         .truncate(),
                 )
-                .when(is_owned(&o.name), |s| s.child(txt("已拥有", 11., p.accent)))
+                .when(is_owned(o), |s| s.child(txt("已拥有", 11., p.accent)))
                 .child(txt(o.class, 12., p.muted))
                 .child(icon(I::Plus, 14.).text_color(rgb(p.accent))),
             );
@@ -317,7 +309,7 @@ impl Form<'_, '_> {
                 .child(button(
                     "prts",
                     "作业站 ↗",
-                    Act::Open("https://prts.plus"),
+                    Act::Open(crate::copilot::SITE),
                     p,
                     self.cx,
                 ))
@@ -329,15 +321,31 @@ impl Form<'_, '_> {
                     self.cx,
                 )),
         );
+        area = area.child(
+            button(
+                "open-battle",
+                "在自动战斗中预览",
+                Act::Battle(battle::Action::FromQueue),
+                p,
+                self.cx,
+            )
+            .child(icon(I::BookOpen, 15.))
+            .bg(rgb(p.soft))
+            .text_color(rgb(p.accent)),
+        );
         if list.is_empty() {
             area = area.child(self.desk.field(
                 "task-filename",
-                "单份作业或作业集",
+                if single {
+                    "单份保全作业"
+                } else {
+                    "单份作业或作业集"
+                },
                 v["filename"].as_str().unwrap_or(""),
                 if single {
                     "本地文件或作业码"
                 } else {
-                    "本地文件、作业码或 maa://s123"
+                    "本地 JSON、prts://123 或 prts://s123"
                 },
                 self.w,
                 self.cx,
@@ -358,6 +366,17 @@ impl Form<'_, '_> {
                 };
                 let line = row()
                     .gap_2()
+                    .child(toggle(
+                        format!("script-checked-{i}"),
+                        entry["checked"] != false,
+                        Act::Edit(Edit::Item(
+                            key,
+                            i,
+                            "checked",
+                            json!(entry["checked"] == false),
+                        )),
+                        self.cx,
+                    ))
                     .child(txt(format!("{:02}", pos + 1), 12., p.muted))
                     .child(title(label.to_owned(), p).min_w_0().flex_1().truncate())
                     .child(self.order(key, i, list.len()));

@@ -1,4 +1,5 @@
 mod add_task;
+mod battle;
 mod dashboard;
 mod device;
 mod dialog;
@@ -13,6 +14,7 @@ mod profile;
 mod queue_menu;
 mod recognition;
 mod reorder;
+mod roster;
 mod shift;
 #[cfg(feature = "ui-smoke")]
 mod smoke;
@@ -49,6 +51,7 @@ use widgets::*;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Page {
     Queue,
+    Battle,
     Timers,
     Results,
     History,
@@ -57,8 +60,9 @@ enum Page {
     Profiles,
 }
 use Page::*;
-const PAGES: [(Page, I, &str); 7] = [
+const PAGES: [(Page, I, &str); 8] = [
     (Queue, I::LayoutDashboard, "任务队列"),
+    (Battle, I::BookOpen, "自动战斗"),
     (Timers, I::Calendar, "定时计划"),
     (Results, I::Frame, "识别工具"),
     (History, I::SquareTerminal, "运行记录"),
@@ -77,6 +81,7 @@ enum Act {
     TestPush(PushChannel),
 
     Page(Page),
+    Battle(battle::Action),
     Profile(usize),
     NewProfile,
     ProfileSource(profile::Source),
@@ -127,6 +132,8 @@ enum Act {
     Recognize(Tool, Option<std::path::PathBuf>),
     Report(Option<Tool>),
     CopyVideo,
+    ImportRoster,
+    ViewRoster(bool),
     Detect,
     Address(String),
     Stage(String),
@@ -150,6 +157,8 @@ enum Act {
 }
 struct Desktop {
     settings: Settings,
+    battle: battle::State,
+    roster: roster::State,
     scan: device::Scan,
     permissions: crate::permission::Permissions,
     push_tests: std::collections::BTreeMap<PushChannel, notifications::Test>,
@@ -199,6 +208,8 @@ impl Desktop {
         let selected = usize::from(settings.current().tasks.len() > 1);
         let mut this = Self {
             status_bar: None,
+            battle: Default::default(),
+            roster: Default::default(),
             next_tick: gpui::Task::ready(()),
             palette: Palette::new(settings.dark),
             index: Default::default(),
@@ -283,6 +294,22 @@ impl Desktop {
                 continue;
             }
             match key.as_str() {
+                "battle-nav" => {
+                    let entry = p
+                        .copilot
+                        .items
+                        .get_mut(self.battle.selected)
+                        .context("作业列表已更新")?;
+                    entry.nav_name_override = crate::stages::normalize(v);
+                }
+                "task-loop_times" if self.page == Battle => {
+                    let n = if v.is_empty() {
+                        1
+                    } else {
+                        v.parse::<i32>().context("循环次数应为正整数")?
+                    };
+                    p.copilot.edit(Edit::Set("loop_times", json!(n)))?;
+                }
                 "name" => p.name = v.into(),
                 "remind" => p.reminder_minutes = v.parse().context("提醒时间请填写分钟数")?,
                 "run-limit" => {
@@ -379,7 +406,7 @@ impl Desktop {
                         .unwrap();
                     if let Some(value) = f.parse(v).with_context(|| f.title)? {
                         if f.key == "filename" && task.kind.contains("Copilot") {
-                            task.params[f.key] = json!(crate::editor::script(v));
+                            task.params[f.key] = json!(crate::copilot::canonical(v)?);
                         } else {
                             crate::editor::edit(task, Edit::Set(f.key, value))?;
                         }
@@ -535,6 +562,7 @@ impl Desktop {
                     | Act::Run(Mode::Run | Mode::Queue | Mode::LaunchGame)
                     | Act::Single
                     | Act::FromHere
+                    | Act::Battle(_)
                     | Act::Recognize(..)
                     | Act::Report(_)
             )
@@ -702,6 +730,25 @@ impl Desktop {
         if !confirmed && self.ask(&act, window, cx)? {
             return Ok(());
         }
+        if let Act::Battle(action) = act {
+            return self.battle_action(action, window, cx);
+        }
+        if self.page == Battle {
+            match &act {
+                Act::Edit(edit) => return self.battle_edit(edit.clone()),
+                Act::Flag(
+                    key @ ("formation"
+                    | "assist_operbox"
+                    | "add_trust"
+                    | "ignore_requirements"
+                    | "use_sanity_potion"),
+                    value,
+                ) => {
+                    return self.battle_edit(Edit::Set(key, json!(value)));
+                }
+                _ => (),
+            }
+        }
         if matches!(
             act,
             Act::Page(_)
@@ -762,6 +809,12 @@ impl Desktop {
                 self.test_push(channel, cx)?;
                 save = false;
             }
+            Act::ImportRoster => return self.choose_roster(cx),
+            Act::ViewRoster(imported) => {
+                self.roster.show_imported = imported;
+                self.inputs.remove("aux-filter");
+                return Ok(());
+            }
             Act::CopyVideo => {
                 let file = home()
                     .join("results")
@@ -781,6 +834,9 @@ impl Desktop {
                 save = false;
             }
             Act::Page(page) => {
+                if page != Battle {
+                    self.battle.cancel();
+                }
                 self.page = page;
                 self.raw = false;
                 save = false;

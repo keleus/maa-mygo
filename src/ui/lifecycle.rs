@@ -211,6 +211,8 @@ impl Desktop {
         // a dead window. The game index is rebuilt lazily by the next render.
         self.inputs = Default::default();
         self.index = Default::default();
+        self.battle = Default::default();
+        self.roster = Default::default();
         self.picker = Default::default();
         self.dropdown = Default::default();
         self.dragging = None;
@@ -268,7 +270,9 @@ impl Desktop {
                 if changed {
                     ui.sync_status(cx);
                 }
-                if window(cx).is_some() && (ui.permissions.poll() || changed) {
+                if window(cx).is_some()
+                    && (ui.permissions.poll() || changed || ui.battle.loading.is_some())
+                {
                     cx.notify();
                 }
                 ui.schedule_tick(cx);

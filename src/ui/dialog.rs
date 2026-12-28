@@ -261,6 +261,33 @@ impl Desktop {
                     accept,
                 )
             }
+            Act::Battle(battle::Action::FromQueue)
+                if self.task().is_some_and(crate::copilot::is_batch)
+                    && !profile.copilot.items.is_empty() =>
+            {
+                (
+                    "载入队列中的作业列表？",
+                    "将替换当前配置的多作业列表和战斗设置，保留单份作业和任务队列。".into(),
+                    "替换列表",
+                )
+            }
+            Act::Battle(battle::Action::Clear(unchecked)) => (
+                if *unchecked {
+                    "移除未勾选作业？"
+                } else {
+                    "清空作业列表？"
+                },
+                "仅修改当前配置的多作业列表，单份作业、文件和日常队列会保留。".into(),
+                "确认移除",
+            ),
+            Act::Battle(battle::Action::Rate(id, like)) => (
+                "提交作业评价？",
+                format!(
+                    "将向作业站提交作业 {id} 的「{}」评价。",
+                    if *like { "赞" } else { "踩" }
+                ),
+                "提交评价",
+            ),
             Act::Delete => (
                 "删除配置？",
                 format!(

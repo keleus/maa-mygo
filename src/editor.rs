@@ -109,14 +109,6 @@ pub fn script_key(kind: &str) -> &'static str {
         "copilot_list"
     }
 }
-pub fn script(s: &str) -> String {
-    let s = s.trim();
-    if !s.is_empty() && s.trim_start_matches('s').parse::<u32>().is_ok() {
-        format!("maa://{s}")
-    } else {
-        s.into()
-    }
-}
 pub fn script_item(v: &Value) -> Option<&str> {
     v.as_str().or_else(|| v["filename"].as_str())
 }
@@ -255,25 +247,25 @@ pub fn edit(t: &mut Task, change: Edit) -> Result<()> {
                 "该任务需要单份作业"
             );
             let key = script_key(&t.kind);
-            let first = p["filename"].as_str().filter(|s| !s.is_empty()).map(script);
-            set(p, "filename", Value::Null)?;
-            let arr = list(p, key)?;
-            for path in first
-                .into_iter()
-                .chain(paths.into_iter().map(|s| script(&s)))
-            {
-                ensure!(!path.is_empty(), "请选择作业文件或输入作业码");
-                if path.starts_with("maa://") {
-                    let id = path
-                        .trim_start_matches("maa://")
-                        .trim_start_matches('s')
-                        .trim_start_matches('/');
-                    ensure!(id.parse::<u32>().is_ok_and(|n| n > 0), "作业码格式有误");
-                }
-                arr.push(json!({"filename":path}));
+            let mut sources = Vec::new();
+            if let Some(first) = p["filename"].as_str().filter(|s| !s.is_empty()) {
+                sources.push(crate::copilot::canonical(first)?);
             }
-            ensure!(!arr.is_empty(), "请选择作业文件或输入作业码");
-            ensure!(arr.len() <= 200, "作业列表不能超过 200 项");
+            for path in paths {
+                if path.starts_with('/')
+                    || path.starts_with("builtin://")
+                    || path.starts_with("local://")
+                {
+                    sources.push(path);
+                } else {
+                    sources.extend(crate::copilot::inputs(&path)?);
+                }
+            }
+            let count = values(&p[key]).len() + sources.len();
+            ensure!(count > 0, "请选择作业文件或输入作业码");
+            ensure!(count <= crate::copilot::LIMIT, "作业列表不能超过 200 项");
+            set(p, "filename", Value::Null)?;
+            list(p, key)?.extend(sources.into_iter().map(|s| json!({"filename":s})));
         }
         Edit::Reward(bit) => {
             let mask = p["blackflow_start_rewards"].as_u64().unwrap_or(0);

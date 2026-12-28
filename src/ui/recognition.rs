@@ -146,6 +146,9 @@ impl Desktop {
         self.service.enqueue(job)?;
         self.page = Results;
         self.report = Some(tool);
+        if tool == Operators {
+            self.roster.show_imported = false;
+        }
         self.inputs.remove("aux-filter");
         Ok(())
     }
@@ -277,10 +280,18 @@ impl Desktop {
         let root = home().join("results").join(self.profile().id.to_string());
         let view = self.report;
         let mut path = root.join(view.map_or("StageDrops.json", Tool::filename));
-        if view == Some(Operators) && !path.exists() {
+        let imported = view == Some(Operators) && self.roster.show_imported;
+        if imported {
+            path = crate::roster::path(self.profile().id, true);
+        } else if view == Some(Operators) && !path.exists() {
             path = root.join("OperBoxInfo.json");
         }
-        let result = crate::data::read(&path).unwrap_or_default();
+        let result = if view == Some(Operators) {
+            self.roster.load(path.clone(), imported);
+            self.roster.data.clone()
+        } else {
+            std::sync::Arc::new(crate::data::read(&path).unwrap_or_default())
+        };
         let modified = std::fs::metadata(&path)
             .and_then(|m| m.modified())
             .ok()
@@ -312,6 +323,7 @@ impl Desktop {
                     }),
             );
         }
+        let modified = modified.filter(|_| view != Some(Operators));
         tabs = tabs.child(div().flex_1()).when_some(modified, |s, t| {
             s.child(txt(format!("更新于 {t}"), 11.5, p.muted))
         });
@@ -321,6 +333,17 @@ impl Desktop {
             .flex_none()
             .child(tabs)
             .child(divider(p));
+        if view == Some(Operators) {
+            panel = panel.child(
+                row()
+                    .gap_3()
+                    .flex_wrap()
+                    .child(self.roster_choices(imported, cx))
+                    .when(!result.is_null(), |r| {
+                        r.child(txt(self.roster.note.clone(), 12., p.muted))
+                    }),
+            );
+        }
         if result.is_null() {
             let text = if path.exists() {
                 "无法读取上次的结果文件"
@@ -335,6 +358,9 @@ impl Desktop {
             };
             let note = match view {
                 Some(Depot) => "请停在游戏首页，点击上方「仓库识别」中的开始识别。",
+                Some(Operators) if imported => {
+                    "请选择 Windows 版同步过练度的 data/OperBoxData.json。"
+                }
                 Some(Operators) => "请停在游戏首页，点击上方「干员识别」中的开始识别。",
                 Some(Recruit) => "打开公招标签页后开始识别。不会选择标签、刷新或确认招募。",
                 Some(Video) => "选择本地作战录像即可分析，无需连接模拟器。",
@@ -392,7 +418,8 @@ impl Desktop {
                     panel = panel.child(
                         row()
                             .gap_3()
-                            .child(strong(name.to_owned(), 13., p.ink).w(px(160.)).truncate())
+                            .flex_wrap()
+                            .child(strong(name.to_owned(), 13., p.ink).w(px(130.)).truncate())
                             .child(txt(
                                 format!(
                                     "精英 {}     等级 {}     潜能 {}",
@@ -402,7 +429,10 @@ impl Desktop {
                                 ),
                                 13.,
                                 p.muted,
-                            )),
+                            ))
+                            .when(imported, |r| {
+                                r.child(txt(roster::training(op), 12.5, p.accent))
+                            }),
                     );
                     count += 1;
                 }
@@ -450,11 +480,19 @@ impl Desktop {
                     .child(
                         row()
                             .gap_2()
-                            .child(strong(stage.to_owned(), 16., p.ink))
+                            .flex_wrap()
+                            .child(strong(stage.to_owned(), 16., p.ink).min_w_0().truncate())
                             .child(pill(format!("{} 名干员", names.len()), p))
                             .child(pill(format!("{actions} 步操作"), p))
                             .child(div().flex_1())
-                            .child(button("copy-video", "复制作业路径", Act::CopyVideo, p, cx)),
+                            .child(button("copy-video", "复制作业路径", Act::CopyVideo, p, cx))
+                            .child(button(
+                                "open-video",
+                                "在自动战斗中打开",
+                                Act::Battle(battle::Action::FromVideo),
+                                p,
+                                cx,
+                            )),
                     )
                     .when(!names.is_empty(), |s| {
                         s.child(txt(names.join("、"), 13., p.ink))
