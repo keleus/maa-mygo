@@ -3361,7 +3361,7 @@ dependencies = [
 
 [[package]]
 name = "maa-mac"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "anyhow",
  "block2",

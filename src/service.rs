@@ -52,7 +52,7 @@ impl Job {
                 Action::Setup => return format!("准备核心与游戏资源 · {}", channel.label()),
                 Action::Resource => "同步资源",
                 Action::Rollback => "回退版本",
-                Action::App(_) => "客户端更新",
+                Action::App(..) => "客户端更新",
                 Action::Auto(..) => "自动更新",
             }
             .into(),
@@ -66,6 +66,7 @@ enum Message {
     CopilotCurrent(Option<usize>),
     PushFailure(String),
     Transfer(update::Transfer),
+    ClientReady(update::client::Prepared),
     End(Result<Finished>),
 }
 enum Finished {
@@ -128,6 +129,7 @@ pub struct Service {
     pub runtime_error: Option<String>,
     pub core_result: Option<(Channel, bool, String)>,
     pub transfer: Option<update::Transfer>,
+    pub client: update::client::State,
     pub revisits: Vec<rest::Revisit>,
     planned: Option<rest::Revisit>,
     pending: Option<(AfterQueue, Instant)>,
@@ -157,6 +159,7 @@ impl Service {
             runtime_error: None,
             core_result: None,
             transfer: None,
+            client: Default::default(),
             revisits: Vec::new(),
             planned: None,
             pending: None,
@@ -361,6 +364,7 @@ impl Service {
                 Job::Update(action, channel) => {
                     update::run_with_stop(action, channel, &stop, |event| {
                         let _ = tx.send(match event {
+                            update::Progress::Prepared(app) => Message::ClientReady(app),
                             update::Progress::Step(msg) => Message::Info(msg),
                             update::Progress::Transfer(t) => Message::Transfer(t),
                         });
@@ -465,7 +469,7 @@ impl Service {
     }
 
     pub fn tick(&mut self, settings: &mut Settings, editing: bool) -> bool {
-        let mut changed = false;
+        let mut changed = self.client.tick(settings);
         while let Ok(msg) = self.rx.try_recv() {
             changed = true;
             match msg {
@@ -485,6 +489,13 @@ impl Service {
                     self.job_log(m);
                 }
                 Message::Transfer(t) => self.transfer = Some(t),
+                Message::ClientReady(app) => {
+                    if app.repo == update::client::repository(settings)
+                        && !self.stop.load(Ordering::Relaxed)
+                    {
+                        self.client.prepared = Some(app);
+                    }
+                }
                 Message::End(r) => {
                     self.transfer = None;
                     self.copilot_current = None;
@@ -540,6 +551,11 @@ impl Service {
                     });
                     self.error = failed;
                     let job = self.active.take();
+                    if let Some(Job::Update(Action::App(repo, _), _)) = &job
+                        && repo == update::client::repository(settings)
+                    {
+                        self.client.download_error = self.error.then(|| self.status.clone());
+                    }
                     if let Some(Job::Update(
                         Action::Check
                         | Action::Install

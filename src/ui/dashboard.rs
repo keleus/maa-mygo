@@ -76,6 +76,10 @@ impl Desktop {
                     })
                     .child(icon(symbol.clone(), 16.))
                     .child(*title)
+                    .when(
+                        page == Updates && self.service.client.available(&self.settings).is_some(),
+                        |r| r.child(pill("新版", p)),
+                    )
                     .on_click(
                         cx.listener(move |this, _, w, cx| this.dispatch(Act::Page(page), w, cx)),
                     ),

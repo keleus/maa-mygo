@@ -1,5 +1,6 @@
 //! Managed, immutable releases. A single atomic pointer selects the active set.
 mod channel;
+pub mod client;
 use crate::model::{home, write_json};
 use anyhow::{Context, Result, bail, ensure};
 pub use channel::Channel;
@@ -118,6 +119,14 @@ fn version(tag: &str) -> Result<Version> {
     Ok(Version::parse(tag.strip_prefix('v').unwrap_or(tag))?)
 }
 #[derive(Debug)]
+struct ReleaseNotFound;
+impl std::fmt::Display for ReleaseNotFound {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("未找到 GitHub 发布版本")
+    }
+}
+impl std::error::Error for ReleaseNotFound {}
+#[derive(Debug)]
 struct GithubUnavailable;
 impl std::fmt::Display for GithubUnavailable {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -155,6 +164,7 @@ impl Transfer {
     }
 }
 pub enum Progress {
+    Prepared(client::Prepared),
     Step(String),
     Transfer(Transfer),
 }
@@ -271,6 +281,12 @@ fn download(
     let mut statuses = codes
         .lines()
         .filter_map(|code| code.trim().parse::<u16>().ok());
+    if url.starts_with("https://api.github.com/repos/")
+        && url.ends_with("/releases/latest")
+        && statuses.clone().next() == Some(404)
+    {
+        return Err(ReleaseNotFound.into());
+    }
     if url.starts_with("https://api.github.com/")
         && (statuses
             .clone()
@@ -395,7 +411,6 @@ fn asset(
 enum Package {
     Core,
     Resource,
-    App,
 }
 fn unpack(zip: &Path, to: &Path, kind: Package) -> Result<()> {
     let mut archive = zip::ZipArchive::new(File::open(zip)?)?;
@@ -406,13 +421,9 @@ fn unpack(zip: &Path, to: &Path, kind: Package) -> Result<()> {
         let enclosed = item.enclosed_name().context("归档路径不安全")?;
         // Official macOS MaaCore archives can omit the UTF-8 flag even for
         // Chinese filenames. zip then falls back to the historical CP437.
-        let path = if kind == Package::App {
-            enclosed.as_path()
-        } else {
-            std::str::from_utf8(item.name_raw())
-                .map(Path::new)
-                .unwrap_or(&enclosed)
-        };
+        let path = std::str::from_utf8(item.name_raw())
+            .map(Path::new)
+            .unwrap_or(&enclosed);
         ensure!(
             path.components().all(|c| matches!(c, Component::Normal(_))),
             "归档路径无效"
@@ -430,11 +441,6 @@ fn unpack(zip: &Path, to: &Path, kind: Package) -> Result<()> {
                 if !(relative.starts_with("resource")
                     || relative.components().count() == 1
                         && relative.extension().is_some_and(|e| e == "dylib")) =>
-            {
-                continue;
-            }
-            Package::App
-                if !path.starts_with("MaaMac.app") || !relative.starts_with("Contents") =>
             {
                 continue;
             }
@@ -649,9 +655,10 @@ fn designated_requirement(path: &Path) -> Result<String> {
 fn verify_continuity(current: &Path, candidate: &Path) -> Result<()> {
     let dr = designated_requirement(current)?;
     // Development builds have no durable identity. Their hash changes on each build.
-    if dr.starts_with("cdhash ") {
-        return Ok(());
-    }
+    ensure!(
+        !dr.starts_with("cdhash "),
+        "临时签名版请从发布页下载 DMG 手动安装"
+    );
     ensure!(
         Command::new("/usr/bin/codesign")
             .args(["--verify", "--strict"])
@@ -660,7 +667,7 @@ fn verify_continuity(current: &Path, candidate: &Path) -> Result<()> {
             .output()?
             .status
             .success(),
-        "客户端更新的签名与当前应用不匹配。请用原签名身份构建新版本，核心与资源仍可独立更新。"
+        "签名与当前版本不同。如需从本机构建切换到发布版，请从发布页下载 DMG 手动安装。"
     );
     if dr.contains("certificate leaf = H") {
         ensure!(
@@ -670,74 +677,6 @@ fn verify_continuity(current: &Path, candidate: &Path) -> Result<()> {
     }
     Ok(())
 }
-fn extract_app(file: &Path, app: &Path, tag: &str) -> Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    unpack(file, app, Package::App)?;
-    fs::set_permissions(
-        app.join("Contents/MacOS/maa-mac"),
-        fs::Permissions::from_mode(0o755),
-    )?;
-    for (key, expected) in [
-        ("CFBundleIdentifier", "local.maamac.desktop"),
-        ("CFBundleShortVersionString", tag.trim_start_matches('v')),
-    ] {
-        let out = Command::new("/usr/bin/plutil")
-            .args(["-extract", key, "raw", "-o", "-"])
-            .arg(app.join("Contents/Info.plist"))
-            .output()?;
-        ensure!(
-            out.status.success() && String::from_utf8_lossy(&out.stdout).trim() == expected,
-            "新版本应用标识或版本不符"
-        );
-    }
-    ensure!(
-        Command::new("/usr/bin/codesign")
-            .args(["--verify", "--deep", "--strict"])
-            .arg(app)
-            .status()?
-            .success(),
-        "新版本签名校验失败"
-    );
-    Ok(())
-}
-fn app(repo: &str, progress: &dyn Fn(Progress), stop: &AtomicBool) -> Result<String> {
-    let r = release(repo, stop)?;
-    let tag = tag(&r)?;
-    if version(tag)? <= version(env!("CARGO_PKG_VERSION"))? {
-        return Ok("客户端已是最新版本".into());
-    }
-    let name = format!("MaaMac-{tag}-macos-{}.zip", std::env::consts::ARCH);
-    progress(Progress::Step(format!("下载客户端 · {tag}")));
-    let tmp = stage("updates")?;
-    let file = tmp.path().join("app.zip");
-    asset(repo, &r, &name, &file, stop, progress)?;
-    let app = tmp.path().join("MaaMac.app");
-    extract_app(&file, &app, tag)?;
-    let executable = std::env::current_exe()?;
-    if let Some(bundle) = executable
-        .ancestors()
-        .nth(3)
-        .filter(|p| p.extension().is_some_and(|e| e == "app"))
-    {
-        verify_continuity(bundle, &app)?;
-    }
-    let dest = home().join("updates").join(tag).join("MaaMac.app");
-    fs::create_dir_all(dest.parent().unwrap())?;
-    check_stop(stop)?;
-    if dest.exists() {
-        // Repeated requests must reveal the build we actually validated.
-        let old = tmp.path().join("previous.app");
-        fs::rename(&dest, &old)?;
-        if let Err(e) = fs::rename(&app, &dest) {
-            let _ = fs::rename(old, &dest);
-            return Err(e.into());
-        }
-    } else {
-        fs::rename(&app, &dest)?;
-    }
-    Command::new("/usr/bin/open").arg("-R").arg(dest).spawn()?;
-    Ok(format!("{tag} 已校验，请退出后在 Finder 中替换原应用"))
-}
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
     Check,
@@ -746,7 +685,7 @@ pub enum Action {
     Resource,
     Auto(bool, bool),
     Rollback,
-    App(String),
+    App(String, String),
 }
 pub fn run(action: Action, channel: Channel, progress: impl Fn(String)) -> Result<String> {
     run_with_stop(action, channel, &AtomicBool::new(false), |event| {
@@ -795,7 +734,7 @@ pub fn run_with_stop(
             ));
         }
         Action::Rollback => next = old.previous.context("暂无可回退版本")?,
-        Action::App(repo) => return app(&repo, &progress, stop),
+        Action::App(repo, tag) => return client::download_release(&repo, &tag, &progress, stop),
         Action::Install => core(&mut next, channel, false, &progress, stop)?,
         Action::Resource | Action::Setup | Action::Auto(_, _) => {
             if action == Action::Setup && (!next.ready() || channel != next.channel()) {
@@ -975,36 +914,5 @@ mod tests {
             sha256(&path).unwrap(),
             "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
-    }
-
-    #[test]
-    #[ignore = "requires scripts/package.sh output"]
-    fn packaged_app_round_trip() {
-        let dir = tempfile::tempdir().unwrap();
-        let v = env!("CARGO_PKG_VERSION");
-        let file = PathBuf::from(format!(
-            "dist/MaaMac-v{v}-macos-{}.zip",
-            std::env::consts::ARCH
-        ));
-        extract_app(&file, &dir.path().join("MaaMac.app"), &format!("v{v}")).unwrap();
-        assert!(extract_app(&file, &dir.path().join("other.app"), "v99.0.0").is_err());
-        let current = Path::new("dist/MaaMac.app");
-        let extracted = dir.path().join("MaaMac.app");
-        verify_continuity(current, &extracted).unwrap();
-        if designated_requirement(current)
-            .unwrap()
-            .contains("certificate leaf = H")
-        {
-            assert!(
-                Command::new("/usr/bin/codesign")
-                    .args(["--force", "--sign", "-"])
-                    .arg(&extracted)
-                    .output()
-                    .unwrap()
-                    .status
-                    .success()
-            );
-            assert!(verify_continuity(current, &extracted).is_err());
-        }
     }
 }

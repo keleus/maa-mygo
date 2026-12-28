@@ -125,6 +125,8 @@ enum Act {
     ClearWaiting,
     Update(Update),
     Client,
+    Releases,
+    InstallClient(String),
     Clear,
     Reveal(&'static str),
     Open(&'static str),
@@ -966,6 +968,7 @@ impl Desktop {
                 "bar" => next.menu_bar = on,
                 "res" => next.auto_resource = on,
                 "core" => next.auto_core = on,
+                "auto-client" => next.auto_client = on,
                 _ => p.tasks[selection].params[k] = json!(on),
             },
             Act::Choice(k, v) => {
@@ -1118,24 +1121,58 @@ impl Desktop {
                 save = false;
             }
             Act::Update(action) => {
+                if let Update::App(repo, tag) = &action {
+                    ensure!(
+                        repo == crate::update::client::repository(&next)
+                            && self
+                                .service
+                                .client
+                                .available(&next)
+                                .is_some_and(|r| r.tag == *tag && r.downloadable),
+                        "发布信息已变化，请重新检查"
+                    );
+                    self.service.client.download_error = None;
+                }
                 self.service
                     .enqueue(Job::Update(action, next.core_channel))?;
                 save = false;
             }
             Act::Client => {
-                ensure!(
-                    valid_repo(&next.app_repo),
-                    "请先设置此客户端的 GitHub 发布仓库"
-                );
-                self.service.enqueue(Job::Update(
-                    Update::App(next.app_repo.clone()),
-                    next.core_channel,
-                ))?;
+                self.service.client.refresh(&next);
                 save = false;
             }
             Act::Clear => {
                 self.service.clear();
                 save = false;
+            }
+            Act::Releases => {
+                let repo = crate::update::client::repository(&next);
+                ensure!(valid_repo(repo), "请填写 owner/repository");
+                cx.open_url(&format!("https://github.com/{repo}/releases"));
+                save = false;
+            }
+            Act::InstallClient(tag) if confirmed => {
+                ensure!(
+                    self.service.active.is_none()
+                        && self.service.waiting.is_empty()
+                        && self.service.revisits.is_empty(),
+                    "请等任务结束，或先取消等待中的任务和智能休息轮换"
+                );
+                let now = chrono::Local::now();
+                ensure!(
+                    next.next(now)
+                        .is_none_or(|(t, _)| t > now.naive_local() + chrono::Duration::minutes(1)),
+                    "定时任务即将运行，请稍后再安装"
+                );
+                let prepared = self
+                    .service
+                    .client
+                    .prepared
+                    .as_mut()
+                    .context("请先下载更新")?;
+                prepared.install(&next, &tag)?;
+                cx.quit();
+                return Ok(());
             }
             Act::Reveal(folder) => {
                 let dir = if folder == "results" {

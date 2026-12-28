@@ -347,6 +347,13 @@ impl Desktop {
                 ),
                 "重置任务",
             ),
+            Act::InstallClient(tag) => (
+                "安装更新并重启 MaaMac？",
+                format!(
+                    "将用已校验的 {tag} 覆盖当前应用，保留配置、运行记录和核心资源。重启期间不会执行定时任务。"
+                ),
+                "安装并重启",
+            ),
             Act::Update(Update::Rollback) => (
                 "回退核心与资源？",
                 "所有配置都将切换到上一次安装的核心与游戏资源。".into(),

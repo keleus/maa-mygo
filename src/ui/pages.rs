@@ -413,7 +413,8 @@ impl Desktop {
                                 ))
                             }),
                     );
-                if let Some(Job::Update(..)) = self.service.active {
+                if matches!(self.service.active,Some(Job::Update(ref action,_)) if !matches!(action,Update::App(..)))
+                {
                     a = a.child(
                         row()
                             .gap_2()
@@ -458,38 +459,88 @@ impl Desktop {
                         window,
                         cx,
                     ));
-                let c = card(p)
-                    .child(
-                        title_line(
-                            "MaaMac 客户端",
-                            &format!(
-                                "当前 v{} · 从指定仓库下载并校验新版，在 Finder 中完成替换。",
-                                env!("CARGO_PKG_VERSION")
-                            ),
-                            p,
-                        )
-                        .child(button(
-                            "client",
-                            "检查并下载",
-                            Act::Client,
+                let client = &self.service.client;
+                let repo = crate::update::client::repository(&self.settings);
+                let fetching = matches!(self.service.active, Some(Job::Update(Update::App(..), _)));
+                let mut line = title_line(
+                    "MaaMac 客户端",
+                    &format!("当前 v{}  ·  {repo}", env!("CARGO_PKG_VERSION")),
+                    p,
+                )
+                .child(button("release-page", "发布页 ↗", Act::Releases, p, cx));
+                if !fetching && !client.checking() {
+                    line = line.child(button("client", "检查新版", Act::Client, p, cx));
+                }
+                let mut c = card(p).child(line);
+                if fetching {
+                    c = c.child(
+                        row()
+                            .gap_2()
+                            .child(self.update_progress().flex_1())
+                            .child(button("cancel-client", "取消下载", Act::Stop, p, cx)),
+                    );
+                } else if client.checking() {
+                    c = c.child(txt("正在检查 GitHub Releases…", 13., p.muted));
+                } else if let Some(r) = client.available(&self.settings) {
+                    let mut actions = row()
+                        .gap_2()
+                        .child(strong(format!("发现新版本 {}", r.tag), 14., p.accent).flex_1());
+                    if client
+                        .prepared
+                        .as_ref()
+                        .is_some_and(|app| app.tag == r.tag && app.repo == repo)
+                    {
+                        actions = actions.child(primary(
+                            "install-client",
+                            "安装并重启",
+                            Act::InstallClient(r.tag.clone()),
                             p,
                             cx,
-                        )),
-                    )
-                    .child(self.field(
-                        "repo",
-                        "受信任的客户端发布仓库",
-                        &self.settings.app_repo.clone(),
-                        "owner/repository",
-                        window,
-                        cx,
-                    ))
-                    .child(txt(
-                        "仅填写本项目的发布仓库。留空时不检查客户端更新。",
-                        12.,
-                        p.muted,
-                    ));
-                body.child(a).child(b).child(c)
+                        ));
+                    } else if r.downloadable {
+                        actions = actions.child(primary(
+                            "download-client",
+                            "下载更新",
+                            Act::Update(Update::App(repo.into(), r.tag.clone())),
+                            p,
+                            cx,
+                        ));
+                    } else {
+                        actions = actions.child(txt("暂无适用的 DMG 或缺少校验信息", 12., p.muted));
+                    }
+                    c = c.child(actions);
+                    if !r.notes.is_empty() {
+                        c = c.child(txt(r.notes.clone(), 12.5, p.muted));
+                    }
+                } else {
+                    c = c.child(match &client.result {
+                        Some(Err(e)) => txt(format!("检查失败 · {e}"), 12.5, p.danger),
+                        Some(Ok(None)) => txt("尚未发布稳定版", 12.5, p.muted),
+                        Some(Ok(Some(r))) => {
+                            txt(format!("无需更新 · 最新稳定版 {}", r.tag), 12.5, p.accent)
+                        }
+                        None => txt("检查稳定版，仅在确认后下载和安装。", 12.5, p.muted),
+                    });
+                }
+                if let Some(error) = &client.download_error {
+                    c = c.child(txt(error.clone(), 12.5, p.danger));
+                }
+                c = c.child(flag(
+                    "auto-client",
+                    "自动检查 MaaMac 新版本（不自动下载）",
+                    self.settings.auto_client,
+                    p,
+                    cx,
+                ));
+                let b = b.child(self.field(
+                    "repo",
+                    "客户端发布仓库（留空使用 keleus/maa-mac）",
+                    &self.settings.app_repo.clone(),
+                    crate::update::client::REPO,
+                    window,
+                    cx,
+                ));
+                body.child(c).child(a).child(b)
             }
             History if self.daily.open => body.child(self.daily_view(cx)),
             History => {

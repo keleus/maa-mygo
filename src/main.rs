@@ -48,6 +48,26 @@ fn main() -> Result<()> {
         settings.save(&home())?;
     }
     match command.as_deref() {
+        Some("--check-client") => {
+            anyhow::ensure!(args.next().is_none(), "客户端检查不接受参数");
+            let repo = update::client::repository(&settings);
+            match update::client::check(repo)? {
+                Some(r) => println!(
+                    "MaaMac v{} · {} · {} · https://github.com/{repo}/releases/tag/{}",
+                    env!("CARGO_PKG_VERSION"),
+                    r.tag,
+                    if !r.newer {
+                        "无需更新"
+                    } else if r.downloadable {
+                        "有新版本"
+                    } else {
+                        "暂无匹配的 DMG"
+                    },
+                    r.tag
+                ),
+                None => println!("{repo} 尚未发布稳定版"),
+            }
+        }
         Some("--setup") | Some("--install") | Some("--resources") | Some("--check")
         | Some("--rollback") => {
             let action = match command.as_deref() {
@@ -128,7 +148,7 @@ fn main() -> Result<()> {
         Some("--init") => settings.save(&home())?,
         None => ui::start(settings, service::Service::new()?),
         _ => bail!(
-            "可用命令 --config 配置名 --import 文件 --init --check [渠道] --setup [渠道] --install [渠道] --resources --rollback --verify [配置名] --connect [配置名] --launch-game [配置名] --control [配置名] --run [配置名]"
+            "可用命令 --config 配置名 --import 文件 --init --check-client --check [渠道] --setup [渠道] --install [渠道] --resources --rollback --verify [配置名] --connect [配置名] --launch-game [配置名] --control [配置名] --run [配置名]"
         ),
     }
     Ok(())
