@@ -49,7 +49,7 @@ fn tabs(kind: &str) -> Tabs {
             ("设施", "facility"),
             (
                 "宿舍与会客",
-                "dorm_notstationed_enabled dorm_trust_enabled reception_message_board reception_clue_exchange reception_send_clue continue_training",
+                "smart_rest dorm_notstationed_enabled dorm_trust_enabled reception_message_board reception_clue_exchange reception_send_clue continue_training",
             ),
             (
                 "干员",
@@ -376,6 +376,7 @@ impl Form<'_, '_> {
             "reception_clue_exchange" | "reception_message_board" | "reception_send_clue" => {
                 has("Reception")
             }
+            "smart_rest" => has("Dorm") && self.mode() == 0,
             "dorm_notstationed_enabled" | "dorm_trust_enabled" => has("Dorm"),
             "continue_training" => has("Training"),
             "clear_store" => self.mode() == 0,
@@ -428,6 +429,9 @@ impl Form<'_, '_> {
             }
             "recruitment_time" => self.recruit_time(),
             "select" | "confirm" => self.stars(f),
+            "smart_rest" => col().gap_1().flex_none()
+                .child(flag(k, f.title, self.on(k), p, self.cx))
+                .child(hint("宿舍满员后检查未进驻干员。首个床位恢复后 1 小时内合并轮换，床位足够就提前换。需保持客户端后台运行和游戏在线。", p)),
             "threshold" => self.mood(),
             "filename" if t.kind == "Infrast" => self.shift(),
             "filename" if t.kind.contains("Copilot") => self.scripts(),

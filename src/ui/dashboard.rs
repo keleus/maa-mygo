@@ -333,12 +333,31 @@ impl Desktop {
         } else {
             self.inspector(window, cx)
         };
-        let next = self
-            .settings
-            .next(chrono::Local::now())
-            .map_or("尚未启用定时".into(), |(n, name)| {
-                format!("{}  ·  {name}", n.format("%m/%d %H:%M"))
-            });
+        let timer = self.settings.next(chrono::Local::now());
+        let next = match (timer, self.service.revisits.first()) {
+            (timer, Some(visit))
+                if timer.as_ref().is_none_or(|(at, _)| {
+                    visit.plan.at.with_timezone(&chrono::Local).naive_local() < *at
+                }) =>
+            {
+                let name = self
+                    .settings
+                    .profiles
+                    .iter()
+                    .find(|p| p.id == visit.profile)
+                    .map_or("", |p| &p.name);
+                format!(
+                    "{}  ·  {name} · 智能休息",
+                    visit
+                        .plan
+                        .at
+                        .with_timezone(&chrono::Local)
+                        .format("%m/%d %H:%M")
+                )
+            }
+            (Some((n, name)), _) => format!("{}  ·  {name}", n.format("%m/%d %H:%M")),
+            _ => "尚未启用定时".into(),
+        };
         let core = &self.service.installed.active;
         let status = row()
             .flex_none()

@@ -111,6 +111,7 @@ enum Act {
     Single,
     FromHere,
     Stop,
+    CancelRest(uuid::Uuid),
     ClearWaiting,
     Update(Update),
     Client,
@@ -1026,6 +1027,11 @@ impl Desktop {
                 self.service.waiting.clear();
                 cx.quit();
                 return Ok(());
+            }
+            Act::CancelRest(id) => {
+                self.service.revisits.retain(|r| r.profile != id);
+                self.service.log("已取消本次智能休息轮换");
+                save = false;
             }
             Act::ClearWaiting => {
                 self.service.waiting.clear();

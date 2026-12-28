@@ -1,9 +1,6 @@
 //! Read the four buttons from the exact frame on which RecruitBegin stopped.
 //! Leave uncertain slots for the localized MaaCore probes.
 use super::{Slot, Slots};
-use objc2::{AnyThread, rc::autoreleasepool};
-use objc2_foundation::{NSArray, NSData, NSDictionary, NSString};
-use objc2_vision::{VNImageRequestHandler, VNRecognizeTextRequest, VNRequest};
 use std::{
     sync::{Mutex, mpsc},
     thread,
@@ -107,38 +104,11 @@ pub(super) fn read(png: Vec<u8>, client: &str) -> Option<Slots> {
 }
 
 fn recognize(png: &[u8], labels: Labels) -> Option<Slots> {
-    autoreleasepool(|_| {
-        let request = VNRecognizeTextRequest::new();
-        request.setRecognitionLanguages(&NSArray::from_retained_slice(&[NSString::from_str(
-            labels.language,
-        )]));
-        request.setUsesLanguageCorrection(false);
-        let handler = VNImageRequestHandler::initWithData_options(
-            VNImageRequestHandler::alloc(),
-            &NSData::with_bytes(png),
-            &NSDictionary::new(),
-        );
-        handler
-            .performRequests_error(&NSArray::<VNRequest>::from_slice(&[&request]))
-            .ok()?;
-        let mut board = Board::default();
-        for item in request.results()?.to_vec() {
-            let Some(candidate) = item.topCandidates(1).firstObject() else {
-                continue;
-            };
-            // SAFETY: Vision returned a live VNRecognizedTextObservation.
-            // Its coordinates are normalized with the origin at bottom left.
-            let point = unsafe { item.boundingBox() }.mid();
-            board.observe(
-                &labels,
-                &candidate.string().to_string(),
-                point.x * 1280.,
-                (1. - point.y) * 720.,
-                candidate.confidence(),
-            );
-        }
-        board.finish()
-    })
+    let mut board = Board::default();
+    super::super::vision::recognize(png, labels.language, |text, x, y, confidence| {
+        board.observe(&labels, text, x, y, confidence)
+    })?;
+    board.finish()
 }
 
 #[cfg(test)]

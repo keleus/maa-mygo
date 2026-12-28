@@ -3,7 +3,7 @@ use crate::{
     completion::{AfterQueue, GRACE_SECONDS},
     engine::{Mode, QUEUE_COMPLETED, Request},
     model::{Profile, ScheduledStart, Settings, home},
-    push,
+    push, rest,
     update::{self, Action, Channel, Installation},
 };
 use anyhow::{Context, Result, ensure};
@@ -37,6 +37,7 @@ impl Job {
                 "{} · {}",
                 p.name,
                 match m {
+                    Mode::Rest(_) => "智能休息轮换",
                     Mode::Verify => "验证队列",
                     Mode::Connect => "测试连接",
                     Mode::LaunchGame => "只启动明日方舟",
@@ -58,6 +59,7 @@ impl Job {
 }
 enum Message {
     Info(String),
+    Rest(rest::Plan),
     PushFailure(String),
     Transfer(update::Transfer),
     End(Result<Finished>),
@@ -121,6 +123,8 @@ pub struct Service {
     pub runtime_error: Option<String>,
     pub core_result: Option<(Channel, bool, String)>,
     pub transfer: Option<update::Transfer>,
+    pub revisits: Vec<rest::Revisit>,
+    planned: Option<rest::Revisit>,
     pending: Option<(AfterQueue, Instant)>,
     stop: Arc<AtomicBool>,
     rx: Receiver<Message>,
@@ -147,6 +151,8 @@ impl Service {
             runtime_error: None,
             core_result: None,
             transfer: None,
+            revisits: Vec::new(),
+            planned: None,
             pending: None,
             stop: Arc::default(),
             rx,
@@ -196,7 +202,10 @@ impl Service {
     }
     fn job_log(&mut self, text: impl Into<String>) {
         self.log(text);
-        if matches!(self.active, Some(Job::Run(_, Mode::Run | Mode::Queue))) {
+        if matches!(
+            self.active,
+            Some(Job::Run(_, Mode::Run | Mode::Queue | Mode::Rest(_)))
+        ) {
             self.run_logs.push_front(self.logs[0].clone());
             self.run_logs.truncate(500);
         }
@@ -307,11 +316,24 @@ impl Service {
         }
     }
     fn start(&mut self, job: Job, prevent_sleep: bool) {
+        if let Job::Run(p, mode) = &job
+            && (mode.runs_tasks() || *mode == Mode::LaunchGame)
+        {
+            // Another account on this emulator or a newer base run supersedes the observation.
+            self.revisits.retain(|r| {
+                r.device.address != p.device.address
+                    || (r.profile == p.id
+                        && !p.tasks.iter().any(|t| {
+                            t.enabled
+                                && matches!(t.kind.as_str(), "Infrast" | "CloseDown" | "StartUp")
+                        }))
+            });
+        }
         let tx = self.tx.clone();
         let runtime = self.installed.active.clone();
         self.stop = Arc::default();
         let stop = self.stop.clone();
-        if matches!(job, Job::Run(_, Mode::Run | Mode::Queue)) {
+        if matches!(job, Job::Run(_, Mode::Run | Mode::Queue | Mode::Rest(_))) {
             self.run_logs.clear();
             self.run_title = job.title();
             self.run_number += 1;
@@ -407,6 +429,12 @@ impl Service {
                 Message::PushFailure(text) => {
                     self.record(text);
                 }
+                Message::Rest(plan) => {
+                    if let Some(Job::Run(p, Mode::Run | Mode::Queue | Mode::Rest(_))) = &self.active
+                    {
+                        self.planned = rest::Revisit::new(p, plan);
+                    }
+                }
                 Message::Info(m) => {
                     self.transfer = None;
                     self.job_log(m);
@@ -414,6 +442,17 @@ impl Service {
                 Message::Transfer(t) => self.transfer = Some(t),
                 Message::End(r) => {
                     self.transfer = None;
+                    if let Some(revisit) = self.planned.take()
+                        && matches!(r, Ok(Finished::Done(_)))
+                        && !self.stop.load(Ordering::Relaxed)
+                        && let Some(Job::Run(p, _)) = &self.active
+                        && p.after_queue == AfterQueue::None
+                        && !p.tasks.iter().any(|t| t.enabled && t.kind == "CloseDown")
+                        && revisit.source(settings, chrono::Utc::now()).is_some()
+                    {
+                        self.revisits.push(revisit);
+                        self.revisits.sort_by_key(|v| v.plan.at);
+                    }
                     if let Some(Job::Run(profile, Mode::Run | Mode::Queue)) = &mut self.active
                         && !profile.push.is_empty()
                     {
@@ -518,6 +557,23 @@ impl Service {
                 Err(e) => self.fail(format!("无法保存定时状态 · {e}")),
             }
         }
+        let utc = now.to_utc();
+        let before = self.revisits.len();
+        self.revisits.retain(|r| r.source(settings, utc).is_some());
+        changed |= self.revisits.len() != before;
+        if self.active.is_none()
+            && self.waiting.is_empty()
+            && !crate::model::background_test()
+            && self.revisits.first().is_some_and(|r| r.plan.at <= utc)
+        {
+            let visit = self.revisits.remove(0);
+            if let Some(job) = visit.job(settings, utc)
+                && let Err(e) = self.enqueue(Job::Run(Box::new(job), Mode::Rest(visit.plan.rooms)))
+            {
+                self.fail(format!("智能休息未启动 · {e:#}"));
+            }
+            changed = true;
+        }
         if self.pending.is_some() {
             self.finish_queue(settings, editing);
             changed = true;
@@ -588,6 +644,10 @@ fn execute(
         for l in BufReader::new(output).lines().map_while(Result::ok) {
             if let Some(text) = l.strip_prefix("@maa ") {
                 let _ = sender.send(Message::Info(text.to_owned()));
+            } else if let Some(payload) = l.strip_prefix(rest::PREFIX) {
+                if let Ok(plan) = serde_json::from_str(payload) {
+                    let _ = sender.send(Message::Rest(plan));
+                }
             } else if l == QUEUE_COMPLETED {
                 completed = true;
             }
@@ -930,5 +990,81 @@ mod push_tests {
         assert!(!service.error);
         let history = fs::read_to_string(home().join("history.log")).unwrap();
         assert!(history.contains("Webhook") && !history.contains("privateHook"));
+    }
+}
+
+#[cfg(test)]
+mod rest_tests {
+    use super::*;
+    use chrono::Utc;
+
+    fn fixture() -> (Service, Settings, rest::Plan) {
+        let mut settings = Settings::default();
+        let task = settings
+            .current_mut()
+            .tasks
+            .iter_mut()
+            .find(|t| t.kind == "Infrast")
+            .unwrap();
+        task.params["smart_rest"] = serde_json::json!(true);
+        let plan = rest::plan(
+            task.id,
+            1,
+            vec![Utc::now() + chrono::Duration::minutes(10); 5],
+        )
+        .unwrap();
+        let mut q = Service::new().unwrap();
+        q.active = Some(Job::Run(Box::new(settings.current().clone()), Mode::Queue));
+        (q, settings, plan)
+    }
+
+    #[test]
+    fn only_completed_runs_schedule_a_revisit_and_logs_follow_the_worker() {
+        let (mut q, mut settings, plan) = fixture();
+        let id = settings.current().id;
+        settings.profiles.push(Profile::blank("另一套"));
+        settings.selected = 1;
+        q.log("无关历史");
+        q.tx.send(Message::Info("读取宿舍".into())).unwrap();
+        q.tx.send(Message::PushFailure("延迟推送".into())).unwrap();
+        q.tx.send(Message::Rest(plan)).unwrap();
+        q.tick(&mut settings, false);
+        assert!(q.revisits.is_empty());
+        q.tx.send(Message::End(Ok(Finished::Done("完成".into()))))
+            .unwrap();
+        q.tick(&mut settings, false);
+        assert_eq!(q.revisits.len(), 1);
+        assert_eq!(q.revisits[0].profile, id);
+        assert_eq!(
+            q.run_logs
+                .iter()
+                .map(|(_, s)| s.as_str())
+                .collect::<Vec<_>>(),
+            ["完成", "读取宿舍"]
+        );
+        assert_eq!(q.logs.len(), 4);
+        settings.profiles[0].tasks.retain(|t| t.kind != "Infrast");
+        q.tick(&mut settings, false);
+        assert!(q.revisits.is_empty());
+    }
+
+    #[test]
+    fn stopped_failed_or_closing_runs_leave_no_revisit() {
+        for outcome in [
+            Ok(Finished::Stopped),
+            Err(anyhow::anyhow!("失败")),
+            Ok(Finished::Done("完成".into())),
+        ] {
+            let (mut q, mut settings, plan) = fixture();
+            if matches!(outcome, Ok(Finished::Done(_)))
+                && let Some(Job::Run(p, _)) = &mut q.active
+            {
+                p.after_queue = AfterQueue::CloseGame;
+            }
+            q.tx.send(Message::Rest(plan)).unwrap();
+            q.tx.send(Message::End(outcome)).unwrap();
+            q.tick(&mut settings, false);
+            assert!(q.revisits.is_empty() && q.planned.is_none());
+        }
     }
 }

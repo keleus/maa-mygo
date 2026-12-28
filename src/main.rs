@@ -11,6 +11,7 @@ mod model;
 mod permission;
 mod push;
 mod report;
+mod rest;
 mod service;
 mod stages;
 mod ui;

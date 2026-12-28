@@ -608,6 +608,43 @@ impl Desktop {
                 for j in &self.service.waiting {
                     header = header.child(txt(format!("等待 · {}", j.title()), 13., p.muted));
                 }
+                for visit in &self.service.revisits {
+                    if let Some(pr) = self
+                        .settings
+                        .profiles
+                        .iter()
+                        .find(|p| p.id == visit.profile)
+                    {
+                        header = header.child(
+                            row()
+                                .gap_3()
+                                .child(
+                                    txt(
+                                        format!(
+                                            "{} · 智能休息 · {} 预计恢复 {} 个床位",
+                                            pr.name,
+                                            visit
+                                                .plan
+                                                .at
+                                                .with_timezone(&chrono::Local)
+                                                .format("%m/%d %H:%M:%S"),
+                                            visit.plan.beds
+                                        ),
+                                        13.,
+                                        p.ink,
+                                    )
+                                    .flex_1(),
+                                )
+                                .child(button(
+                                    format!("rest-{}", pr.id),
+                                    "取消本次",
+                                    Act::CancelRest(pr.id),
+                                    p,
+                                    cx,
+                                )),
+                        );
+                    }
+                }
                 let mut logs = card(p)
                     .child(
                         title_line("运行记录", "按时间倒序显示，结果文件按配置隔离。", p)

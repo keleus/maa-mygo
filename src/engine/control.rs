@@ -233,7 +233,7 @@ fn reply(value: Value) -> Result<()> {
 }
 
 pub fn session(runtime: &Runtime, profile: &Profile) -> Result<()> {
-    let core = Core::open(runtime, &profile.device, false)?;
+    let core = Core::open(runtime, &profile.device, false, false)?;
     core.connect(&profile.device)?;
     let (tx, rx) = mpsc::sync_channel(1);
     // Keep all FFI calls on one thread. The reader never owns a core handle.

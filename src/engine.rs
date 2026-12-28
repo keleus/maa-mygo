@@ -2,8 +2,10 @@
 //! Keeping each job in its own process also isolates crashes and channel changes.
 mod bluestacks;
 mod control;
+mod dorm;
 mod minimize;
 mod recruit;
+mod vision;
 pub use control::session;
 
 use crate::{
@@ -41,6 +43,7 @@ pub enum Mode {
     /// An explicitly started, complete task list. Only this entry point may
     /// use the profile's completion action.
     Queue,
+    Rest(usize),
     Run,
     Verify,
     Connect,
@@ -49,7 +52,7 @@ pub enum Mode {
 }
 impl Mode {
     pub fn runs_tasks(self) -> bool {
-        matches!(self, Self::Run | Self::Queue)
+        matches!(self, Self::Run | Self::Queue | Self::Rest(_))
     }
 }
 
@@ -111,6 +114,7 @@ struct Core {
     _tx: Box<Sender<Event>>,
     rx: Receiver<Event>,
     last_device_task: Cell<Option<&'static str>>,
+    reading_dorm: Cell<bool>,
 }
 #[derive(Default)]
 struct Outcome {
@@ -120,6 +124,7 @@ struct Outcome {
     idle: Option<Instant>,
     inventory: Option<Value>,
     slots: recruit::Slots,
+    dorms: usize,
 }
 impl Drop for Core {
     fn drop(&mut self) {
@@ -161,7 +166,12 @@ fn stopped() -> bool {
     STOP.load(Ordering::Relaxed)
 }
 impl Core {
-    fn open(runtime: &Runtime, device: &Device, scan_recruit: bool) -> Result<Self> {
+    fn open(
+        runtime: &Runtime,
+        device: &Device,
+        scan_recruit: bool,
+        scan_dorm: bool,
+    ) -> Result<Self> {
         runtime.valid()?;
         device.validate()?;
         ensure!(runtime.ready(), "请先在更新中心安装 MaaCore");
@@ -203,6 +213,17 @@ impl Core {
                     }
                 }
             }
+            if scan_dorm {
+                let layer = tempfile::tempdir()?;
+                write_json(
+                    &layer.path().join("resource/tasks/tasks.json"),
+                    &dorm::resources(),
+                )?;
+                ensure!(
+                    (api.AsstLoadResource)(path_arg(layer.path())?.as_ptr()) != 0,
+                    "无法加载宿舍识别流程"
+                );
+            }
             if scan_recruit {
                 let layer = tempfile::tempdir()?;
                 write_json(
@@ -226,6 +247,7 @@ impl Core {
             _tx: tx,
             rx,
             last_device_task: Cell::new(None),
+            reading_dorm: Cell::new(false),
         };
         for (k, v) in [
             (2, device.touch.as_str()),
@@ -283,7 +305,9 @@ impl Core {
             self.last_device_task
                 .set(catalog::spec(&t.kind).map(|s| s.kind));
         }
-        log(format!("已加入 · {}", t.title()));
+        if !self.reading_dorm.get() {
+            log(format!("已加入 · {}", t.title()));
+        }
         Ok(id)
     }
     fn execute(&self, p: &Profile) -> Result<Outcome> {
@@ -323,8 +347,8 @@ impl Core {
                     outcome.failed = true;
                     log(format!("执行失败 · {title}"));
                 }
-                10001 => log(format!("正在执行 · {title}")),
-                10002 => {
+                10001 if !self.reading_dorm.get() => log(format!("正在执行 · {title}")),
+                10002 if !self.reading_dorm.get() => {
                     // MaaCore also marks a skipped Fight as completed. Keep
                     // the specific reason as the final record for that task.
                     if !outcome
@@ -340,6 +364,11 @@ impl Core {
                 20003 => {
                     let results = home().join("results").join(p.id.to_string());
                     match what {
+                        "EnterFacility" if details["facility"] == "Dorm" => {
+                            if let Some(index @ 0..=3) = details["index"].as_u64() {
+                                outcome.dorms = outcome.dorms.max(index as usize + 1);
+                            }
+                        }
                         "DepotInfo" if details["done"] == true => {
                             let stock: Value = serde_json::from_str(
                                 details["data"].as_str().context("无库存数据")?,
@@ -484,6 +513,7 @@ pub fn process(req: Request) -> Result<()> {
     } else {
         AfterQueue::None
     };
+    let original_mode = mode;
     let mode = match mode {
         mode if mode.runs_tasks() => Mode::Run,
         other => other,
@@ -524,7 +554,23 @@ pub fn process(req: Request) -> Result<()> {
     }
     let scan_recruit = matches!(mode, Mode::Run | Mode::Verify)
         && p.tasks.iter().any(|t| t.enabled && recruit::limited(t));
-    let core = Core::open(&runtime, &p.device, scan_recruit)?;
+    let scan_dorm =
+        matches!(mode, Mode::Run | Mode::Verify) && p.tasks.iter().any(crate::rest::enabled);
+    let core = Core::open(&runtime, &p.device, scan_recruit, scan_dorm)?;
+    if let Mode::Rest(rooms) = original_mode {
+        ensure!(
+            (1..=4).contains(&rooms) && p.tasks.len() == 1 && crate::rest::enabled(&p.tasks[0]),
+            "智能休息任务已失效"
+        );
+        core.connect(&p.device)?;
+        core.revisit(&runtime, &p, &p.tasks[0], rooms)?;
+        if p.back_home && !stopped() {
+            unsafe {
+                (core.api.AsstBackToHome)(core.handle);
+            }
+        }
+        return Ok(());
+    }
     if mode == Mode::Probe {
         log("核心加载验证通过");
         return Ok(());
@@ -569,7 +615,19 @@ pub fn process(req: Request) -> Result<()> {
     let results = home().join("results").join(p.id.to_string());
     let mut pending = false;
     for task in &tasks {
-        if recruit::limited(task) {
+        if crate::rest::enabled(task) && mode == Mode::Run {
+            if pending {
+                core.execute(&p)?;
+            }
+            pending = false;
+            core.append(&p, task)?;
+            let result = core.execute(&p)?;
+            if after == AfterQueue::None && !tasks.iter().any(|t| t.kind == "CloseDown") {
+                core.plan_rest(&runtime, &p, task, result.dorms, false)?;
+            } else {
+                log("智能休息 · 队列设置了关闭或电源操作，跳过后续轮换");
+            }
+        } else if recruit::limited(task) {
             if pending && mode == Mode::Run {
                 core.execute(&p)?;
             }

@@ -663,6 +663,7 @@ impl Profile {
                 "credit_fight_once",
                 "plan_by_time",
                 "cycle_plan",
+                "smart_rest",
                 "extend_medicine",
                 "inventory_target",
                 "assist_operbox",

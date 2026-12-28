@@ -64,6 +64,7 @@ with isolated_test() as (folder, env):
         "force_refresh":False,"expedite":False,"report_to_penguin":False,"report_to_yituliu":False
     }, inherit=False)
     scenario("Recruit · concurrent limit", "Recruit", {"times":3, "recruit_limit":2})
+    scenario("Infrast · smart rest", "Infrast", {"mode":0,"facility":["Dorm"],"smart_rest":True,"dorm_notstationed_enabled":True})
     scenario("Infrast · rotation", "Infrast", {"mode":20000,"drones":"Chip","facility":["Reception","Trade","Mfg","Training"]})
     scenario("Infrast · plan", "Infrast", {"mode":10000,"filename":"builtin://153_layout_3_times_a_day.json","plan_index":1})
     scenario("Infrast · synergy", "Infrast", {"threshold":0.4,"drones":"Money","fiammetta_recovery_enabled":True,

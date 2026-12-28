@@ -118,7 +118,10 @@ impl Desktop {
         if self.confirm.is_some() || !self.save_before_close(cx) {
             return false;
         }
-        if self.service.active.is_some() || !self.service.waiting.is_empty() {
+        if self.service.active.is_some()
+            || !self.service.waiting.is_empty()
+            || !self.service.revisits.is_empty()
+        {
             self.queue_menu = None;
             self.notice = None;
             self.close_dropdown();

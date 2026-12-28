@@ -46,6 +46,7 @@ drones|无人机用途|text|_NotUse / Money / PureGold / CombatRecord
 threshold|心情阈值|ratio|0 至 1
 replenish|自动补充源石碎片|bool
 dorm_notstationed_enabled|宿舍只进驻空闲干员|bool
+smart_rest|智能休息（实验）|bool
 dorm_trust_enabled|宿舍补满信赖|bool
 reception_message_board|收取留言板信用|bool
 reception_clue_exchange|开启线索交流|bool
