@@ -16,10 +16,10 @@
 
 ## 维护者发布流程
 
-[GitHub Actions](../.github/workflows/release.yml) 使用 Apple Silicon macOS 运行器编译应用、签名、生成 DMG 并验证更新流程。Ubuntu 运行器负责发布。首次部署时，在 `macos-release` 环境中设置 `MAAMAC_SIGNING_IDENTITY_BASE64`，其值为签名证书和私钥组成的 PEM 文件的 Base64 编码。限制该环境仅供受信任的发布分支和标签使用。私钥和备份密码不得提交到仓库。
+默认在本机 Apple Silicon Mac 上打包、签名和验证，再上传到对应的 GitHub Release。推送标签不会启动 macOS CI。[GitHub Actions](../.github/workflows/release.yml) 仅保留手动试构建入口，按需启用，手动试构建不会发布版本。
 
-[签名脚本](../scripts/sign-release.sh)核对[证书 SHA-256 指纹](../scripts/release-cert.sha256)，使用临时钥匙串签名，指定要求绑定 `local.maamac.desktop` 和叶证书。请安全保留同一身份的加密备份。发布版使用固定自签名证书，未经 Apple 公证。更换证书需要安排手动迁移，系统可能再次要求授权。
+1. 同步更新 `Cargo.toml` 和 `Cargo.lock`，按[构建与验证](guide.md#构建与验证)完成本地测试。提交并推送到 main。若有其他本地改动，使用干净的独立工作树。
+2. 准备 Xcode、Rust、Python 3、dmgbuild 2.0.0、OpenSSL 3 和已登录的 GitHub CLI。沿用正式发布证书的加密备份及配套钥匙串项目。可通过 `DMGBUILD` 和 `OPENSSL3` 指定可执行文件。
+3. 运行 `scripts/release-local.sh` 可仅打包验证。正式发布时运行 `scripts/release-local.sh --publish /绝对路径/版本说明.md`，脚本会构建并验证，再创建版本标签、推送、上传 DMG 草稿，核对 GitHub 返回的 SHA-256 后公开为最新版。发布后复核公开下载的版本、摘要与签名。如发布中断，先检查已有标签和草稿，避免覆盖。
 
-1. 同步更新 `Cargo.toml` 和 `Cargo.lock` 的版本，按[构建与验证](guide.md#构建与验证)完成本地测试。
-2. 在 main 上手动运行「Build MaaMac DMG」试构建。手动运行只生成工作流产物。
-3. 试构建通过后，给对应提交打上与 Cargo 版本一致的稳定标签（如 `v0.3.3`）并推送。工作流验证签名、磁盘镜像和更新流程后创建草稿，核对上传摘要后公开发布。唯一安装附件形如 `MaaMac-v0.3.3-macos-aarch64.dmg`。
+[签名脚本](../scripts/sign-release.sh)核对[证书 SHA-256 指纹](../scripts/release-cert.sha256)，使用临时钥匙串签名，指定要求绑定 `local.maamac.desktop` 和叶证书。发布版使用固定自签名证书，未经 Apple 公证。私钥和备份密码不得提交到仓库。更换证书需要安排手动迁移，系统可能再次要求授权。
