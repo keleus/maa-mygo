@@ -406,6 +406,7 @@ func TestFrameFromBGR(t *testing.T) {
 	}
 	bgr := make([]byte, frameWidth*frameHeight*3)
 	bgr[0], bgr[1], bgr[2] = 10, 20, 30
+	copy(bgr[len(bgr)-3:], []byte{40, 50, 60})
 	img, err := frameFromBGR(bgr)
 	if err != nil {
 		t.Fatal(err)
@@ -413,6 +414,14 @@ func TestFrameFromBGR(t *testing.T) {
 	r, g, b := img.pixel(0, 0)
 	if r != 30 || g != 20 || b != 10 {
 		t.Fatalf("expected RGB (30,20,10), got (%d,%d,%d)", r, g, b)
+	}
+	if &img.pix[0] != &bgr[0] || !slices.Equal(bgr[len(bgr)-3:], []byte{60, 50, 40}) {
+		t.Fatal("frame was not converted in place through its final pixel")
+	}
+	portrait := img.crop(0, 0, 1, 1)
+	clear(bgr)
+	if !slices.Equal(portrait.pix, []byte{30, 20, 10}) {
+		t.Fatal("portrait retained borrowed frame storage")
 	}
 }
 
@@ -853,6 +862,7 @@ func TestResourcesContainsExpectedProbes(t *testing.T) {
 
 type fakeDevice struct {
 	frames         [][]byte
+	frame          []byte
 	frameIdx       int
 	steps          [][]string
 	clicks         [][2]int32
@@ -870,13 +880,13 @@ func (f *fakeDevice) Step(entries []string) error {
 	return nil
 }
 
-func (f *fakeDevice) Frame() ([]byte, error) {
+func (f *fakeDevice) BorrowBGR() ([]byte, error) {
 	if f.frameIdx >= len(f.frames) {
 		return nil, errors.New("no more scripted frames")
 	}
-	frame := f.frames[f.frameIdx]
+	f.frame = append(f.frame[:0], f.frames[f.frameIdx]...)
 	f.frameIdx++
-	return frame, nil
+	return f.frame, nil
 }
 
 func (f *fakeDevice) Click(x, y int32) error {

@@ -60,7 +60,7 @@ func (a *desktop) timers(doc *document, q *queue) {
 		}
 		for i, t := range p.Timers {
 			ui.Column().Style(s.NoShrink(true), s.Radius(10), s.Background(tint), s.Padding(13), s.Gap(9)).Children(func() {
-				ui.Row().Style(s.Gap(10)).Children(func() {
+				ui.Row().Style(s.Gap(7)).Children(func() {
 					ui.Text(t.Time).Style(s.FontSize(19), s.FontWeight(s.Semibold))
 					repeat := "每周重复"
 					if t.Once {
@@ -169,30 +169,36 @@ func (a *desktop) timerDialog(d *timerDialog, panel ui.Element) {
 	if d.new {
 		name = "添加定时"
 	}
-	panel.Label(name).Style(s.Width(490), s.MaxHeight(s.Percent(94)), s.Gap(14))
+	panel.Label(name).Style(dialogWidth(490), s.MaxHeight(s.Percent(94)), s.Gap(14))
 	ui.Text(name).Style(title)
-	ui.Row().Style(s.NoShrink(true), s.Gap(12)).Children(func() {
-		ui.Text("本地时间").Style(caption)
-		a.textField(d.clock).Placeholder("08:00").Label("定时时间").Style(input, s.Width(94))
-		ui.Spacer()
-		ui.Switch(d.once, "仅下次").Disabled(a.busy)
-		ui.Switch(d.enabled, "启用定时").Disabled(a.busy)
+	ui.Row().Style(s.NoShrink(true), s.Wrap(true), s.Gap(10), s.Justify(s.SpaceBetween)).Children(func() {
+		ui.Row().Style(s.Gap(12)).Children(func() {
+			ui.Text("本地时间").Style(caption)
+			a.textField(d.clock).Placeholder("08:00").Label("定时时间").Style(input, s.Width(94))
+		})
+		ui.Row().Style(s.Gap(12)).Children(func() {
+			ui.Switch(d.once, "仅下次").Disabled(a.busy)
+			ui.Switch(d.enabled, "启用定时").Disabled(a.busy)
+		})
 	})
-	ui.Row().Style(s.NoShrink(true), s.Gap(6)).Children(func() {
-		for i, label := range weekdays {
-			ui.Button(label).Label("定时周"+label).Checked(func() bool { return d.days.Get()[i] }).
-				Style(s.Width(34), s.Height(32), s.Padding(0), s.Checked(s.Background(soft), s.TextColor(ink), s.BorderColor(ink))).
-				Disabled(a.busy).OnClick(func() {
-				days := d.days.Peek()
-				days[i] = !days[i]
-				if slices.Contains(days[:], true) {
-					d.days.Set(days)
-				}
-			})
-		}
-		ui.Spacer()
-		ui.Button("工作日").Style(smallButton).Disabled(a.busy).OnClick(func() { d.days.Set([7]bool{true, true, true, true, true}) })
-		ui.Button("每天").Style(smallButton).Disabled(a.busy).OnClick(func() { d.days.Set([7]bool{true, true, true, true, true, true, true}) })
+	ui.Row().Style(s.NoShrink(true), s.Wrap(true), s.Gap(8), s.Justify(s.SpaceBetween)).Children(func() {
+		ui.Row().Style(s.Gap(5)).Children(func() {
+			for i, label := range weekdays {
+				ui.Button(label).Label("定时周"+label).Checked(func() bool { return d.days.Get()[i] }).
+					Style(s.Width(34), s.Height(32), s.Padding(0), s.Checked(s.Background(soft), s.TextColor(ink), s.BorderColor(ink))).
+					Disabled(a.busy).OnClick(func() {
+					days := d.days.Peek()
+					days[i] = !days[i]
+					if slices.Contains(days[:], true) {
+						d.days.Set(days)
+					}
+				})
+			}
+		})
+		ui.Row().Style(s.Gap(6)).Children(func() {
+			ui.Button("工作日").Style(smallButton).Disabled(a.busy).OnClick(func() { d.days.Set([7]bool{true, true, true, true, true}) })
+			ui.Button("每天").Style(smallButton).Disabled(a.busy).OnClick(func() { d.days.Set([7]bool{true, true, true, true, true, true, true}) })
+		})
 	})
 	a.flag(d.custom, "只运行指定任务")
 	ui.Show(d.custom, func() {

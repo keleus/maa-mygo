@@ -9,6 +9,18 @@
 
 队列按从上到下的顺序执行。拖动左侧任务排序，右侧修改参数。`⌘S` 保存，`⇧⌘K` 验证，`⇧⌘R` 运行，`⌘.` 停止。验证会加载核心并检查参数，不连接设备或执行游戏操作。在线作业可能需要先下载。
 
+## 窄窗口与菜单栏
+
+把 Mac 客户端窗口缩到 900 点以下，会切换成单栏布局，最小窗口为 360 × 600 点。点击左上角的页面名称切换功能，点击任务进入编辑器，点「返回」回到列表。拖动任务可调整顺序。编辑中拉宽窗口或切换配置会保留草稿。
+
+下图为 390 × 844 点的离屏预览，使用模拟配置。
+
+| 任务队列 | 任务编辑 |
+| --- | --- |
+| ![竖屏任务队列](images/compact-queue.png) | ![竖屏任务编辑](images/compact-editor.png) |
+
+开启菜单栏驻留后，关闭空闲窗口会释放窗口和渲染资源。任务运行、输入法组字或有未保存的编辑时，关窗会保留界面状态。定时和自动更新仍按原设置执行。点击菜单栏中的「打开 MaaMyGO」即可恢复窗口。
+
 ## 公招与基建
 
 公招的「次数」限制本轮新开的次数。「同时招募上限」为 0 时，任务直接交给 MaaCore。设为正数后，客户端先统计已有招募位，无法确认的格子按已占用处理。详见[识别路径及测量方法](recognition.md)。
@@ -44,9 +56,12 @@ APP=/Applications/MaaMyGO.app/Contents/MacOS/MaaMyGO
 
 ## 开发验证
 
+[内存和性能对照](performance.md)记录了测试场景、测量方法和结果。
+
 - `scripts/test-ui.sh` 运行 MyGo 离屏界面与工作台测试。
 - `python3 -B scripts/test-mygo.py` 运行静态检查、单元测试和客户端包隔离检查。
 - 在 Apple Silicon Mac 上打包后，运行 `python3 -B scripts/test-mygo.py --integration`。需要本地已有的核心与资源、FFmpeg 和 Go 工具链。脚本复制活动安装清单和运行库，以合成配置和模拟 ADB 验证队列、控制、作业和日报。如有旧版二进制，可用 `MAA_MAC_RUST_BIN` 指定它，追加双向兼容性测试。
+- `python3 -B scripts/test-mygo.py --bench` 在隔离目录中测量配置编辑状态、空闲调度、日志快照和模拟截图处理的耗时及每次分配。截图基准不含设备传输、编码和 OCR。
 - `python3 -B scripts/bench-recruit.py` 用合成画面单独比较招募位识别，需要支持 `AsstEvalOcr` 的 MaaCore。
 
 新测试复用 `scripts/test_support.py` 的 `isolated_test()`。每次创建独立的 `MAA_MAC_HOME` 和用户目录，结束时清理。禁止使用日常配置、真实游戏或系统通知做自动化验收。

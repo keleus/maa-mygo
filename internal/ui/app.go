@@ -21,6 +21,13 @@ func Run(initial workbench.Snapshot, actions workbench.Actions) error {
 	mygo.App.WhenReady(func() {
 		a := newDesktop(initial, actions)
 		a.installMenus()
+		a.listen()
+		if actions.Resume != nil {
+			mygo.Power.OnResume(actions.Resume)
+		}
+		if actions.TrimCaches != nil {
+			mygo.App.OnMemoryWarning(actions.TrimCaches)
+		}
 		a.open()
 		a.syncTray()
 	})
@@ -63,6 +70,9 @@ type desktop struct {
 
 	win                                      *mygo.Window
 	tray                                     *mygo.Tray
+	unpin                                    func()
+	bounds                                   mygo.Rectangle
+	resident                                 bool
 	post                                     func(func())
 	closeWindow                              func()
 	quitting, quitAfterClose, closeAfterStop bool
@@ -92,18 +102,34 @@ func newDesktop(initial workbench.Snapshot, actions workbench.Actions) *desktop 
 }
 
 func (a *desktop) open() *mygo.Window {
-	win := mygo.NewWindow(mygo.WindowOptions{
-		Title: appName, Hidden: os.Getenv("MAA_MAC_TEST") == "1", Width: 1160, Height: 774, MinWidth: 960, MinHeight: 620,
+	options := mygo.WindowOptions{
+		Title: appName, Hidden: os.Getenv("MAA_MAC_TEST") == "1", Width: 1160, Height: 774, MinWidth: 360, MinHeight: 600,
 		TitleBarStyle: mygo.TitleBarHidden, TitleBarHeight: 66,
 		BackgroundColor: "light-dark(#f5f7f9, #15181c)",
 		Content:         ui.View(a.view),
-	})
+	}
+	if b := a.bounds; b.Width > 0 && b.Height > 0 {
+		options.Width, options.Height = b.Width, b.Height
+		options.Position = &mygo.Point{X: b.X, Y: b.Y}
+	}
+	win := mygo.NewWindow(options)
 	a.win, a.closeWindow = win, win.Close
 	win.OnClose(func(e *mygo.CloseEvent) {
 		if a.tray != nil && !a.quitting {
-			// Hiding keeps the view, its drafts and all job callbacks alive.
-			e.PreventDefault()
-			win.Hide()
+			// The service and tray outlive the renderer. Keep the view while
+			// it owns a callback, unfinished composition, dialog or dirty draft.
+			a.resident = true
+			if a.busy() || a.editing() {
+				e.PreventDefault()
+				win.Hide()
+				return
+			}
+			if !win.IsFullScreen() && !win.IsMaximized() {
+				a.bounds = win.Bounds()
+			}
+			if a.actions.TrimCaches != nil {
+				a.actions.TrimCaches()
+			}
 			return
 		}
 		a.quitAfterClose = a.quitting

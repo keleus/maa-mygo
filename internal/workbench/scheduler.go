@@ -66,24 +66,27 @@ func nextLabel(cfg *model.Settings, now time.Time) string {
 
 func (s *service) loop() {
 	defer s.wg.Done()
-	ticker := time.NewTicker(5 * time.Second)
-	defer ticker.Stop()
+	timer := time.NewTimer(time.Minute)
+	defer timer.Stop()
 	for s.ctx.Err() == nil {
-		s.tick(time.Now())
+		deadline := s.tick(time.Now())
+		timer.Reset(time.Until(deadline))
 		select {
 		case <-s.ctx.Done():
 			return
-		case <-ticker.C:
+		case <-timer.C:
 		case <-s.wake:
 		}
 	}
 }
 
-func (s *service) claim(now time.Time) ([]model.Profile, *model.Settings) {
+func (s *service) claim(now time.Time) ([]model.Profile, *model.Settings, bool) {
 	c := s.editor
 	c.mu.Lock()
+	// Claim, configure and save only replace settings with detached copies.
+	// No nested data in this read-only snapshot is modified after publication.
 	jobs, err := schedule.Claim(c.saved, now, c.file.Save)
-	cfg := c.saved.Clone()
+	cfg := *c.saved
 	c.mu.Unlock()
 	if err != nil {
 		s.journal.record("定时状态保存失败，本次未运行 · " + err.Error())
@@ -101,7 +104,7 @@ func (s *service) claim(now time.Time) ([]model.Profile, *model.Settings) {
 			}
 		}
 	}
-	return jobs, cfg
+	return jobs, &cfg, err != nil
 }
 
 func applicable(home string, layers []string, p model.Profile, now time.Time) bool {
@@ -147,18 +150,30 @@ func (s *service) enqueue(jobs []model.Profile, layers []string, now time.Time) 
 	}
 }
 
-func (s *service) tick(now time.Time) {
+// Timers and reminder labels have minute resolution. A revisit or maintenance
+// deadline may be earlier. Saves, worker completion and system resume wake us.
+func (s *service) tick(now time.Time) (deadline time.Time) {
+	deadline = now.Truncate(time.Minute).Add(time.Minute)
+	earlier := func(at time.Time) {
+		if at.After(now) && at.Before(deadline) {
+			deadline = at
+		}
+	}
+	s.catalog.expire(now)
 	s.mu.Lock()
 	skip := s.closing || s.status.Restart || s.active != nil && s.active.name == "install-client"
 	s.mu.Unlock()
 	if skip {
 		return
 	}
-	jobs, cfg := s.claim(now)
-	inst, err := store.ReadInstallation(s.editor.home)
+	jobs, cfg, retry := s.claim(now)
+	if retry {
+		earlier(now.Add(5 * time.Second))
+	}
 	var layers []string
-	if err == nil {
-		layers, _ = inst.Active.Layers(s.editor.home)
+	if cfg.Onboarding == "complete" && (cfg.AutoCore || cfg.AutoResource) ||
+		slices.ContainsFunc(jobs, func(p model.Profile) bool { return p.ScheduledStart == "interrupt" }) {
+		_, layers = activeResources(s.editor.home)
 	}
 	s.enqueue(jobs, layers, now)
 	s.mu.Lock()
@@ -166,6 +181,12 @@ func (s *service) tick(now time.Time) {
 	if s.closing || s.status.Restart {
 		return
 	}
+	prevNext, prevAuto := s.status.Next, s.status.CanAutoInstall
+	defer func() {
+		if prevNext != s.status.Next || prevAuto != s.status.CanAutoInstall {
+			s.notify()
+		}
+	}()
 	s.status.Next = nextLabel(cfg, now)
 	due := s.maintenance.due(cfg, now, len(layers) > 0)
 	s.revisits = slices.DeleteFunc(s.revisits, func(r *rest.Revisit) bool {
@@ -175,6 +196,7 @@ func (s *service) tick(now time.Time) {
 	slices.SortStableFunc(s.revisits, func(a, b *rest.Revisit) int { return a.Plan.At.Compare(b.Plan.At) })
 	if len(s.revisits) > 0 {
 		r := s.revisits[0]
+		earlier(r.Plan.At)
 		if at, _, ok := schedule.Next(cfg, now); !ok || r.Plan.At.Before(at) {
 			s.status.Next = r.Plan.At.Local().Format("01-02 15:04") + " · 智能休息"
 		}
@@ -183,6 +205,13 @@ func (s *service) tick(now time.Time) {
 	s.status.CanAutoInstall = auto && s.prepared != nil && len(s.revisits) == 0 && !imminent(cfg, now)
 	if s.active != nil || s.foreground > 0 {
 		return
+	}
+	if cfg.Onboarding == "complete" {
+		for name, last := range s.maintenance {
+			if name == "auto-core" && cfg.AutoCore || name == "auto-resources" && cfg.AutoResource || name == "auto-client" && cfg.AutoClient {
+				earlier(last.Add(time.Duration(cfg.UpdateHours) * time.Hour))
+			}
+		}
 	}
 	var p model.Profile
 	var visit *rest.Revisit
@@ -206,6 +235,7 @@ func (s *service) tick(now time.Time) {
 	op := s.beginLocked(s.ctx, name, name != "scheduled" && name != "rest")
 	s.maintenance.started(name, now)
 	go s.background(op, cfg, p, visit)
+	return
 }
 
 func (s *service) background(op *operation, cfg *model.Settings, p model.Profile, visit *rest.Revisit) {

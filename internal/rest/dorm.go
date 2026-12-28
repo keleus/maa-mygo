@@ -17,7 +17,9 @@ import (
 // dorm-only rotation on a revisit.
 type Device interface {
 	Step(entries []string) error
-	Frame() ([]byte, error)
+	// BorrowBGR lends mutable pixels until the next call. The scanner swaps
+	// channels in place and copies any portraits needed across pages.
+	BorrowBGR() ([]byte, error)
 	Click(x, y int32) error
 	Rotate(task model.Task) (int, error)
 }
@@ -390,7 +392,7 @@ func readFrame(ctx context.Context, io Device) (*rgbImage, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	bgr, err := io.Frame()
+	bgr, err := io.BorrowBGR()
 	if err != nil {
 		return nil, err
 	}

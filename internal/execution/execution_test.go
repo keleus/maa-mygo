@@ -87,7 +87,7 @@ func (c *fakeCore) Next(ctx context.Context) (maacore.Event, error) {
 func (c *fakeCore) Stop() error                               { c.stops++; c.running = false; return nil }
 func (c *fakeCore) Running() bool                             { return c.running }
 func (c *fakeCore) BackToHome() error                         { c.back++; return nil }
-func (c *fakeCore) CachedFrame(string) ([]byte, error)        { return nil, errors.New("no frame") }
+func (c *fakeCore) BorrowCachedFrame(string) ([]byte, error)  { return nil, errors.New("no frame") }
 func (c *fakeCore) Click(context.Context, int32, int32) error { return nil }
 
 func executionProfile(kind string) model.Profile {
@@ -95,6 +95,42 @@ func executionProfile(kind string) model.Profile {
 	p.ID = "00000000-0000-4000-8000-000000000002"
 	p.Tasks = []model.Task{model.NewTask(kind)}
 	return p
+}
+
+type recruitCore struct {
+	fakeCore
+	frame []byte
+}
+
+func (c *recruitCore) BorrowCachedFrame(format string) ([]byte, error) {
+	if c.running || format != "png" {
+		return nil, errors.New("expected cached PNG after RecruitBegin")
+	}
+	return c.frame, nil
+}
+
+func (c *recruitCore) EvalOCR(_ context.Context, frame []byte) ([]maacore.OCRText, error) {
+	if len(frame) == 0 || &frame[0] != &c.frame[0] {
+		return nil, errors.New("expected borrowed frame")
+	}
+	return []maacore.OCRText{
+		{Value: "公开招募", Confidence: 1, Rect: [4]int{130, 120, 60, 20}},
+		{Value: "立即招募", Confidence: 1, Rect: [4]int{200, 350, 60, 20}},
+		{Value: "开始招募", Confidence: 1, Rect: [4]int{800, 350, 60, 20}},
+		{Value: "立即招募", Confidence: 1, Rect: [4]int{200, 550, 60, 20}},
+		{Value: "办公室", Confidence: 1, Rect: [4]int{800, 550, 60, 20}},
+	}, nil
+}
+
+func TestRecruitConsumesBorrowedFrame(t *testing.T) {
+	p := executionProfile("Recruit")
+	p.Device["client"] = "Official"
+	p.Tasks[0].Params["times"], p.Tasks[0].Params["recruit_limit"] = 4, 2
+	c := &recruitCore{frame: []byte("board")}
+	err := executePrepared(t.Context(), t.TempDir(), nil, p, Queue, plan.Verification{}, c, time.Now(), nil, nil)
+	if err != nil || len(c.all) != 1 || c.all[0].kind != "Custom" {
+		t.Fatalf("full board should need only RecruitBegin, got %v, %v", c.all, err)
+	}
 }
 
 func TestQueueSuccessRunsCloseGameOnlyAfterCompletion(t *testing.T) {

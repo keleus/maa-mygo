@@ -89,8 +89,17 @@ func (c *Core) Click(ctx context.Context, x, y int32) error {
 	return c.waitCall(ctx, click(c.handle, x, y, 0), "Click")
 }
 
-// Screenshot requests a fresh capture. The cache is only read on success.
+// Screenshot requests a fresh capture and returns a caller-owned frame.
 func (c *Core) Screenshot(ctx context.Context, format string) ([]byte, error) {
+	return c.screenshot(ctx, format, false)
+}
+
+// BorrowScreenshot requests a fresh capture with the lifetime of BorrowCachedFrame.
+func (c *Core) BorrowScreenshot(ctx context.Context, format string) ([]byte, error) {
+	return c.screenshot(ctx, format, true)
+}
+
+func (c *Core) screenshot(ctx context.Context, format string, borrow bool) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -107,12 +116,23 @@ func (c *Core) Screenshot(ctx context.Context, format string) ([]byte, error) {
 	if err := c.waitCall(ctx, capture(c.handle, 0), "Screencap"); err != nil {
 		return nil, err
 	}
-	return c.CachedFrame(format)
+	return c.cachedFrame(format, borrow)
 }
 
 // CachedFrame reads an existing frame without replacing a task's last capture.
-// The caller selects "png" or raw packed "bgr" at the logical preview size.
+// The caller owns the returned "png" or packed "bgr" bytes.
 func (c *Core) CachedFrame(format string) ([]byte, error) {
+	return c.cachedFrame(format, false)
+}
+
+// BorrowCachedFrame reads the same frame into mutable worker storage. Consume
+// it on the owner thread before the next BorrowCachedFrame or BorrowScreenshot
+// call (even one that fails) or Close, including through any copy of this Core.
+func (c *Core) BorrowCachedFrame(format string) ([]byte, error) {
+	return c.cachedFrame(format, true)
+}
+
+func (c *Core) cachedFrame(format string, borrow bool) ([]byte, error) {
 	if err := c.checkIdle(); err != nil {
 		return nil, err
 	}
@@ -132,13 +152,21 @@ func (c *Core) CachedFrame(format string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	buf := make([]byte, capacity)
+	var buf []byte
+	if borrow && len(c.frame) >= capacity {
+		buf = c.frame[:capacity]
+	} else {
+		buf = make([]byte, capacity)
+		if borrow {
+			c.frame = buf
+		}
+	}
 	n := get(c.handle, &buf[0], uint64(capacity))
 	runtime.KeepAlive(buf)
 	if n == 0 || n > uint64(capacity) {
 		return nil, errors.New("读取截图失败")
 	}
-	buf = buf[:n]
+	buf = buf[:n:n]
 	if format == "bgr" {
 		if n != bgrLen {
 			return nil, errors.New("核心返回的 BGR 截图大小不符")

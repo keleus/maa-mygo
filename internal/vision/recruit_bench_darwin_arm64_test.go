@@ -89,7 +89,7 @@ func TestRecruitTiming(t *testing.T) {
 				var states [4]string
 				start := time.Now()
 				if method != "Custom" {
-					png, err := core.CachedFrame("png")
+					png, err := core.BorrowCachedFrame("png")
 					check(err)
 					if method == "Vision" {
 						states = Recruit(ctx, png, "Official")

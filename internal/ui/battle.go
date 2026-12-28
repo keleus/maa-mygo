@@ -271,7 +271,7 @@ func (a *desktop) bookEntry(profileID string, f *form[model.Profile], entry mode
 }
 
 func (a *desktop) builtinDialog(panel ui.Element) {
-	panel.Label("内置作业").Style(s.Width(580), s.Height(490), s.Gap(14))
+	panel.Label("内置作业").Style(dialogWidth(580), s.Height(490), s.Gap(14))
 	query := ui.NewSignal("")
 	ui.Text("内置作业").Style(title)
 	ui.SearchField(query).Placeholder("搜索关卡或作业名称").Label("搜索内置作业").Style(s.Height(34), s.NoShrink(true))

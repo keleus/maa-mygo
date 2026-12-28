@@ -31,7 +31,7 @@ func (a *desktop) chooseStage(value *ui.Signal[string]) {
 }
 
 func (a *desktop) stageDialog(value *ui.Signal[string], panel ui.Element) {
-	panel.Label("选择作战关卡").Style(s.Width(580), s.Height(490), s.Gap(14))
+	panel.Label("选择作战关卡").Style(dialogWidth(580), s.Height(490), s.Gap(14))
 	query, open := ui.NewSignal(""), ui.NewSignal(false)
 	ui.Row().Style(s.NoShrink(true), s.Gap(12)).Children(func() {
 		ui.Text("选择作战关卡").Style(title)
@@ -142,7 +142,7 @@ func (a *desktop) results(doc *document, q *queue) {
 }
 
 func (a *desktop) resultDialog(r *workbench.Result, panel ui.Element) {
-	panel.Label("识别详情").Style(s.Width(620), s.Height(460), s.Gap(14))
+	panel.Label("识别详情").Style(dialogWidth(620), s.Height(460), s.Gap(14))
 	ui.Text(r.Name).Style(title, s.SingleLine(true))
 	ui.ScrollView().Style(flex, s.Padding(14), s.Background(tint), s.Radius(9)).Children(func() {
 		ui.Text(r.Summary).Selectable().Style(s.NoShrink(true))

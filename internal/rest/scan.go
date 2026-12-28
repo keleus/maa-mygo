@@ -46,17 +46,16 @@ func newRGBImage(w, h int) *rgbImage {
 	return &rgbImage{w: w, h: h, pix: make([]byte, w*h*3)}
 }
 
+// frameFromBGR converts the borrowed frame in place. The result has the same
+// lifetime as the input.
 func frameFromBGR(bgr []byte) (*rgbImage, error) {
 	if len(bgr) != frameWidth*frameHeight*3 {
 		return nil, errors.New("宿舍画面尺寸不符")
 	}
-	pix := make([]byte, len(bgr))
 	for i := 0; i < len(bgr); i += 3 {
-		pix[i] = bgr[i+2]
-		pix[i+1] = bgr[i+1]
-		pix[i+2] = bgr[i]
+		bgr[i], bgr[i+2] = bgr[i+2], bgr[i]
 	}
-	return &rgbImage{w: frameWidth, h: frameHeight, pix: pix}, nil
+	return &rgbImage{w: frameWidth, h: frameHeight, pix: bgr}, nil
 }
 
 func (img *rgbImage) pixel(x, y int) (r, g, b byte) {

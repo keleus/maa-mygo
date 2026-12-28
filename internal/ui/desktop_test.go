@@ -264,6 +264,7 @@ func TestProductionRunHistoryAndStop(t *testing.T) {
 	b.status.Busy = true
 	b.status.Title = "定时运行"
 	b.status.Lines = append(slices.Clone(b.status.Lines), "正在执行定时任务")
+	a.statusChanged()
 	tt.Advance(time.Second)
 	if !tt.HasText("正在执行定时任务") || !a.busy() {
 		t.Fatal("background task not shown", tt.Texts())
@@ -271,6 +272,7 @@ func TestProductionRunHistoryAndStop(t *testing.T) {
 	stopped := false
 	a.actions.Stop = func() { stopped = true; b.status.Busy = false }
 	click(t, tt, "停止")
+	a.statusChanged()
 	tt.Advance(time.Second)
 	if !stopped || a.busy() {
 		t.Fatal("did not stop background task")
@@ -282,6 +284,7 @@ func TestClientInstallWaitsForCleanIdleDesktop(t *testing.T) {
 	a, tt := mount(t, b.snapshot(), b.actions())
 	replace(t, tt, "任务别名", "草稿")
 	b.status.CanAutoInstall = true
+	a.statusChanged()
 	tt.Advance(time.Second)
 	if len(b.requests) != 0 || a.autoRequested {
 		t.Fatal("automatic install discarded draft")
@@ -407,6 +410,7 @@ func TestMaintenancePreemptionAndEditingSignal(t *testing.T) {
 	replace(t, tt, "任务别名", "测试队列")
 	b.status.Busy = true
 	b.status.Automatic = true
+	a.statusChanged()
 	tt.Advance(time.Second)
 	if !editing || !tt.HasExactText("停止") {
 		t.Fatal("automatic update not reported")
@@ -414,6 +418,7 @@ func TestMaintenancePreemptionAndEditingSignal(t *testing.T) {
 	click(t, tt, "运行队列")
 	b.status.Busy = false
 	b.status.Automatic = false
+	a.statusChanged()
 	tt.Advance(time.Second)
 	waitForCheck(t, a, tt)
 	b.expect(t, "run ")
@@ -447,6 +452,7 @@ func TestAutoInstallWaitsForCompositionAndCleansUp(t *testing.T) {
 	click(t, tt, "任务别名")
 	tt.Compose("jijian", 6)
 	b.status.CanAutoInstall = true
+	a.statusChanged()
 	tt.Advance(time.Second)
 	if !editing || a.autoRequested || len(b.requests) > 0 {
 		t.Error("IME did not postpone update")
@@ -471,6 +477,7 @@ func TestAutomaticCoreRefreshAndClientAvailability(t *testing.T) {
 	b.status.Automatic = false
 	b.status.CanDownload = true
 	b.status.Client = "发现新版本 2.0"
+	a.statusChanged()
 	tt.Advance(time.Second)
 	if tt.HasText("安装核心并同步资源") || !tt.HasText("发现新版本 2.0") || !tt.HasText("稳定版 · v6.23.5") {
 		t.Fatal("stale update status", tt.Texts())

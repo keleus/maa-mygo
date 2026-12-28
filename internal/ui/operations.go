@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -156,31 +155,85 @@ func (a *desktop) stop() {
 	}
 }
 
-// The service continues to run when the window is hidden. The UI timer only
-// samples the service's in-memory status, and is scoped to this view.
-func (a *desktop) observeStatus(c *ui.Context) {
+// listen belongs to the application, so automatic installs and restarts
+// continue even after a clean resident window has released its renderer.
+func (a *desktop) listen() {
+	changes := a.actions.Changes
+	if changes == nil {
+		return
+	}
+	done := make(chan struct{})
+	mygo.App.OnQuit(func() { close(done) })
+	go func() {
+		for {
+			select {
+			case <-done:
+				return
+			case _, ok := <-changes:
+				if !ok {
+					return
+				}
+				mygo.RunOnMain(a.statusChanged)
+			}
+		}
+	}()
+}
+
+func (a *desktop) statusChanged() {
+	if a.post != nil {
+		a.post(func() { a.readStatus(); a.afterStatus() })
+		return
+	}
+	a.readStatus()
+	now := a.live.Peek()
+	if a.quitting || a.busy() {
+		return
+	}
+	if now.Restart {
+		mygo.App.Quit()
+		return
+	}
+	if !now.CanAutoInstall {
+		a.autoRequested = false
+	}
+	if now.CanAutoInstall && !a.autoRequested && a.actions.Perform != nil {
+		a.autoRequested = true
+		go a.actions.Perform(context.Background(), "install-client", "auto", nil)
+	}
+}
+
+func (a *desktop) readStatus() {
+	if a.actions.Status == nil {
+		return
+	}
+	before, now := a.live.Peek(), a.actions.Status()
+	a.live.Set(now)
+	if a.job.Peek() == nil && !now.Busy && (before.Busy || before.Completed != now.Completed || before.Next != now.Next) {
+		a.refreshing = true
+	}
+}
+
+func (a *desktop) observeStatus(c *ui.Context, dirty *ui.Memo[bool]) {
 	if a.actions.Status == nil && a.actions.Editing == nil {
 		return
 	}
-	var tick func()
-	var cancel func()
-	tick = func() {
-		if a.actions.Editing != nil {
-			a.actions.Editing(a.editing() || c.FocusInOverlay() || c.PopoverMenuOpen())
-		}
-		if a.actions.Status != nil {
-			before := a.live.Peek()
-			now := a.actions.Status()
-			a.live.Set(now)
-			if a.job.Peek() == nil && !now.Busy && (before.Busy || before.Next != now.Next) {
-				a.refreshing = true
+	editing := false
+	// IME and native overlays change during a frame. This hook does not
+	// schedule frames and only publishes transitions.
+	ui.AfterFrame(func() {
+		next := a.composing != nil || a.modal() || dirty.Get() || c.FocusInOverlay() || c.PopoverMenuOpen()
+		if editing != next {
+			editing = next
+			if a.actions.Editing != nil {
+				a.actions.Editing(editing)
 			}
-			a.afterStatus()
+			if !editing {
+				c.Post(a.afterStatus)
+			}
 		}
-		cancel = c.After(500*time.Millisecond, tick)
-	}
-	cancel = c.After(500*time.Millisecond, tick)
-	ui.OnCleanup(func() { cancel() })
+	})
+	// Cover updates between newDesktop and the first frame.
+	c.Post(func() { a.readStatus(); a.afterStatus() })
 }
 
 func (a *desktop) afterStatus() {
@@ -213,6 +266,15 @@ func (a *desktop) afterStatus() {
 		a.refreshing = false
 		a.doc.Set(load(a.actions.Refresh()))
 		a.syncTray()
+	}
+	if a.resident && a.win != nil && !a.quitting && a.tray != nil {
+		// Let the current view callback unwind before detaching its context.
+		w := a.win
+		go mygo.RunOnMain(func() {
+			if a.win == w && a.resident && !a.quitting && a.tray != nil && !a.busy() && !a.editing() {
+				w.Close()
+			}
+		})
 	}
 	if status.CanAutoInstall && !a.autoRequested && a.actions.Perform != nil {
 		a.autoRequested = true

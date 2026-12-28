@@ -23,6 +23,11 @@ var (
 	input       = s.Of(s.Height(34), s.Radius(8), s.Padding(6, 10), s.FontSize(14), s.Background(paper), s.BorderWidth(1), s.BorderColor(s.Palette.Border))
 )
 
+func dialogWidth(width float32) s.Attr {
+	// MyGo centers dialogs inside a padded backdrop.
+	return s.Of(s.Width(width), s.MaxWidth(s.Fill))
+}
+
 func theme(dark bool) *ui.Theme {
 	t := ui.LightTheme().WithAccent(s.Hex("#087c70"))
 	t.Background, t.Surface = s.Hex("#f5f7f9"), s.Hex("#ffffff")

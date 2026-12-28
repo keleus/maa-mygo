@@ -26,7 +26,7 @@ func (a *desktop) preferences(doc *document, q *queue) {
 					s.Background(tint), s.BorderWidth(0), s.Checked(s.Background(soft), s.TextColor(ink))).
 					Checked(selected).Disabled(a.busy).OnClick(func() { doc.current.Set(i) }).Children(func() {
 					ui.Text(p.Name).Style(caption, flex, s.SingleLine(true))
-					ui.Text(fmt.Sprintf("%d 项任务 · %d 个定时", len(doc.queues[i].tasks.Peek()), len(p.Timers))).Style(muted)
+					ui.Text(fmt.Sprintf("%d 项任务 · %d 个定时", doc.queues[i].taskCount(), len(p.Timers))).Style(muted)
 					if selected {
 						ui.Text("当前").Style(muted, s.TextColor(ink))
 					}
@@ -122,7 +122,7 @@ func (a *desktop) editProfile(action string) {
 }
 
 func (a *desktop) profileDialog(d *profileDialog, panel ui.Element) {
-	panel.Label(d.title).Style(s.Width(440), s.Gap(16))
+	panel.Label(d.title).Style(dialogWidth(440), s.Gap(16))
 	ui.Text(d.title).Style(title)
 	ui.Text(d.description).Style(muted)
 	commit := func() {

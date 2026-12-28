@@ -393,3 +393,63 @@ func TestFrameValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestBorrowedAndOwnedFrames(t *testing.T) {
+	c := fakeCore(t)
+	alias := *c
+	c.api.capture = func() (captureFunc, error) {
+		return func(uintptr, uint8) int32 {
+			emit(c, 4, `{"async_call_id":1,"what":"Screencap","details":{"ret":true}}`)
+			return 1
+		}, nil
+	}
+	png := pngEnvelope(256)
+	bgr := make([]byte, bgrLen)
+	bgr[0] = 7
+	c.api.getPNG, c.api.getBGR = frameSource(png), frameSource(bgr)
+	cached, err := c.CachedFrame("png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh, err := c.Screenshot(t.Context(), "bgr")
+	if err != nil || c.frame != nil {
+		t.Fatalf("owned read created scratch storage: %v", err)
+	}
+
+	first, err := c.BorrowCachedFrame("bgr")
+	if err != nil || len(first) != bgrLen || len(c.frame) != bgrLen {
+		t.Fatalf("first BGR read: %d, %v", len(first), err)
+	}
+	first[0] = 42
+	large, err := alias.BorrowScreenshot(t.Context(), "png")
+	if err != nil || !slices.Equal(large, png) || cap(large) != len(png) || len(c.frame) != pngCap {
+		t.Fatalf("PNG growth: %d, %v", len(large), err)
+	}
+	start := &large[0]
+	bgr[0] = 19
+	next, err := c.BorrowCachedFrame("bgr")
+	if err != nil || len(next) != bgrLen || cap(next) != bgrLen || &next[0] != start || next[0] != 19 {
+		t.Fatalf("BGR reuse: %d, %v", len(next), err)
+	}
+	c.api.getPNG = frameSource(pngEnvelope(64))
+	short, err := c.BorrowCachedFrame("png")
+	if err != nil || len(short) != 64 || cap(short) != 64 || &short[0] != start {
+		t.Fatalf("short PNG reuse: %d, %v", len(short), err)
+	}
+	c.api.getPNG = frameSource([]byte("bad"))
+	if stale, err := c.BorrowCachedFrame("png"); err == nil || stale != nil {
+		t.Fatal("invalid PNG exposed stale pixels")
+	}
+	c.api.running = func(uintptr) uint8 { return 1 }
+	if stale, err := c.BorrowCachedFrame("bgr"); err == nil || stale != nil {
+		t.Fatal("read during active task")
+	}
+	c.api.running = func(uintptr) uint8 { return 0 }
+	alias.Close()
+	if _, err := c.BorrowCachedFrame("png"); !errors.Is(err, errClosed) || c.frame != nil {
+		t.Fatal("close did not release borrowed storage", err)
+	}
+	if !slices.Equal(cached, png) || len(fresh) != bgrLen || fresh[0] != 7 {
+		t.Fatal("caller-owned frame overwritten")
+	}
+}

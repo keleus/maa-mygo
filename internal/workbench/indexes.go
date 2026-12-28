@@ -25,8 +25,26 @@ import (
 type indexes struct {
 	mu      sync.Mutex
 	active  store.Runtime
+	used    time.Time
 	stages  *calendar.Catalog
 	library []builtinRow
+}
+
+func (idx *indexes) clear() {
+	idx.mu.Lock()
+	defer idx.mu.Unlock()
+	idx.stages, idx.library = nil, nil
+}
+
+func (idx *indexes) expire(now time.Time) {
+	// Don't delay a scheduled job behind a large library scan.
+	if !idx.mu.TryLock() {
+		return
+	}
+	defer idx.mu.Unlock()
+	if now.Sub(idx.used) >= 5*time.Minute {
+		idx.stages, idx.library = nil, nil
+	}
 }
 
 type builtinRow struct {
@@ -47,6 +65,7 @@ func activeResources(home string) (store.Runtime, []string) {
 }
 
 func (idx *indexes) resources(home string) []string {
+	idx.used = time.Now()
 	rt, layers := activeResources(home)
 	if !reflect.DeepEqual(rt, idx.active) {
 		idx.active, idx.stages, idx.library = rt, nil, nil

@@ -1,0 +1,165 @@
+package ui
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/apptest"
+	"github.com/keleus/maa-mygo/internal/model"
+	"github.com/keleus/maa-mygo/internal/workbench"
+)
+
+func TestDraftLazyProfilesAndTasks(t *testing.T) {
+	b := newService()
+	b.settings.Profiles = append(b.settings.Profiles, model.Default().Profiles[0], model.Default().Profiles[0])
+	doc := load(b.snapshot())
+	if len(doc.settings.profiles) != 1 || doc.queues[1].tasks != nil || doc.queues[1].taskCount() != 7 {
+		t.Fatal("unused profile initialized")
+	}
+	q := doc.queue()
+	if q.tasks.Peek()[2].fields != nil {
+		t.Fatal("unopened recruit inspector initialized")
+	}
+	doc.current.Set(1)
+	q = doc.queue()
+	q.selected.Set(q.tasks.Peek()[2].task.ID)
+	q.current().fields["times"].value.Set("4")
+	doc.settings.profiles[q.profile.ID].text["address"].Set("unsaved")
+	doc.current.Set(0)
+	out, err := doc.snapshot(nil)
+	if err != nil || !doc.changed() || len(out.Profiles[2].Tasks) != 7 || doc.queues[2].tasks != nil {
+		t.Fatal("lost unvisited tasks", err)
+	}
+	doc.current.Set(1)
+	if doc.queue().current().fields["times"].text() != "4" || doc.settings.profiles[q.profile.ID].text["address"].Peek() != "unsaved" {
+		t.Fatal("lost edits")
+	}
+}
+
+func TestCleanResidentCloseAndRestore(t *testing.T) {
+	apptest.Reset()
+	mygo.RunOnMain(func() {
+		b := newService()
+		actions := b.actions()
+		trimmed := 0
+		actions.TrimCaches = func() { trimmed++ }
+		a := newDesktop(b.snapshot(), actions)
+		a.tray = &mygo.Tray{}
+		w := a.open()
+		defer w.Destroy()
+		if _, err := w.CapturePage(); err != nil {
+			t.Error(err)
+			return
+		}
+		q := a.doc.Peek().queue()
+		q.selected.Set(q.tasks.Peek()[1].task.ID)
+		q.current().name.Set("draft")
+		w.Close()
+		if w.IsDestroyed() || trimmed != 0 {
+			t.Error("disposed a live draft")
+			return
+		}
+		q.current().name.Set(q.current().task.Name)
+		w.Close()
+		if !w.IsDestroyed() || a.win != nil || a.post != nil || trimmed != 1 {
+			t.Error("clean renderer retained")
+			return
+		}
+		a.resident = false
+		next := a.open()
+		defer next.Destroy()
+		if _, err := next.CapturePage(); err != nil || a.doc.Peek().queue().current() != q.current() {
+			t.Error("reopen lost selection", err)
+		}
+	})
+}
+
+func TestNotifiedDesktopDoesNotPoll(t *testing.T) {
+	b := newService()
+	actions := b.actions()
+	calls := 0
+	actions.Status = func() workbench.Status { calls++; return b.status }
+	actions.Changes = make(chan struct{}, 1)
+	a, tt := mount(t, b.snapshot(), actions)
+	tt.Frame()
+	base := calls
+	tt.Advance(time.Minute)
+	if calls != base {
+		t.Fatalf("idle polls %d", calls-base)
+	}
+	b.status.Completed++
+	b.ready = false
+	a.statusChanged()
+	tt.Frame()
+	if a.doc.Peek().base.CoreReady {
+		t.Fatal("missed short operation")
+	}
+}
+
+func TestResidentServiceEvents(t *testing.T) {
+	apptest.Reset()
+	changes := make(chan struct{}, 1)
+	defer close(changes)
+	installed := make(chan string, 2)
+	var a *desktop
+	b := newService()
+	mygo.RunOnMain(func() {
+		actions := b.actions()
+		actions.Changes = changes
+		actions.Perform = func(_ context.Context, action, arg string, _ func(string)) error {
+			installed <- action + " " + arg
+			return nil
+		}
+		a = newDesktop(b.snapshot(), actions)
+		a.listen()
+		b.status.Busy = true
+		a.tray = &mygo.Tray{}
+		a.open()
+		if _, err := a.win.CapturePage(); err != nil {
+			t.Error(err)
+		}
+		a.readStatus()
+		a.win.Close()
+		if a.win == nil {
+			t.Error("detached busy window")
+		}
+		b.status.Busy = false
+		b.status.Completed++
+		changes <- struct{}{}
+	})
+	defer mygo.RunOnMain(func() {
+		if a.win != nil {
+			a.win.Destroy()
+		}
+	})
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		disposed := false
+		mygo.RunOnMain(func() { disposed = a.win == nil })
+		if disposed {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("renderer was not released after completion")
+		}
+		time.Sleep(time.Millisecond * 5)
+	}
+	mygo.RunOnMain(func() {
+		b.status.CanAutoInstall = true
+		changes <- struct{}{}
+	})
+	select {
+	case v := <-installed:
+		if v != "install-client auto" {
+			t.Fatal(v)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("resident update lost")
+	}
+	mygo.RunOnMain(func() { a.statusChanged() })
+	if len(installed) != 0 {
+		t.Fatal("repeated automatic install")
+	}
+}

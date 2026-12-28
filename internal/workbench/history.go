@@ -16,9 +16,11 @@ import (
 const maxHistory = 2 << 20
 
 type history struct {
-	mu    sync.Mutex
-	path  string
-	items []string
+	mu        sync.Mutex
+	path      string
+	items     []string
+	published []string
+	notify    func()
 }
 
 func (h *history) load(home string) {
@@ -27,7 +29,7 @@ func (h *history) load(home string) {
 		rows := strings.Split(strings.TrimSuffix(string(b), "\n"), "\n")
 		for _, line := range rows[max(0, len(rows)-500):] {
 			if strings.Contains(line, "\t") {
-				h.items = append(h.items, line)
+				h.items = append(h.items, strings.Clone(line))
 			}
 		}
 	}
@@ -36,11 +38,23 @@ func (h *history) load(home string) {
 func (h *history) lines() []string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return slices.Clone(h.items)
+	if h.published == nil {
+		h.published = slices.Clone(h.items)
+	}
+	return h.published
+}
+
+var flattenLine = strings.NewReplacer("\n", " ", "\r", " ", "\t", " ")
+
+func (h *history) invalidate() {
+	h.published = nil
+	if h.notify != nil {
+		h.notify()
+	}
 }
 
 func (h *history) record(text string) {
-	text = strings.NewReplacer("\n", " ", "\r", " ", "\t", " ").Replace(strings.TrimSpace(text))
+	text = flattenLine.Replace(strings.TrimSpace(text))
 	if text == "" {
 		return
 	}
@@ -49,7 +63,9 @@ func (h *history) record(text string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.items = append(h.items, line)
+	h.invalidate()
 	if len(h.items) > 500 {
+		h.items[0] = ""
 		h.items = h.items[len(h.items)-500:]
 	}
 	info, err := os.Lstat(h.path)
@@ -82,5 +98,6 @@ func (h *history) clear() error {
 		}
 	}
 	h.items = nil
+	h.invalidate()
 	return nil
 }

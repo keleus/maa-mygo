@@ -49,11 +49,15 @@ type Actions struct {
 	Perform   func(ctx context.Context, action, argument string, log func(string)) error
 	Refresh   func() Snapshot
 	Status    func() Status
-	Stop      func()
-	Editing   func(bool)
-	Results   func() ([]Result, error)
-	Stages    func(query string, openOnly bool) []Stage
-	Builtins  func(query string) []Result
+	// Changes coalesces updates for the single desktop. Read Status for the latest value.
+	Changes    <-chan struct{}
+	Resume     func()
+	TrimCaches func()
+	Stop       func()
+	Editing    func(bool)
+	Results    func() ([]Result, error)
+	Stages     func(query string, openOnly bool) []Stage
+	Builtins   func(query string) []Result
 }
 
 type Result struct{ Name, Summary, Path string }
@@ -67,7 +71,8 @@ type Status struct {
 	Automatic      bool
 	Busy           bool
 	Title          string
-	Lines          []string
+	Lines          []string // immutable snapshot, shared until the next journal change
+	Completed      uint64   // detect jobs that started and finished between UI updates
 	Next           string
 	Client         string
 	CanDownload    bool

@@ -148,7 +148,16 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--integration", action="store_true", help="run Mac-only integration tests after unit checks")
     parser.add_argument("--ui", action="store_true", help="only run headless desktop tests")
+    parser.add_argument("--bench", action="store_true", help="measure local editing, idle service and frame allocations")
     args = parser.parse_args()
+    if args.bench:
+        with isolated_test(runtime=False) as (_, env):
+            subprocess.run(["go", "test", "-tags=mygo_nowebview", "-run=^$", "-count=5",
+                            "-bench=^Benchmark(LoadDraft|IdleStatus|IdleTick|WorkerFrame|FrameFromBGR)$",
+                            "-benchmem", "-benchtime=300ms", "./internal/ui", "./internal/workbench",
+                            "./internal/maacore", "./internal/rest"], cwd=ROOT, check=True,
+                           env={**env, **go_environment()})
+        sys.exit(0)
     if args.ui:
         with isolated_test(runtime=False) as (_, env):
             subprocess.run(["go", "test", "-tags=mygo_nowebview", "-count=1", "./internal/ui", "./internal/workbench"], cwd=ROOT, env={**env, **go_environment()}, check=True)

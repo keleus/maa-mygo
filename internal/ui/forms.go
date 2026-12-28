@@ -10,7 +10,15 @@ import (
 )
 
 func settingsPanel(name string, controls, body func()) {
-	ui.Column().Style(flex, s.Basis(0), panel).Children(func() {
+	// pageContent rebuilds at compactWidth and owns scrolling in compact mode.
+	compact := ui.Current().Size().Peek().Width < compactWidth
+	box := ui.Column().Style(panel)
+	if compact {
+		box.Style(s.NoShrink(true))
+	} else {
+		box.Style(flex, s.Basis(0))
+	}
+	box.Children(func() {
 		ui.Row().Style(panelHead).Children(func() {
 			ui.Text(name).Style(title, s.SingleLine(true))
 			if controls != nil {
@@ -18,7 +26,11 @@ func settingsPanel(name string, controls, body func()) {
 				controls()
 			}
 		})
-		ui.ScrollView().Style(flex, s.Padding(18, 20), s.Gap(16)).Children(body)
+		if compact {
+			ui.Column().Style(s.Padding(16, 14), s.Gap(16)).Children(body)
+		} else {
+			ui.ScrollView().Style(flex, s.Padding(18, 20), s.Gap(16)).Children(body)
+		}
 	})
 }
 

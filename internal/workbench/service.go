@@ -27,6 +27,7 @@ type service struct {
 	ctx     context.Context
 	cancel  context.CancelFunc
 	wake    chan struct{}
+	changes chan struct{}
 	wg      sync.WaitGroup
 	journal history
 	catalog indexes
@@ -65,6 +66,8 @@ func newService(home string, file *store.SettingsFile, settings *model.Settings,
 		return runner.Verify(ctx, rt, p, log)
 	}
 	s := &service{editor: c, runner: runner, ctx: ctx, cancel: cancel, wake: make(chan struct{}, 1), maintenance: make(maintenance), update: update.Run}
+	s.changes = make(chan struct{}, 1)
+	s.journal.notify = s.notify
 	s.performRun = s.execute
 	s.journal.load(home)
 	s.status.Client = "MaaMyGO v" + client.Version
@@ -96,7 +99,21 @@ func Start(home string, file *store.SettingsFile, settings *model.Settings, runn
 	a.Perform = s.perform
 	a.Stop = s.stop
 	a.Status = s.snapshot
-	a.Editing = func(editing bool) { s.mu.Lock(); s.editing = editing; s.mu.Unlock() }
+	a.Changes = s.changes
+	a.Resume = s.signal
+	a.TrimCaches = s.catalog.clear
+	a.Editing = func(editing bool) {
+		s.mu.Lock()
+		changed := s.editing != editing
+		s.editing = editing
+		s.mu.Unlock()
+		if changed {
+			s.notify()
+			if !editing {
+				s.signal()
+			}
+		}
+	}
 	a.Results = s.results
 	a.Stages = s.stages
 	a.Builtins = s.builtins
@@ -105,6 +122,14 @@ func Start(home string, file *store.SettingsFile, settings *model.Settings, runn
 		go s.loop()
 	}
 	return view, a, s.close
+}
+
+// Never block a worker or acquire another lock while publishing a change.
+func (s *service) notify() {
+	select {
+	case s.changes <- struct{}{}:
+	default:
+	}
 }
 
 func (s *service) signal() {
@@ -164,6 +189,7 @@ func (s *service) beginLocked(parent context.Context, name string, automatic boo
 	op := &operation{name: name, automatic: automatic, ctx: ctx, cancel: cancel, done: make(chan struct{})}
 	s.active = op
 	s.status.Title = labels[name]
+	s.notify()
 	s.wg.Add(1)
 	return op
 }
@@ -190,6 +216,8 @@ func (s *service) finish(op *operation, err error) {
 	}
 	s.status.Title = title
 	s.active = nil
+	s.status.Completed++
+	s.notify()
 	close(op.done)
 	s.mu.Unlock()
 	s.signal()

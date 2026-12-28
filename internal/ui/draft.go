@@ -72,9 +72,21 @@ func newDraft(task workbench.Task, kind workbench.Kind) *taskDraft {
 	d := &taskDraft{
 		task: task, kind: kind, name: ui.NewSignal(task.Name), enabled: ui.NewSignal(task.Enabled), days: ui.NewSignal(task.Days),
 		tab: ui.NewSignal(0), rawMode: ui.NewSignal(false), raw: ui.NewSignal(""),
-		fields: make(map[string]*parameter),
 	}
+	// Fight summaries use the stage and count even outside the inspector.
+	if task.Kind == "Fight" {
+		d.prepareFields()
+	}
+	return d
+}
+
+func (d *taskDraft) prepareFields() {
+	if d.fields != nil {
+		return
+	}
+	task := d.task
 	spec, _ := catalog.Lookup(task.Kind)
+	d.fields = make(map[string]*parameter, len(spec.Fields))
 	for _, f := range spec.Fields {
 		text := catalog.Display(f, task.Params[f.Key])
 		p := &parameter{spec: f, initial: text}
@@ -88,7 +100,6 @@ func newDraft(task workbench.Task, kind workbench.Kind) *taskDraft {
 			d.other = append(d.other, p)
 		}
 	}
-	return d
 }
 
 func (d *taskDraft) title() string {
@@ -131,6 +142,9 @@ func (d *taskDraft) params() (map[string]any, error) {
 	p := maps.Clone(d.task.Params)
 	if p == nil {
 		p = make(map[string]any)
+	}
+	if d.fields == nil {
+		return p, nil
 	}
 	fight := d.task.Kind == "Fight"
 	spec, _ := catalog.Lookup(d.task.Kind)
@@ -212,13 +226,26 @@ func (q *queue) current() *taskDraft {
 	id := q.selected.Get()
 	for _, d := range q.tasks.Get() {
 		if d.task.ID == id {
+			d.prepareFields()
 			return d
 		}
 	}
 	return nil
 }
 
+func (q *queue) taskCount() int {
+	if q.tasks == nil {
+		return len(q.profile.Tasks)
+	}
+	return len(q.tasks.Peek())
+}
+
 func (q *queue) changed() bool {
+	if q.tasks == nil {
+		return false
+	}
+	// Track selection so the dirty memo subscribes to newly opened fields.
+	q.current()
 	tasks := q.tasks.Get()
 	if len(tasks) != len(q.profile.Tasks) {
 		return true
@@ -245,19 +272,11 @@ func load(snapshot workbench.Snapshot) *document {
 		index = 0
 	}
 	doc := &document{base: snapshot, settings: newSettingsDraft(snapshot.Settings), current: ui.NewSignal(index), dark: ui.NewSignal(snapshot.Dark)}
+	doc.queues = make([]*queue, len(snapshot.Profiles))
 	for i, p := range snapshot.Profiles {
-		tasks := make([]*taskDraft, 0, len(p.Tasks))
-		selected := ""
-		for _, task := range p.Tasks {
-			tasks = append(tasks, newDraft(task, doc.kind(task.Kind)))
-			if selected == "" || (i == index && task.ID == snapshot.TaskID) {
-				selected = task.ID
-			}
-		}
-		doc.queues = append(doc.queues, &queue{
-			profile: p, tasks: ui.NewSignalFunc(tasks, slices.Equal), selected: ui.NewSignal(selected),
-		})
+		doc.queues[i] = &queue{profile: p}
 	}
+	doc.queue()
 	return doc
 }
 
@@ -274,7 +293,26 @@ func (doc *document) queue() *queue {
 	if len(doc.queues) == 0 {
 		return nil
 	}
-	return doc.queues[doc.current.Get()]
+	i := doc.current.Get()
+	q := doc.queues[i]
+	if q.tasks == nil {
+		tasks := make([]*taskDraft, 0, len(q.profile.Tasks))
+		selected := ""
+		for _, task := range q.profile.Tasks {
+			tasks = append(tasks, newDraft(task, doc.kind(task.Kind)))
+			if selected == "" || i == doc.base.Selected && task.ID == doc.base.TaskID {
+				selected = task.ID
+			}
+		}
+		q.tasks = ui.NewSignalFunc(tasks, slices.Equal)
+		q.selected = ui.NewSignal(selected)
+	}
+	if d := doc.settings; d != nil && d.profiles[q.profile.ID] == nil {
+		if p, err := profileByID(doc.base.Settings, q.profile.ID); err == nil {
+			d.profiles[p.ID] = newProfileForm(*p)
+		}
+	}
+	return q
 }
 
 func (doc *document) changed() bool {
@@ -302,6 +340,9 @@ func (doc *document) snapshot(target *string) (workbench.Snapshot, error) {
 	}
 	out.Profiles = slices.Clone(out.Profiles)
 	for i, q := range doc.queues {
+		if q.tasks == nil {
+			continue
+		}
 		tasks := make([]workbench.Task, 0, len(q.tasks.Peek()))
 		for _, d := range q.tasks.Peek() {
 			task := d.task

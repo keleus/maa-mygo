@@ -8,6 +8,7 @@ import (
 )
 
 type Evaluator interface {
+	// The image may be a borrowed worker frame. Do not retain it after return.
 	EvalOCR(context.Context, []byte) ([]maacore.OCRText, error)
 }
 

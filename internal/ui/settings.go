@@ -91,11 +91,7 @@ func newSettingsDraft(s *model.Settings) *settingsDraft {
 	f.string("channel", s.CoreChannel, func(s *model.Settings, v string) { s.CoreChannel = v })
 	f.number("hours", "检查间隔", s.UpdateHours, func(s *model.Settings, v uint32) { s.UpdateHours = v })
 	f.number("lead", "提前检查时间", s.UpdateLeadMinutes, func(s *model.Settings, v uint32) { s.UpdateLeadMinutes = v })
-	d := &settingsDraft{global: f, profiles: make(map[string]*form[model.Profile])}
-	for _, p := range s.Profiles {
-		d.profiles[p.ID] = newProfileForm(p)
-	}
-	return d
+	return &settingsDraft{global: f, profiles: make(map[string]*form[model.Profile])}
 }
 
 func newProfileForm(p model.Profile) *form[model.Profile] {

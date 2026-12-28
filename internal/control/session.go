@@ -25,7 +25,7 @@ type controller interface {
 	SetParams(int32, map[string]any) error
 	Start() error
 	Stop() error
-	Screenshot(context.Context, string) ([]byte, error)
+	BorrowScreenshot(context.Context, string) ([]byte, error)
 	Click(context.Context, int32, int32) error
 }
 
@@ -257,7 +257,7 @@ func (s *session) saveFrame(ctx context.Context, path string) error {
 		return err
 	}
 	defer os.Remove(f.Name())
-	data, err := s.core.Screenshot(ctx, extension[1:])
+	data, err := s.core.BorrowScreenshot(ctx, extension[1:])
 	if err == nil {
 		_, err = f.Write(data)
 	}

@@ -42,7 +42,13 @@ func (a *desktop) showWindow() {
 	if os.Getenv("MAA_MAC_TEST") == "1" {
 		return
 	}
+	a.resident = false
 	if a.win == nil {
+		a.readStatus()
+		if a.refreshing && a.actions.Refresh != nil {
+			a.doc.Set(load(a.actions.Refresh()))
+			a.refreshing = false
+		}
 		a.open()
 		return
 	}
@@ -66,18 +72,33 @@ func (a *desktop) shortcutActions() {
 func (a *desktop) menuItem(label, key string, fn func()) *mygo.MenuItem {
 	return &mygo.MenuItem{Label: label, Accelerator: key, Click: func(*mygo.MenuItem, *mygo.Window) {
 		a.showWindow()
-		if a.post != nil {
-			a.post(func() {
-				if !a.modal() {
-					fn()
-				}
-			})
+		dispatch := func() {
+			if a.post != nil {
+				a.post(func() {
+					if !a.modal() {
+						fn()
+					}
+				})
+			}
+		}
+		if a.win != nil && a.post == nil {
+			a.win.OnReadyToShow(dispatch)
+		} else {
+			dispatch()
 		}
 	}}
 }
 
 func (a *desktop) installMenus() {
-	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) { a.quitting = true })
+	mygo.App.OnBeforeQuit(func(e *mygo.QuitEvent) {
+		a.quitting = true
+		if a.win == nil && !e.SessionEnding {
+			a.readStatus()
+			if a.busy() {
+				a.showWindow()
+			} // Reuse the normal stop confirmation.
+		}
+	})
 	mygo.App.OnQuitCanceled(func() { a.quitting = false })
 	mygo.App.OnActivate(func(visible bool) {
 		if !visible && !a.quitting {
@@ -115,6 +136,8 @@ func (a *desktop) syncTray() {
 	if settings == nil || !settings.MenuBar {
 		if a.tray != nil {
 			a.tray.Destroy()
+			a.unpin()
+			a.unpin = nil
 			a.tray = nil
 		}
 		return
@@ -130,6 +153,7 @@ func (a *desktop) syncTray() {
 		return
 	}
 	a.tray = tray
+	a.unpin = mygo.App.OnWindowAllClosed(func() {})
 	tray.OnMenuWillOpen(func() { tray.SetMenu(a.trayMenu()) })
 }
 
@@ -199,7 +223,7 @@ func (a *desktop) dialogs() {
 			a.stop()
 		}})
 	ui.DialogFor(a.question, func(q *question, panel ui.Element) {
-		panel.Label(q.title).Style(s.Width(420), s.Gap(16))
+		panel.Label(q.title).Style(dialogWidth(420), s.Gap(16))
 		ui.Text(q.title).Style(title)
 		ui.Text(q.description).Style(s.TextColor(s.Palette.TextMuted))
 		ui.Row().Style(s.Justify(s.End), s.Gap(10)).Children(func() {

@@ -123,7 +123,7 @@ func (c *fakeController) Next(ctx context.Context) (maacore.Event, error) {
 func (c *fakeController) Running() bool                             { return c.running }
 func (c *fakeController) Stop() error                               { c.stops++; c.running = false; return nil }
 func (c *fakeController) Click(context.Context, int32, int32) error { c.taps++; return nil }
-func (c *fakeController) Screenshot(_ context.Context, format string) ([]byte, error) {
+func (c *fakeController) BorrowScreenshot(_ context.Context, format string) ([]byte, error) {
 	return c.capture(format)
 }
 

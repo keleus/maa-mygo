@@ -50,7 +50,7 @@ type controller interface {
 	Start() error
 	Stop() error
 	BackToHome() error
-	CachedFrame(string) ([]byte, error)
+	BorrowCachedFrame(string) ([]byte, error)
 	Click(context.Context, int32, int32) error
 }
 
@@ -266,7 +266,7 @@ func (q *queueRun) runRecruit(source model.Task) error {
 		return err
 	}
 	var states [4]string
-	if png, err := q.core.CachedFrame("png"); err == nil {
+	if png, err := q.core.BorrowCachedFrame("png"); err == nil {
 		client, _ := q.profile.Device["client"].(string)
 		ocr, _ := q.core.(vision.Evaluator)
 		states = vision.CoreRecruit(q.ctx, ocr, png, client)
@@ -451,7 +451,7 @@ func (d restDevice) EvalOCR(ctx context.Context, png []byte) ([]maacore.OCRText,
 	return ocr.EvalOCR(ctx, png)
 }
 
-func (d restDevice) Frame() ([]byte, error) { return d.q.core.CachedFrame("bgr") }
+func (d restDevice) BorrowBGR() ([]byte, error) { return d.q.core.BorrowCachedFrame("bgr") }
 
 func (d restDevice) Click(x, y int32) error { return d.q.core.Click(d.q.ctx, x, y) }
 

@@ -28,12 +28,21 @@ func (a *desktop) empty(doc *document, q *queue) {
 	})
 }
 
-func (a *desktop) inspector(doc *document, q *queue, d *taskDraft) {
+func (a *desktop) inspector(doc *document, q *queue, d *taskDraft, editing *ui.Signal[bool]) {
 	index := ui.NewMemo(func() int { return slices.Index(q.tasks.Get(), d) })
-	ui.Row().Style(panelHead).Children(func() {
-		ui.Text(d.kind.Name).Style(title, s.SingleLine(true))
-		ui.Text(d.task.Kind).Style(muted, s.SingleLine(true))
-		ui.Spacer()
+	head := ui.Row().Style(panelHead)
+	if editing != nil {
+		head.Style(s.Padding(0, 9), s.Height(52), s.Gap(4))
+	}
+	head.Children(func() {
+		if editing != nil {
+			ui.Button("返回").Label("返回队列").Style(smallButton).OnClick(func() { editing.Set(false) })
+			ui.Text(d.kind.Name).Style(caption, flex, s.SingleLine(true)).Tooltip(d.task.Kind)
+		} else {
+			ui.Text(d.kind.Name).Style(title, s.SingleLine(true))
+			ui.Text(d.task.Kind).Style(muted, s.SingleLine(true))
+			ui.Spacer()
+		}
 		a.weekdays(d)
 		iconButton("上移任务", up, func() {
 			i := index.Peek()
@@ -76,7 +85,11 @@ func (a *desktop) inspector(doc *document, q *queue, d *taskDraft) {
 					a.parameters(d.other)
 					return
 				}
-				for pair := range slices.Chunk(fightKeys, 2) {
+				columns := 2
+				if editing != nil {
+					columns = 1
+				}
+				for pair := range slices.Chunk(fightKeys, columns) {
 					ui.Row().Style(s.Gap(18), s.Align(s.Start)).Children(func() {
 						for _, key := range pair {
 							a.field(d.fields[key], true)
@@ -86,13 +99,19 @@ func (a *desktop) inspector(doc *document, q *queue, d *taskDraft) {
 			})
 		})
 	})
-	ui.Row().Style(panelFoot).Children(func() {
+	foot := ui.Row().Style(panelFoot)
+	button := smallButton
+	if editing != nil {
+		foot.Style(s.Padding(0, 8), s.Gap(4))
+		button = s.Of(smallButton, s.Padding(0, 5), s.Height(32))
+	}
+	foot.Children(func() {
 		ui.Button(func() string {
 			if d.rawMode.Get() {
 				return "返回表单"
 			}
 			return "编辑 JSON"
-		}).Style(smallButton).Disabled(a.busy).OnClick(func() {
+		}).Style(button).Disabled(a.busy).OnClick(func() {
 			if err := q.switchMode(d); err != nil {
 				a.fail(err)
 			} else {
@@ -102,10 +121,10 @@ func (a *desktop) inspector(doc *document, q *queue, d *taskDraft) {
 		ui.Spacer()
 		if a.actions.Perform != nil {
 			runBlocked := func() bool { return a.queueBlocked() || !doc.base.CoreReady }
-			ui.Button("只运行此项").Style(smallButton).Disabled(runBlocked).OnClick(func() { a.runQueue("run-one", d.task.ID) })
-			ui.Button("从此项运行").Style(smallButton).Disabled(runBlocked).OnClick(func() { a.runQueue("run-from", d.task.ID) })
+			ui.Button("只运行此项").Style(button).Disabled(runBlocked).OnClick(func() { a.runQueue("run-one", d.task.ID) })
+			ui.Button("从此项运行").Style(button).Disabled(runBlocked).OnClick(func() { a.runQueue("run-from", d.task.ID) })
 		}
-		ui.Button("只验证此项").Style(smallButton, s.TextColor(ink)).Disabled(func() bool {
+		ui.Button("只验证此项").Style(button, s.TextColor(ink)).Disabled(func() bool {
 			return a.busy() || !doc.base.CoreReady || a.actions.Verify == nil
 		}).OnClick(func() { a.verify(d.task.ID) })
 	})

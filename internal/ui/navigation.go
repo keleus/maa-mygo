@@ -12,7 +12,8 @@ import (
 func (a *desktop) view() {
 	c := ui.Current()
 	a.post = c.Post
-	a.observeStatus(c)
+	dirty := ui.NewMemo(func() bool { return a.doc.Get().changed() })
+	a.observeStatus(c, dirty)
 	ui.OnCleanup(func() {
 		if job := a.job.Peek(); job != nil {
 			job.cancel()
@@ -26,66 +27,122 @@ func (a *desktop) view() {
 		a.closeAfterStop = false
 	})
 	a.shortcutActions()
+	// Saving replaces the document. Keep the compact editor open across saves
+	// and resizes, and start at the list when switching profiles.
+	editing := ui.NewSignal(false)
+	ui.Watch(func() int { return a.doc.Get().current.Get() }, func(next, prev int) {
+		if next != prev {
+			editing.Set(false)
+		}
+	})
 	ui.DynamicOn(a.doc.Get, func(doc *document) {
 		ui.Watch(doc.dark.Get, func(dark, _ bool) { c.SetTheme(theme(dark)) })
-		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Palette.Background)).Children(func() {
-			a.header(doc)
-			if doc.settings != nil {
-				a.navigation()
-			}
-			ui.DynamicOn(doc.queue, func(q *queue) {
-				if q == nil {
-					ui.Column().Style(flex, s.Align(s.Center), s.Justify(s.Center), s.Gap(8)).Children(func() {
-						ui.Text("没有可用的配置").Style(title)
-						ui.Button("新建配置").Disabled(a.actions.Configure == nil).OnClick(func() { a.editProfile("new") })
-					})
-					return
+		size := c.Size()
+		// Keep controls mounted through resizes within each layout.
+		ui.DynamicOn(func() bool { return size.Get().Width < compactWidth }, func(compact bool) {
+			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Palette.Background)).Children(func() {
+				a.header(doc, compact, dirty)
+				if doc.settings != nil && !compact {
+					a.navigation()
 				}
-				ui.DynamicOn(a.page.Get, func(where page) {
-					ui.Row().Style(flex, s.Align(s.Stretch), s.Gap(16), s.Padding(0, 20)).Children(func() {
-						if doc.settings != nil {
-							switch where {
-							case battlePage:
-								a.battle(doc, q)
-								return
-							case resultsPage:
-								a.results(doc, q)
-								return
-							case timersPage:
-								a.timers(doc, q)
-								return
-							case historyPage:
-								a.history()
-								return
-							case devicePage:
-								a.device(doc, q)
-								return
-							case preferencesPage:
-								a.preferences(doc, q)
-								return
-							case updatesPage:
-								a.updates(doc)
-								return
-							}
-						}
-						a.list(doc, q)
-						ui.Column().Style(flex, panel).Children(func() {
-							ui.DynamicOn(q.current, func(d *taskDraft) {
-								if d == nil {
-									a.empty(doc, q)
-								} else {
-									a.inspector(doc, q, d)
-								}
-							})
+				ui.DynamicOn(doc.queue, func(q *queue) {
+					if q == nil {
+						ui.Column().Style(flex, s.Align(s.Center), s.Justify(s.Center), s.Gap(8)).Children(func() {
+							ui.Text("没有可用的配置").Style(title)
+							ui.Button("新建配置").Disabled(a.actions.Configure == nil).OnClick(func() { a.editProfile("new") })
 						})
+						return
+					}
+					ui.DynamicOn(a.page.Get, func(where page) {
+						a.pageContent(doc, q, where, compact, editing)
 					})
 				})
+				a.footer(doc, compact)
 			})
-			a.footer(doc)
 		})
 	})
 	a.dialogs()
 	a.messageDialogs()
+}
+
+const compactWidth = 900
+
+func (a *desktop) pageContent(doc *document, q *queue, where page, compact bool, editing *ui.Signal[bool]) {
+	var body ui.Element
+	if compact && doc.settings != nil && where != queuePage && where != historyPage {
+		// Both settings panels scroll as a single page on small screens.
+		body = ui.ScrollView().Style(flex, s.Gap(12), s.Padding(0, 10))
+	} else {
+		padding := float32(20)
+		if compact {
+			padding = 10
+		}
+		body = ui.Row().Style(flex, s.Align(s.Stretch), s.Gap(16), s.Padding(0, padding))
+	}
+	body.Children(func() {
+		if doc.settings != nil {
+			switch where {
+			case battlePage:
+				a.battle(doc, q)
+				return
+			case resultsPage:
+				a.results(doc, q)
+				return
+			case timersPage:
+				a.timers(doc, q)
+				return
+			case historyPage:
+				a.history(compact)
+				return
+			case devicePage:
+				a.device(doc, q)
+				return
+			case preferencesPage:
+				a.preferences(doc, q)
+				return
+			case updatesPage:
+				a.updates(doc)
+				return
+			}
+		}
+		// The desktop inspector is always visible and needs no back button.
+		if !compact {
+			editing = nil
+		}
+		inspect := func() {
+			ui.Column().Style(flex, panel).Children(func() {
+				ui.DynamicOn(q.current, func(d *taskDraft) {
+					if d == nil {
+						a.empty(doc, q)
+					} else {
+						a.inspector(doc, q, d, editing)
+					}
+				})
+			})
+		}
+		if compact {
+			ui.Show(func() bool { return editing.Get() && q.current() != nil }, inspect, func() { a.list(doc, q, editing) })
+		} else {
+			a.list(doc, q, nil)
+			inspect()
+		}
+	})
+}
+
+func (a *desktop) pageMenu() {
+	ui.DynamicOn(a.page.Get, func(where page) {
+		for _, item := range pages {
+			if item.id != where {
+				continue
+			}
+			ui.MenuButton(item.label, func(m *ui.Menu) {
+				for _, p := range pages {
+					m.Item(p.label).Radio(p.id == where).OnClick(func() { a.page.Set(p.id) })
+				}
+			}).Label("切换页面").Style(control, s.Padding(0, 9), s.Background(soft), s.TextColor(ink), s.BorderWidth(0), s.NoShrink(true))
+			return
+		}
+	})
 }
 
 func (a *desktop) navigation() {
@@ -139,7 +196,7 @@ func (a *desktop) runQueue(action, taskID string) {
 	a.perform(action, taskID)
 }
 
-func (a *desktop) history() {
+func (a *desktop) history(compact bool) {
 	ui.Column().Style(flex, panel).Children(func() {
 		query := a.historyQuery
 		filtered := ui.NewMemo(func() string {
@@ -154,9 +211,13 @@ func (a *desktop) history() {
 			return strings.Join(lines, "\n")
 		})
 		ui.Row().Style(panelHead).Children(func() {
-			ui.Text("运行记录").Style(title)
+			if !compact {
+				ui.Text("运行记录").Style(title)
+			}
 			ui.SearchField(query).Label("搜索记录").Placeholder("搜索记录").Style(s.Height(31), s.MaxWidth(320), flex)
-			ui.Spacer()
+			if !compact {
+				ui.Spacer()
+			}
 			ui.MenuButton("运行统计", func(m *ui.Menu) {
 				for _, n := range []int{1, 7, 30} {
 					m.Item(fmt.Sprintf("最近 %d 天", n)).OnClick(func() { a.perform("daily", fmt.Sprint(n)) })

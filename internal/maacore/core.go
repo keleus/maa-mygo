@@ -86,6 +86,7 @@ type instance struct {
 	device         device
 	inbox          *inbox
 	pending        []rawEvent
+	frame          []byte // shared only by explicitly borrowed frames on the owner thread
 	stopped        bool
 }
 
@@ -223,6 +224,7 @@ func (c *Core) Close() {
 	c.handle = 0
 	c.inbox = nil
 	c.pending = nil
+	c.frame = nil
 }
 
 func (c *Core) Version() string { return c.version }
