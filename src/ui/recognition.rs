@@ -77,7 +77,7 @@ impl Tool {
         Ok(task)
     }
     fn job(self, source: &Profile, file: Option<&Path>) -> Result<Job> {
-        let mut run = source.clone();
+        let mut run = source.clone().without_push();
         run.tasks = vec![self.task(file)?];
         run.timers.clear();
         run.device.launch.clear();
@@ -507,6 +507,9 @@ mod tests {
         profile.back_home = true;
         profile.after_queue = crate::completion::AfterQueue::Shutdown;
         profile.notify = true;
+        let bark = crate::push::Channel::Bark;
+        profile.set_push_target(bark, "testKey").unwrap();
+        profile.push.get_mut(&bark).unwrap().enabled = true;
         profile.device.launch = "/Applications/Example.app".into();
         profile.timers[0].enabled = true;
         profile.tasks.clear();
@@ -524,6 +527,7 @@ mod tests {
             assert!(
                 job.device.launch.is_empty()
                     && !job.notify
+                    && job.push.is_empty()
                     && !job.back_home
                     && job.after_queue == crate::completion::AfterQueue::None
                     && job.timers.is_empty()

@@ -3,14 +3,14 @@ use chrono::{DateTime, Datelike, Duration, Local, NaiveDate, NaiveTime, Timelike
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fs,
     io::Write,
     path::{Path, PathBuf},
 };
 use uuid::Uuid;
 
-use crate::{catalog, completion::AfterQueue};
+use crate::{catalog, completion::AfterQueue, push};
 
 pub fn background_test() -> bool {
     cfg!(test)
@@ -467,6 +467,8 @@ pub struct Profile {
     pub timers: Vec<Timer>,
     #[serde(default)]
     pub notify: bool,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub push: BTreeMap<push::Channel, push::Destination>,
     #[serde(default)]
     pub back_home: bool,
     #[serde(default)]
@@ -511,6 +513,7 @@ impl Profile {
             tasks: vec![],
             timers: vec![],
             notify: false,
+            push: BTreeMap::new(),
             back_home: false,
             after_queue: AfterQueue::None,
             run_limit_minutes: 0,
@@ -518,8 +521,23 @@ impl Profile {
             reminder_minutes: 0,
         }
     }
+    /// Push credentials belong only in the original, local profile. Strip
+    /// them from exported files, new profiles, imports and worker requests.
+    pub fn without_push(mut self) -> Self {
+        self.push.clear();
+        self
+    }
+    pub fn set_push_target(&mut self, channel: push::Channel, input: &str) -> Result<()> {
+        if input.trim().is_empty() {
+            self.push.remove(&channel);
+        } else {
+            let target = channel.normalize(input)?;
+            self.push.entry(channel).or_default().target = target.into();
+        }
+        Ok(())
+    }
     pub fn duplicate(&self, name: String) -> Self {
-        let mut copy = self.clone();
+        let mut copy = self.clone().without_push();
         copy.id = Uuid::new_v4();
         copy.name = name;
         let mut ids = HashMap::new();

@@ -390,25 +390,6 @@ impl Desktop {
                         window,
                         cx,
                     ))
-                    .child(
-                        row()
-                            .gap_2()
-                            .min_h(px(39.))
-                            .child(txt("完成后发送 macOS 通知", 13., p.ink))
-                            .child(
-                                button("privacy", "管理权限", Act::Guide(Step::Permissions), p, cx)
-                                    .text_size(px(12.))
-                                    .h(px(26.))
-                                    .px_2(),
-                            )
-                            .child(div().flex_1())
-                            .child(toggle(
-                                "notify",
-                                profile.notify,
-                                Act::Flag("notify", !profile.notify),
-                                cx,
-                            )),
-                    )
                     .child(flag(
                         "back",
                         "任务结束后返回游戏主页",
@@ -428,7 +409,10 @@ impl Desktop {
                         .child(button("guide", "初始化向导", Act::Guide(Step::Welcome), p, cx))
                         .child(button("home", "打开数据目录", Act::Reveal(""), p, cx))
                         .child(button("repo", "上游项目 ↗", Act::Open("https://github.com/MaaAssistantArknights/MaaAssistantArknights"), p, cx)));
-                body.child(list).child(local).child(global)
+                body.child(list)
+                    .child(local)
+                    .child(card(p).child(self.notifications(&profile, window, cx)))
+                    .child(global)
             }
             Updates => {
                 let inst = self.service.installed.clone();

@@ -7,6 +7,7 @@ mod editor;
 mod guide;
 mod lifecycle;
 mod menu;
+mod notifications;
 mod pages;
 mod profile;
 mod queue_menu;
@@ -26,6 +27,7 @@ use crate::{
     editor::Edit,
     engine::Mode,
     model::{self, Onboarding as Step, Profile, Settings, Task, home},
+    push::Channel as PushChannel,
     service::{Job, Service},
     update::{Action as Update, Channel, valid_repo},
 };
@@ -70,6 +72,8 @@ enum Act {
     RefreshPermissions,
     RequestScreen,
     RequestNotifications,
+    TogglePush(PushChannel, bool),
+    TestPush(PushChannel),
 
     Page(Page),
     Profile(usize),
@@ -144,6 +148,7 @@ struct Desktop {
     settings: Settings,
     scan: device::Scan,
     permissions: crate::permission::Permissions,
+    push_tests: std::collections::BTreeMap<PushChannel, notifications::Test>,
     guide_scroll: ScrollHandle,
     dragging: Option<reorder::Preview>,
     card_press: Option<Point<Pixels>>,
@@ -206,6 +211,7 @@ impl Desktop {
             stock_stage: String::new(),
             scan: Default::default(),
             permissions: Default::default(),
+            push_tests: Default::default(),
             guide_scroll: Default::default(),
             dragging: None,
             card_press: None,
@@ -268,6 +274,10 @@ impl Desktop {
             changed = true;
             let v = txt.trim();
             let p = next.current_mut();
+            if let Some(channel) = notifications::channel(key) {
+                p.set_push_target(channel, v)?;
+                continue;
+            }
             match key.as_str() {
                 "name" => p.name = v.into(),
                 "remind" => p.reminder_minutes = v.parse().context("提醒时间请填写分钟数")?,
@@ -734,6 +744,20 @@ impl Desktop {
         let p = next.current_mut();
         let mut save = true;
         match act {
+            Act::TogglePush(channel, enabled) => {
+                if let Some(destination) = p.push.get_mut(&channel) {
+                    if enabled {
+                        channel.normalize(&destination.target)?;
+                    }
+                    destination.enabled = enabled;
+                } else {
+                    ensure!(!enabled, "请先填写 {} 推送地址", channel.label());
+                }
+            }
+            Act::TestPush(channel) => {
+                self.test_push(channel, cx)?;
+                save = false;
+            }
             Act::CopyVideo => {
                 let file = home()
                     .join("results")
@@ -1050,7 +1074,7 @@ impl Desktop {
                     p.id,
                     chrono::Local::now().format("%Y%m%d-%H%M%S")
                 ));
-                model::write_json(&path, &p)?;
+                model::write_json(&path, &p.clone().without_push())?;
                 cx.reveal_path(&path);
                 save = false;
             }

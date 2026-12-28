@@ -612,8 +612,8 @@ impl Desktop {
         let mut notifications = card(p).gap_2().child(
             line(
                 I::Bell,
-                "通知  ·  可选",
-                "用于任务完成通知和定时提醒。拒绝或跳过不影响任务运行。",
+                "macOS 通知  ·  可选",
+                "用于本机完成通知和定时提醒。Bark 和 Webhook 可在「配置管理」单独开启。",
                 p,
             )
             .child(if self.permissions.notifications == Status::Allowed {
@@ -625,7 +625,7 @@ impl Desktop {
         let mut options = row().gap_4().child(
             flag(
                 "notify",
-                "本配置任务完成后通知我",
+                "本配置任务完成后发送 macOS 通知",
                 self.profile().notify,
                 p,
                 cx,
@@ -643,7 +643,7 @@ impl Desktop {
             )
         {
             notifications = notifications.child(txt(
-                "系统尚未允许通知，当前配置的通知暂时无法送达。",
+                "系统尚未允许通知，本机通知暂时无法送达。",
                 12.,
                 p.danger,
             ));

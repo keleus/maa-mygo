@@ -101,6 +101,7 @@ impl Desktop {
         self.queue_menu = None;
         self.settings = next;
         self.scan = Default::default();
+        self.push_tests.clear();
         self.emulator = None;
         self.bluestacks_ports.clear();
         self.selected = 0;
@@ -143,7 +144,7 @@ impl Draft {
                 Source::Current,
                 I::Copy,
                 format!("基于当前配置 · {}", current.name),
-                "复制设备、区服、任务和运行设置，复制的定时默认关闭。",
+                "复制设备、区服、任务和运行设置。定时默认关闭，外部推送地址不复制。",
             ),
         ] {
             let active = source == self.source;

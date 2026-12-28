@@ -9,6 +9,7 @@ mod engine;
 mod import;
 mod model;
 mod permission;
+mod push;
 mod report;
 mod service;
 mod stages;
@@ -85,11 +86,24 @@ fn main() -> Result<()> {
                 Some("--connect") => Mode::Connect,
                 _ => Mode::Verify,
             };
-            engine::process(Request {
+            let result = engine::process(Request {
                 runtime: update::installed()?.active,
-                profile: settings.current().clone(),
+                profile: settings.current().clone().without_push(),
                 mode,
-            })?;
+            });
+            if mode.runs_tasks() {
+                let event = if result.is_ok() {
+                    push::Event::Success
+                } else {
+                    push::Event::Failed
+                };
+                for delivery in push::dispatch(settings.current(), &settings, event, |msg| {
+                    eprintln!("{msg}");
+                }) {
+                    let _ = delivery.join();
+                }
+            }
+            result?;
         }
         Some("--config") => {
             let name = args.next().context("请填写配置名")?;

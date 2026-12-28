@@ -3,6 +3,7 @@ use crate::{
     completion::{AfterQueue, GRACE_SECONDS},
     engine::{Mode, QUEUE_COMPLETED, Request},
     model::{Profile, ScheduledStart, Settings, home},
+    push,
     update::{self, Action, Channel, Installation},
 };
 use anyhow::{Context, Result, ensure};
@@ -57,6 +58,7 @@ impl Job {
 }
 enum Message {
     Info(String),
+    PushFailure(String),
     Transfer(update::Transfer),
     End(Result<Finished>),
 }
@@ -169,7 +171,13 @@ impl Service {
         Ok(s)
     }
     pub fn log(&mut self, msg: impl Into<String>) {
-        let text = msg.into().replace(['\r', '\n', '\t'], " ");
+        self.status = self.record(msg.into());
+        self.error = false;
+    }
+    // A delayed push failure belongs in history, never in the current job's
+    // status or error flag. Another job may already be running.
+    fn record(&mut self, msg: String) -> String {
+        let text = msg.replace(['\r', '\n', '\t'], " ");
         let now = Local::now().format("%m-%d %H:%M:%S").to_string();
         let path = home().join("history.log");
         if path.metadata().is_ok_and(|m| m.len() > 2 << 20) {
@@ -180,8 +188,7 @@ impl Service {
         }
         self.logs.push_front((now, text.clone()));
         self.logs.truncate(500);
-        self.status = text;
-        self.error = false;
+        text
     }
     pub fn fail(&mut self, msg: impl Into<String>) {
         self.log(msg);
@@ -215,6 +222,9 @@ impl Service {
         if let Job::Run(ref mut p, mode) = job {
             if mode.runs_tasks() || matches!(mode, Mode::Verify) {
                 p.check_run()?;
+            }
+            if !mode.runs_tasks() {
+                p.push.clear();
             }
             if mode == Mode::Queue {
                 p.after_queue.check(&p.device)?;
@@ -313,7 +323,7 @@ impl Service {
                 Job::Run(p, mode) => execute(
                     Request {
                         runtime,
-                        profile: *p,
+                        profile: (*p).without_push(),
                         mode,
                     },
                     &stop,
@@ -394,6 +404,9 @@ impl Service {
         while let Ok(msg) = self.rx.try_recv() {
             changed = true;
             match msg {
+                Message::PushFailure(text) => {
+                    self.record(text);
+                }
                 Message::Info(m) => {
                     self.transfer = None;
                     self.job_log(m);
@@ -401,6 +414,24 @@ impl Service {
                 Message::Transfer(t) => self.transfer = Some(t),
                 Message::End(r) => {
                     self.transfer = None;
+                    if let Some(Job::Run(profile, Mode::Run | Mode::Queue)) = &mut self.active
+                        && !profile.push.is_empty()
+                    {
+                        let tx = self.tx.clone();
+                        // Use the worker's outcome. A Stop click can arrive
+                        // after it finished but before the next UI tick.
+                        let event = match &r {
+                            Ok(Finished::Stopped) => push::Event::Stopped,
+                            Ok(_) => push::Event::Success,
+                            Err(_) => push::Event::Failed,
+                        };
+                        push::dispatch(profile, settings, event, move |text| {
+                            let _ = tx.send(Message::PushFailure(text));
+                        });
+                        // A host action can finish a second time. Send once at
+                        // worker completion, before the Mac can sleep or quit.
+                        profile.push.clear();
+                    }
                     if matches!(r, Ok(Finished::HostAction))
                         && let Some(Job::Run(profile, Mode::Queue)) = &self.active
                         && profile.after_queue.on_host()
@@ -782,5 +813,122 @@ mod completion_tests {
             assert!(message.contains("测试已拦截") && message.contains(action.label()));
             assert!(q.rx.try_recv().is_err() && q.pending.is_none());
         }
+    }
+}
+
+#[cfg(test)]
+mod push_tests {
+    use super::*;
+    use push::{Channel::Webhook, mock::endpoint};
+
+    fn fixture(mode: Mode, base: &str) -> (Service, Settings) {
+        let mut s = Settings::default();
+        let profile = s.current_mut();
+        profile
+            .set_push_target(Webhook, &format!("{base}/privateHook"))
+            .unwrap();
+        profile.push.get_mut(&Webhook).unwrap().enabled = true;
+        let mut service = Service::new().unwrap();
+        service.active = Some(Job::Run(Box::new(profile.clone()), mode));
+        (service, s)
+    }
+
+    #[test]
+    fn auxiliary_jobs_never_retain_push_destinations() {
+        let mut service = Service::new().unwrap();
+        // Check admission only. No job or device connection is started.
+        service.installed.active.core = "fixture".into();
+        let root = service.installed.active.root();
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("libMaaCore.dylib"), []).unwrap();
+        let mut profile = Profile::new("测试");
+        profile.device.launch = crate::model::BLUESTACKS_APP.into();
+        profile
+            .set_push_target(Webhook, "https://example.invalid/hook")
+            .unwrap();
+        profile.push.get_mut(&Webhook).unwrap().enabled = true;
+        for mode in [Mode::Connect, Mode::Verify, Mode::LaunchGame, Mode::Probe] {
+            service
+                .enqueue(Job::Run(Box::new(profile.clone()), mode))
+                .unwrap();
+            assert!(
+                matches!(service.waiting.pop_front(), Some(Job::Run(job, _)) if job.push.is_empty())
+            );
+        }
+    }
+
+    #[test]
+    fn reports_only_a_summary_for_success_failure_and_stop() {
+        for (mode, status) in [
+            (Mode::Queue, "success"),
+            (Mode::Run, "failed"),
+            (Mode::Run, "stopped"),
+        ] {
+            let (base, received) = endpoint(204, "");
+            let (mut service, mut s) = fixture(mode, &base);
+            let result = match status {
+                "failed" => Err(anyhow::anyhow!("sensitive /device/path")),
+                "stopped" => Ok(Finished::Stopped),
+                _ => Ok(Finished::Done("sensitive local status".into())),
+            };
+            service.tx.send(Message::End(result)).unwrap();
+            // A late cancel must not change an already reported success.
+            service.cancel();
+            service.tick(&mut s, false);
+            assert!(service.active.is_none());
+            assert_eq!(service.error, status == "failed");
+            let (_, data) = received.join().unwrap();
+            assert_eq!(data["profile"], s.current().name);
+            assert_eq!(data["status"], status);
+            assert!(!data.to_string().contains("sensitive"));
+        }
+    }
+
+    #[test]
+    fn send_once_before_power_countdown_even_if_later_cancelled() {
+        let (base, received) = endpoint(204, "");
+        let (mut service, mut s) = fixture(Mode::Queue, &base);
+        s.current_mut().after_queue = AfterQueue::Sleep;
+        service.active = Some(Job::Run(Box::new(s.current().clone()), Mode::Queue));
+        service
+            .tx
+            .send(Message::End(Ok(Finished::HostAction)))
+            .unwrap();
+        service.tick(&mut s, false);
+        assert!(service.countdown().is_some());
+        let (_, data) = received.join().unwrap();
+        assert_eq!(data["status"], "success");
+        assert!(matches!(service.active.as_ref(), Some(Job::Run(job, _)) if job.push.is_empty()));
+        service.cancel();
+        service.tick(&mut s, false);
+        service.tick(&mut s, false);
+        assert!(service.active.is_none());
+        assert!(s.current().push[&Webhook].enabled);
+    }
+
+    #[test]
+    fn push_failure_does_not_replace_a_task_result_or_log_secrets() {
+        let (base, received) = endpoint(503, "privateHook");
+        let (mut service, mut s) = fixture(Mode::Run, &base);
+        service
+            .tx
+            .send(Message::End(Ok(Finished::Done("任务完成".into()))))
+            .unwrap();
+        service.tick(&mut s, false);
+        received.join().unwrap();
+        let start = Instant::now();
+        while !service
+            .logs
+            .iter()
+            .any(|(_, line)| line.contains("HTTP 503"))
+        {
+            assert!(start.elapsed() < Duration::from_secs(3));
+            thread::sleep(Duration::from_millis(5));
+            service.tick(&mut s, false);
+        }
+        assert_eq!(service.status, "任务完成");
+        assert!(!service.error);
+        let history = fs::read_to_string(home().join("history.log")).unwrap();
+        assert!(history.contains("Webhook") && !history.contains("privateHook"));
     }
 }

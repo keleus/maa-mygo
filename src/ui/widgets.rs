@@ -319,8 +319,10 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) -> Input {
         let (state, _) = self.inputs.entry(key.to_owned()).or_insert_with(|| {
+            let push = notifications::channel(key);
             let state = cx.new(|cx| {
                 let s = InputState::new(window, cx)
+                    .masked(push.is_some())
                     .placeholder(hint.to_owned())
                     .default_value(initial.to_owned());
                 if multiline {
@@ -335,6 +337,9 @@ impl Desktop {
             let address = key == "address";
             cx.subscribe(&state, move |this, input, ev: &InputEvent, cx| {
                 if matches!(ev, InputEvent::Change) {
+                    if let Some(channel) = push {
+                        this.push_tests.remove(&channel);
+                    }
                     if connection {
                         // A pending Change can be delivered after Detect committed the field.
                         let selected = &this.profile().device;

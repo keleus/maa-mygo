@@ -111,8 +111,9 @@ fn merge(current: &Settings, value: Value) -> Result<(Settings, String)> {
         next.profiles.push(copy);
     }
     next.validate()?;
-    let mut note =
-        format!("已导入 {count} 套配置，定时、汇报和队列完成后动作已关闭，请核对设备与任务");
+    let mut note = format!(
+        "已导入 {count} 套配置，定时、汇报、外部推送和队列完成后动作已关闭，请核对设备与任务"
+    );
     if windows {
         note.push_str(&format!(
             "。Windows 迁移已清除源石预算，跳过 {skipped} 项，停用待复核 {needs_review} 项"
@@ -833,6 +834,16 @@ mod tests {
         p.device.adb = "/from/elsewhere/adb".into();
         p.tasks[1].params["report_to_penguin"] = json!(true);
         p.tasks[2].params["yituliu_id"] = json!("private");
+        p.set_push_target(crate::push::Channel::Bark, "privateBarkKey")
+            .unwrap();
+        p.set_push_target(
+            crate::push::Channel::Webhook,
+            "https://example.org/privateHook",
+        )
+        .unwrap();
+        for d in p.push.values_mut() {
+            d.enabled = true;
+        }
         for source in [json!(foreign.current()), json!(foreign)] {
             let (result, _) = merge(&original, source).unwrap();
             assert!(!result.auto_core && result.app_repo.is_empty());
@@ -842,6 +853,7 @@ mod tests {
             assert!(p.device.launch.is_empty());
             assert_eq!(p.after_queue, crate::completion::AfterQueue::None);
             assert!(!p.timers[0].enabled);
+            assert!(p.push.is_empty());
             assert!(p.tasks[1].params.get("report_to_penguin").is_none());
             assert!(p.tasks[2].params.get("yituliu_id").is_none());
         }
