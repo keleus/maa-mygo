@@ -163,7 +163,11 @@ pub fn expand(profile: &crate::model::Profile, verify: bool) -> Vec<Task> {
                     task.params["interval"].as_str().unwrap_or("daily"),
                 )
             {
-                tasks.push(Task::new(kind));
+                // Both generated chains belong to the same queue node.
+                tasks.push(Task {
+                    id: task.id,
+                    ..Task::new(kind)
+                });
             }
         }
     }

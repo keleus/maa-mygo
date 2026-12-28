@@ -423,7 +423,7 @@ async fn run(
                             // Take the job synchronously, before the worker tick. No device is contacted.
                             ui.dispatch(Act::Recognize(tool, file), window, cx);
                             let dispatched = ui.service.waiting.pop_front();
-                            let Some(Job::Run(job, Mode::Run)) = dispatched else {
+                            let Some(Job::Run(job, Mode::Recognition)) = dispatched else {
                                 anyhow::bail!("未产生独立识别作业 · {:?}", ui.notice);
                             };
                             ensure!(ui.page == Results && ui.report == Some(tool));

@@ -207,6 +207,7 @@ pub(super) async fn run(
         profile.device.adb = fixture.to_string_lossy().into_owned();
         profile.device.address = "fixture".into();
         profile.device.touch = "adb".into();
+        profile.notify = false;
         profile.after_queue = AfterAction::Shutdown.into();
         let mut task = Task::new("Custom");
         task.params = json!({"task_names": ["Stop"]});
@@ -261,12 +262,7 @@ pub(super) async fn run(
                 ui.notice
             );
             ui.dispatch(Act::Confirm, w, cx);
-            ensure!(ui.showing_log, "启动队列未切换到日志");
-            ui.dispatch(Act::RunLog(false), w, cx);
-            ensure!(!ui.showing_log);
-            ui.dispatch(Act::RunLog(true), w, cx);
-            ui.dispatch(Act::Select(0), w, cx);
-            ensure!(!ui.showing_log, "选择任务未返回编辑器");
+            ensure!(ui.page != Execution, "尚未开始的任务不应覆盖上次执行");
             let job = ui.service.waiting.front().context("确认后未创建完整队列")?;
             ensure!(
                 matches!(job, Job::Run(p, Mode::Queue) if p.after_queue == AfterAction::Shutdown.into()
@@ -320,6 +316,66 @@ pub(super) async fn run(
                 "倒计时取消失败 · {}",
                 ui.service.status
             );
+            let run = ui.service.run.as_ref().context("手动队列缺少执行记录")?;
+            ensure!(ui.page == Execution && run.nodes.len() == 1);
+            ensure!(
+                run.nodes[0].status == crate::engine::progress::Status::Completed,
+                "未收到节点完成回调 · {:?} · {:?}",
+                run.nodes[0].status,
+                run.logs
+            );
+            ensure!(run.logs.back().unwrap().1.starts_with("开始 · 模拟设备"));
+            ui.dispatch(Act::Page(Timers), w, cx);
+            // Submit the same isolated worker as a scheduled subset, without
+            // enabling a timer. The displayed profile must remain unchanged.
+            let mut scheduled = ui.profile().clone();
+            scheduled.name = "夜间计划".into();
+            scheduled.after_queue = AfterQueue::NONE;
+            scheduled.tasks[0].name = "定时节点".into();
+            scheduled.tasks.push(Task::draft("Fight"));
+            ui.service
+                .enqueue(Job::Run(Box::new(scheduled), Mode::Scheduled))?;
+            ensure!(ui.page == Timers);
+            Ok(())
+        })?
+    })??;
+    for _ in 0..400 {
+        Timer::after(Duration::from_millis(100)).await;
+        if weak.update(cx, |ui, _| {
+            ui.service.active.is_none() && ui.service.waiting.is_empty()
+        })? {
+            break;
+        }
+    }
+    let mut test = planning::WindowTest {
+        ui: weak,
+        handle: countdown,
+        cx,
+    };
+    let id = test.frame(|ui, _, _| {
+        let run = ui.service.run.as_ref().context("定时队列缺少执行记录")?;
+        ensure!(ui.page == Execution && run.title == "夜间计划 · 定时运行");
+        ensure!(run.nodes.len() == 1 && run.nodes[0].task.title() == "定时节点");
+        ensure!(run.nodes[0].status == crate::engine::progress::Status::Completed);
+        ensure!(run.logs.iter().all(|(_, line)| !line.contains("模拟设备")));
+        ensure!(ui.profile().name == "模拟设备" && ui.execution.expanded.is_none());
+        let panes = row_cells("execution")?;
+        ensure!(panes[0].right() < panes[1].left() && panes[0].size.height > px(200.));
+        Ok(run.nodes[0].task.id)
+    })?;
+    test.click_at(|| Ok(row_cells("first-node")?[0].center()))?;
+    test.frame(|ui, _, _| {
+        ensure!(ui.execution.expanded == Some(id) && ui.page == Execution);
+        ensure!(ui.execution.log.item_count() == ui.service.run.as_ref().unwrap().logs.len());
+        ensure!(ui.execution.log.bounds_for_item(0).is_some());
+        ensure!(ui.inputs.is_empty() && !ui.dirty);
+        Ok(())
+    })?;
+    test.click(Act::Page(Queue))?;
+    test.click(Act::Page(Execution))?;
+    countdown.update(cx, |_, w, cx| -> Result<()> {
+        weak.update(cx, |ui, cx| -> Result<()> {
+            ensure!(ui.execution.expanded == Some(id));
             ui.use_profiles(saved);
             ui.dispatch(Act::AfterQueue(AfterAction::None), w, cx);
             ensure!(ui.profile().after_queue == AfterQueue::NONE);
@@ -497,8 +553,46 @@ fn temporary_launch(
                 && fight["times"] == 3
                 && fight["extend_medicine"] == true
         );
-        ensure!(ui.showing_log && ui.temporary.is_none() && json!(ui.settings) == json!(before));
-        ui.dispatch(Act::RunLog(false), w, cx);
+        ensure!(ui.page == Queue && ui.temporary.is_none() && json!(ui.settings) == json!(before));
+        // Simulate a long run from the intercepted submission. No worker or
+        // post-queue action is started by this fixture.
+        ui.service.run =
+            crate::service::execution::Execution::new(&Job::Run(job, Mode::Temporary(saved)));
+        let run = ui.service.run.as_mut().unwrap();
+        run.logs = (0..650)
+            .map(|i| ("12-28 12:30:00".into(), format!("日志 {i}")))
+            .collect();
+        ensure!(!ui.follow_execution(true) && ui.page == Queue);
+        ensure!(ui.follow_execution(false) && ui.page == Execution);
+        Ok(())
+    })?;
+    test.click_at(|| Ok(row_cells("first-node")?[1].center()))?;
+    test.frame(|ui, _, _| {
+        let run = ui.service.run.as_mut().unwrap();
+        ensure!(ui.execution.expanded == Some(run.nodes[0].task.id));
+        ensure!(run.nodes[0].task.params["medicine"] == 2);
+        ensure!(row_cells("first-node")?[1].size.height > px(180.));
+        let logs = &ui.execution.log;
+        ensure!(logs.item_count() == 650 && logs.bounds_for_item(0).is_some());
+        logs.scroll_to(ListOffset {
+            item_ix: 520,
+            offset_in_item: px(0.),
+        });
+        run.logs
+            .push_front(("12-28 12:30:01".into(), "新增日志".into()));
+        Ok(())
+    })?;
+    test.frame(|ui, w, cx| {
+        let logs = &ui.execution.log;
+        ensure!(logs.item_count() == 651 && logs.bounds_for_item(521).is_some());
+        ui.dispatch(Act::LatestLog, w, cx);
+        Ok(())
+    })?;
+    test.frame(|ui, w, cx| {
+        ensure!(ui.execution.log.bounds_for_item(0).is_some());
+        ui.dispatch(Act::Page(Queue), w, cx);
+        ensure!(!ui.follow_execution(false) && ui.page == Queue);
+        ui.service.run = None;
         ui.dispatch(Act::Temporary(Open), w, cx);
         ui.dispatch(Act::Temporary(After(AfterAction::Sleep)), w, cx);
         Ok(())

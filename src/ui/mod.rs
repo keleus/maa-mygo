@@ -6,6 +6,7 @@ mod device;
 mod dialog;
 mod dropdown;
 mod editor;
+mod execution;
 mod guide;
 mod lifecycle;
 mod menu;
@@ -53,6 +54,7 @@ use widgets::*;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Page {
     Queue,
+    Execution,
     Battle,
     Timers,
     Results,
@@ -62,8 +64,9 @@ enum Page {
     Profiles,
 }
 use Page::*;
-const PAGES: [(Page, I, &str); 8] = [
+const PAGES: [(Page, I, &str); 9] = [
     (Queue, I::LayoutDashboard, "任务队列"),
+    (Execution, I::GalleryVerticalEnd, "任务执行"),
     (Battle, I::BookOpen, "自动战斗"),
     (Timers, I::Calendar, "定时计划"),
     (Results, I::Frame, "识别工具"),
@@ -89,7 +92,9 @@ enum Act {
     NewProfile,
     ProfileSource(profile::Source),
     Delete,
-    RunLog(bool),
+    InspectNode(uuid::Uuid),
+    LatestLog,
+    CopyLog,
     Select(usize),
     Toggle(usize),
     ChooseTask,
@@ -193,7 +198,7 @@ struct Desktop {
     page: Page,
     report: Option<Tool>,
     selected: usize,
-    showing_log: bool,
+    execution: execution::View,
     adding_task: bool,
     raw: bool,
     inputs: HashMap<String, (Entity<InputState>, String)>,
@@ -247,7 +252,7 @@ impl Desktop {
             page: Queue,
             report: Some(Tool::Depot),
             selected,
-            showing_log: false,
+            execution: Default::default(),
             adding_task: false,
             raw: false,
             inputs: HashMap::new(),
@@ -594,6 +599,9 @@ impl Desktop {
             return self.profile_action(act, window, cx);
         }
         match &act {
+            Act::InspectNode(_) | Act::LatestLog | Act::CopyLog => {
+                return self.execution_action(act, cx);
+            }
             Act::Expand(key) => {
                 self.toggle_dropdown(key, window, cx);
                 return Ok(());
@@ -786,16 +794,6 @@ impl Desktop {
             self.emulator = None;
         }
         self.close_dropdown();
-        let show_editor = matches!(
-            act,
-            Act::Select(_)
-                | Act::ChooseTask
-                | Act::Add(_)
-                | Act::Quick(_)
-                | Act::Duplicate
-                | Act::Remove
-                | Act::Reset
-        );
         let leave_picker = matches!(
             act,
             Act::Page(_)
@@ -852,6 +850,10 @@ impl Desktop {
                 save = false;
             }
             Act::Page(page) => {
+                ensure!(
+                    page != Execution || self.service.run.is_some(),
+                    "暂无队列执行记录"
+                );
                 self.daily.open = false;
                 if page != Battle {
                     self.battle.cancel();
@@ -872,11 +874,6 @@ impl Desktop {
                 next.profiles.remove(next.selected);
                 next.selected = 0;
                 selection = 0;
-            }
-            Act::RunLog(show) => {
-                self.showing_log = show;
-                self.adding_task = false;
-                save = false;
             }
             Act::Select(i) => {
                 selection = i;
@@ -1117,10 +1114,6 @@ impl Desktop {
                     );
                 }
                 self.service.enqueue(Job::Run(Box::new(job), mode))?;
-                if self.page == Queue && mode.runs_tasks() {
-                    self.adding_task = false;
-                    self.showing_log = true;
-                }
                 save = false;
             }
             Act::Quit if confirmed => {
@@ -1376,9 +1369,6 @@ impl Desktop {
                 self.scan = Default::default();
             }
             self.settings = next;
-        }
-        if show_editor {
-            self.showing_log = false;
         }
         if leave_picker {
             self.adding_task = false;

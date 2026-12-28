@@ -86,7 +86,7 @@ impl Tool {
         run.after_queue = AfterQueue::NONE;
         run.reminder_minutes = 0;
         run.name = format!("{} · {}", source.name, self.title());
-        Ok(Job::Run(Box::new(run), Mode::Run))
+        Ok(Job::Run(Box::new(run), Mode::Recognition))
     }
 }
 
@@ -571,7 +571,7 @@ mod tests {
         profile.tasks.clear();
         let before = json!(&profile);
         for tool in [Tool::Depot, Tool::Operators, Tool::Recruit] {
-            let Job::Run(job, Mode::Run) = tool.job(&profile, None).unwrap() else {
+            let Job::Run(job, Mode::Recognition) = tool.job(&profile, None).unwrap() else {
                 panic!()
             };
             job.check_run().unwrap();
@@ -616,7 +616,8 @@ mod tests {
         assert!(Tool::Video.job(&profile, Some(dir.path())).is_err());
         let file = dir.path().join("编队 1.mp4");
         std::fs::write(&file, b"test").unwrap();
-        let Job::Run(job, Mode::Run) = Tool::Video.job(&profile, Some(&file)).unwrap() else {
+        let Job::Run(job, Mode::Recognition) = Tool::Video.job(&profile, Some(&file)).unwrap()
+        else {
             panic!()
         };
         assert_eq!(job.tasks.len(), 1);

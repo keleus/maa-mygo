@@ -109,7 +109,9 @@ impl Desktop {
         self.emulator = None;
         self.bluestacks_ports.clear();
         self.selected = 0;
-        self.showing_log = false;
+        if self.page == Execution {
+            self.page = Queue;
+        }
         self.adding_task = false;
         self.raw = false;
         self.inspector_tab = 0;

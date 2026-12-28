@@ -225,7 +225,6 @@ impl Desktop {
                     .enqueue(Job::Run(Box::new(job), Mode::Temporary(draft.saved_after)))?;
                 self.temporary = None;
                 self.adding_task = false;
-                self.showing_log = true;
             }
             _ => anyhow::bail!("请先完成或取消临时启动"),
         }

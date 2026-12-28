@@ -6,6 +6,7 @@ mod control;
 mod copilot;
 mod dorm;
 mod minimize;
+pub mod progress;
 mod recruit;
 mod vision;
 pub use control::session;
@@ -54,6 +55,8 @@ pub enum Mode {
     Battle,
     /// Verify a standalone operation without replacing the daily queue check.
     BattleVerify,
+    /// A standalone recognition tool does not replace the queue view.
+    Recognition,
     Run,
     Verify,
     Connect,
@@ -73,16 +76,16 @@ impl Mode {
         }
     }
 
-    pub fn reports_result(self) -> bool {
+    pub fn is_user_queue(self) -> bool {
         self.uses_completion() || self == Self::Run
     }
 
     pub fn runs_queue(self) -> bool {
-        self.reports_result() || matches!(self, Self::Rest(_))
+        self.is_user_queue() || matches!(self, Self::Rest(_))
     }
 
     pub fn runs_tasks(self) -> bool {
-        self.runs_queue() || self == Self::Battle
+        self.runs_queue() || matches!(self, Self::Battle | Self::Recognition)
     }
 }
 
@@ -152,6 +155,7 @@ struct Core {
     last_device_task: Cell<Option<&'static str>>,
     reading_dorm: Cell<bool>,
     track_copilot: bool,
+    progress: progress::Tracker,
 }
 #[derive(Default)]
 struct Outcome {
@@ -288,6 +292,7 @@ impl Core {
             last_device_task: Cell::new(None),
             reading_dorm: Cell::new(false),
             track_copilot: false,
+            progress: Default::default(),
         };
         for (k, v) in [
             (2, device.touch.as_str()),
@@ -340,6 +345,11 @@ impl Core {
         let kind = CString::new(t.kind.as_str())?;
         let args = CString::new(serde_json::to_vec(&p.params(t))?)?;
         let id = unsafe { (self.api.AsstAppendTask)(self.handle, kind.as_ptr(), args.as_ptr()) };
+        if id <= 0
+            && let Some(node) = self.progress.current
+        {
+            progress::emit(node, progress::Status::Failed);
+        }
         if id <= 0 && crate::copilot::is_task(&t.kind) {
             // MaaCore queues structured precheck errors on its callback thread.
             // Append failure ends this job before the normal event loop starts.
@@ -361,6 +371,7 @@ impl Core {
             }
         }
         ensure!(id > 0, "核心拒绝了「{}」，请检查参数和资源", t.label());
+        self.progress.append(id);
         if t.kind != "VideoRecognition" {
             self.last_device_task
                 .set(catalog::spec(&t.kind).map(|s| s.kind));
@@ -396,6 +407,12 @@ impl Core {
             let what = data["what"].as_str().unwrap_or("");
             let details = &data["details"];
             let title = catalog::label(chain);
+            if matches!(code, 10000..=10002 | 10004)
+                && let Some(key) = data["taskid"].as_i64().and_then(|n| i32::try_from(n).ok())
+                && let Some((id, status)) = self.progress.callback(code, key)
+            {
+                progress::emit(id, status);
+            }
             if chain == "Fight"
                 && let Err(e) = outcome.daily.observe(p, code, &data, chrono::Utc::now())
             {
@@ -597,6 +614,10 @@ fn launch(p: &Profile) -> Result<()> {
 }
 
 pub fn process(req: Request) -> Result<()> {
+    process_request(req, false)
+}
+
+fn process_request(req: Request, track: bool) -> Result<()> {
     let Request {
         runtime,
         profile: mut p,
@@ -627,7 +648,18 @@ pub fn process(req: Request) -> Result<()> {
             let events = crate::calendar::events(&runtime);
             let calendar =
                 crate::calendar::Calendar::new(&events, &p.device.client, chrono::Utc::now());
+            let submitted: Vec<_> = p
+                .tasks
+                .iter()
+                .filter(|t| track && t.enabled)
+                .map(|t| t.id)
+                .collect();
             calendar.apply(&mut p, log);
+            for id in submitted {
+                if !p.tasks.iter().any(|t| t.id == id) {
+                    progress::emit(id, progress::Status::Skipped);
+                }
+            }
             if p.tasks.is_empty() {
                 log("今天没有符合计划的任务，未连接设备");
                 return Ok(());
@@ -683,6 +715,13 @@ pub fn process(req: Request) -> Result<()> {
         return Ok(());
     }
     let mut tasks = crate::data::expand(&p, mode == Mode::Verify);
+    if track {
+        for task in p.tasks.iter().filter(|t| t.kind == "UserDataUpdate") {
+            if !tasks.iter().any(|t| t.id == task.id) {
+                progress::emit(task.id, progress::Status::Skipped);
+            }
+        }
+    }
     if matches!(mode, Mode::Run | Mode::Verify) {
         crate::roster::preflight(p.id, &tasks, mode == Mode::Run)?;
     }
@@ -716,6 +755,7 @@ pub fn process(req: Request) -> Result<()> {
     let results = home().join("results").join(p.id.to_string());
     let mut pending = false;
     for task in &tasks {
+        core.progress.current = track.then_some(task.id);
         if crate::rest::enabled(task) && mode == Mode::Run {
             if pending {
                 core.execute(&p)?;
@@ -746,15 +786,15 @@ pub fn process(req: Request) -> Result<()> {
                 && plan.params["shopping"] == false
             {
                 log("本区服今日信用任务已完成");
-                continue;
-            }
-            if pending {
+            } else {
+                if pending {
+                    core.execute(&p)?;
+                }
+                core.append(&p, &plan)?;
                 core.execute(&p)?;
+                day.complete(&plan)?;
+                pending = false;
             }
-            core.append(&p, &plan)?;
-            core.execute(&p)?;
-            day.complete(&plan)?;
-            pending = false;
         } else if task.kind == "Infrast"
             && task.params["mode"] == 10000
             && task.params["cycle_plan"] == true
@@ -849,6 +889,9 @@ pub fn process(req: Request) -> Result<()> {
             core.append(&p, task)?;
             pending = true;
         }
+        if let Some((id, status)) = core.progress.finish_entry() {
+            progress::emit(id, status);
+        }
     }
     if mode == Mode::Run {
         if pending {
@@ -894,7 +937,8 @@ pub fn worker() -> Result<()> {
         thread::sleep(Duration::from_secs(8));
         std::process::exit(130);
     });
-    process(req)
+    let track = req.mode.is_user_queue();
+    process_request(req, track)
 }
 
 #[cfg(test)]

@@ -251,7 +251,8 @@ impl Desktop {
                     || ui.temporary.is_some()
                     || ui.timer_tasks.is_some();
                 let counting_down = ui.service.countdown().is_some();
-                let changed = ui.service.tick(&mut ui.settings, editing);
+                let mut changed = ui.service.tick(&mut ui.settings, editing);
+                changed |= ui.follow_execution(editing);
                 if !counting_down && ui.service.countdown().is_some() {
                     // The queue may have outlived its window. Always make
                     // cancellation visible, once, at the start of the grace period.

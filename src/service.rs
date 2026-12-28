@@ -1,4 +1,6 @@
 //! A single queue arbitrates manual runs, schedules and runtime maintenance.
+pub mod execution;
+use crate::engine::progress;
 use crate::{
     completion::{AfterAction, AfterQueue, GRACE_SECONDS},
     engine::{COPILOT_COMPLETED, COPILOT_CURRENT, Mode, QUEUE_COMPLETED, Request},
@@ -8,6 +10,7 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use chrono::Local;
+use execution::Execution;
 use std::{
     collections::VecDeque,
     fs::{self, OpenOptions},
@@ -70,6 +73,7 @@ impl Job {
 }
 enum Message {
     Info(String),
+    Node(uuid::Uuid, progress::Status),
     EmulatorClosed(String, AfterAction),
     Rest(rest::Plan),
     CopilotCompleted(usize),
@@ -130,9 +134,7 @@ pub struct Service {
     pub waiting: VecDeque<Job>,
     pub active: Option<Job>,
     copilot_current: Option<usize>,
-    pub run_title: String,
-    pub run_number: u64,
-    pub run_logs: VecDeque<(String, String)>,
+    pub run: Option<Execution>,
     pub logs: VecDeque<(String, String)>,
     pub status: String,
     pub error: bool,
@@ -160,9 +162,7 @@ impl Service {
             waiting: VecDeque::new(),
             active: None,
             copilot_current: None,
-            run_title: String::new(),
-            run_number: 0,
-            run_logs: VecDeque::new(),
+            run: None,
             logs: VecDeque::new(),
             status: String::new(),
             error: false,
@@ -221,15 +221,22 @@ impl Service {
     }
     fn job_log(&mut self, text: impl Into<String>) {
         self.log(text);
-        if matches!(self.active, Some(Job::Run(_, mode)) if mode.runs_queue()) {
-            self.run_logs.push_front(self.logs[0].clone());
-            self.run_logs.truncate(500);
+        if let Some(run) = &mut self.run
+            && run.status == progress::Status::Running
+        {
+            run.logs.push_front(self.logs[0].clone());
         }
     }
+
+    fn running_queue(&mut self) -> Option<&mut Execution> {
+        self.run
+            .as_mut()
+            .filter(|run| run.status == progress::Status::Running)
+    }
+
     pub fn clear(&mut self) {
-        self.run_logs.clear();
-        if self.active.is_none() {
-            self.run_title.clear();
+        if self.running_queue().is_none() {
+            self.run = None;
         }
         self.logs.clear();
         let _ = fs::remove_file(home().join("history.log"));
@@ -248,7 +255,7 @@ impl Service {
             if mode.runs_tasks() || matches!(mode, Mode::Verify | Mode::BattleVerify) {
                 p.check_run()?;
             }
-            if !mode.reports_result() {
+            if !mode.is_user_queue() {
                 p.push.clear();
             }
             p.after_queue = mode.completion(p);
@@ -346,10 +353,8 @@ impl Service {
         let runtime = self.installed.active.clone();
         self.stop = Arc::default();
         let stop = self.stop.clone();
-        if matches!(job, Job::Run(_, mode) if mode.runs_queue()) {
-            self.run_logs.clear();
-            self.run_title = job.title();
-            self.run_number += 1;
+        if let Some(run) = Execution::new(&job) {
+            self.run = Some(run);
         }
         self.active = Some(job.clone());
         self.job_log(format!("开始 · {}", job.title()));
@@ -520,6 +525,11 @@ impl Service {
                     // finish_queue before showing or completing the countdown.
                     self.prepare_action(text, power);
                 }
+                Message::Node(id, status) => {
+                    if let Some(run) = self.running_queue() {
+                        run.update(id, status);
+                    }
+                }
                 Message::Info(m) => {
                     self.transfer = None;
                     self.job_log(m);
@@ -547,7 +557,7 @@ impl Service {
                         self.revisits.sort_by_key(|v| v.plan.at);
                     }
                     if let Some(Job::Run(profile, mode)) = &mut self.active
-                        && mode.reports_result()
+                        && mode.is_user_queue()
                         && !profile.push.is_empty()
                     {
                         let tx = self.tx.clone();
@@ -573,12 +583,15 @@ impl Service {
                         continue;
                     }
                     let failed = matches!(r, Err(_) | Ok(Finished::HostAction));
-                    self.job_log(match r {
-                        Ok(Finished::Done(text)) => text,
+                    self.job_log(match &r {
+                        Ok(Finished::Done(text)) => text.clone(),
                         Ok(Finished::Stopped) => "任务已停止".into(),
                         Ok(Finished::HostAction) => "队列状态已变化，已跳过完成后动作".into(),
                         Err(e) => format!("{e:#}"),
                     });
+                    if let Some(run) = self.running_queue() {
+                        run.finish(&r);
+                    }
                     self.error = failed;
                     let job = self.active.take();
                     if let Some(Job::Update(Action::App(repo, _), _)) = &job
@@ -625,7 +638,7 @@ impl Service {
                         }
                     }
                     if let Some(Job::Run(p, mode)) = job
-                        && mode.reports_result()
+                        && mode.is_user_queue()
                         && p.notify
                     {
                         notify(&self.status);
@@ -737,6 +750,10 @@ fn execute(
         for l in BufReader::new(output).lines().map_while(Result::ok) {
             if let Some(text) = l.strip_prefix("@maa ") {
                 let _ = sender.send(Message::Info(text.to_owned()));
+            } else if let Some(payload) = l.strip_prefix(progress::PREFIX) {
+                if let Ok((id, status)) = serde_json::from_str(payload) {
+                    let _ = sender.send(Message::Node(id, status));
+                }
             } else if let Some(payload) = l.strip_prefix(rest::PREFIX) {
                 if let Ok(plan) = serde_json::from_str(payload) {
                     let _ = sender.send(Message::Rest(plan));
@@ -1435,6 +1452,7 @@ mod rest_tests {
         let id = settings.current().id;
         settings.profiles.push(Profile::blank("另一套"));
         settings.selected = 1;
+        q.run = Execution::new(q.active.as_ref().unwrap());
         q.log("无关历史");
         q.tx.send(Message::Info("读取宿舍".into())).unwrap();
         q.tx.send(Message::PushFailure("延迟推送".into())).unwrap();
@@ -1447,7 +1465,10 @@ mod rest_tests {
         assert_eq!(q.revisits.len(), 1);
         assert_eq!(q.revisits[0].profile, id);
         assert_eq!(
-            q.run_logs
+            q.run
+                .as_ref()
+                .unwrap()
+                .logs
                 .iter()
                 .map(|(_, s)| s.as_str())
                 .collect::<Vec<_>>(),

@@ -37,6 +37,9 @@ impl Desktop {
                 .child(strong("MaaMac", 19., p.ink)),
         );
         for (i, (page, symbol, title)) in PAGES.iter().enumerate() {
+            if *page == Execution && self.service.run.is_none() {
+                continue;
+            }
             if *page == Queue || *page == Device {
                 rail = rail.child(
                     txt(
@@ -155,6 +158,9 @@ impl Desktop {
     }
     fn header(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
+        if self.page == Execution {
+            return self.execution_header(cx);
+        }
         let title = PAGES.iter().find(|r| r.0 == self.page).unwrap().2;
         let show_profiles = self.settings.profiles.len() > 1 && self.page != Updates;
         let mut heading = row().gap_3().child(strong(title, 23., p.ink).flex_none());
@@ -328,10 +334,6 @@ impl Desktop {
                             }),
                     )
                     .child(div().flex_1())
-                    .when(
-                        !choosing && !self.showing_log && !self.service.run_logs.is_empty(),
-                        |r| r.child(button("run-log", "日志", Act::RunLog(true), p, cx)),
-                    )
                     .when(!choosing, |r| {
                         r.child(
                             button("add", "＋ 添加任务", Act::ChooseTask, p, cx)
@@ -352,9 +354,7 @@ impl Desktop {
                     .child(pill(format!("已启用 {count} / {}", profile.tasks.len()), p))
                     .child(self.completion_picker(cx)),
             );
-        let inspector = if self.showing_log && !choosing {
-            self.run_log(cx)
-        } else if choosing {
+        let inspector = if choosing {
             self.task_chooser(window, cx)
         } else {
             self.inspector(window, cx)
@@ -422,81 +422,6 @@ impl Desktop {
                 .child(inspector),
         )
     }
-    fn run_log(&self, cx: &Context<Self>) -> Div {
-        let p = self.palette;
-        let service = &self.service;
-        let mut list = col()
-            .id(("run-log-list", service.run_number as usize))
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .px_4()
-            .py_3()
-            .gap_3();
-        if service.run_logs.is_empty() {
-            list = list.child(txt("等待运行日志…", 13., p.muted));
-        }
-        for (time, text) in &service.run_logs {
-            list = list.child(
-                row()
-                    .flex_none()
-                    .items_start()
-                    .gap_3()
-                    .child(
-                        txt(
-                            time.split_whitespace().last().unwrap_or(time).to_owned(),
-                            12.,
-                            p.muted,
-                        )
-                        .font_family("Menlo")
-                        .line_height(px(20.))
-                        .flex_none(),
-                    )
-                    .child(
-                        txt(
-                            text.clone(),
-                            13.,
-                            if text.contains("失败") || text.contains("Error:") {
-                                p.danger
-                            } else {
-                                p.ink
-                            },
-                        )
-                        .line_height(px(20.))
-                        .flex_1()
-                        .min_w_0(),
-                    ),
-            );
-        }
-        panel(p)
-            .flex_1()
-            .h_full()
-            .min_w_0()
-            .child(
-                row()
-                    .px_4()
-                    .h(px(56.))
-                    .flex_none()
-                    .gap_2()
-                    .child(
-                        col()
-                            .flex_1()
-                            .min_w_0()
-                            .child(strong("运行日志", 16., p.ink))
-                            .child(txt(service.run_title.clone(), 12., p.muted).truncate()),
-                    )
-                    .child(button(
-                        "back-to-task",
-                        "任务设置",
-                        Act::RunLog(false),
-                        p,
-                        cx,
-                    )),
-            )
-            .child(divider(p))
-            .child(list)
-    }
-
     fn inspector(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
         let pane = panel(p).flex_1().h_full().min_w_0();
@@ -673,6 +598,7 @@ impl Render for Desktop {
         }
         let body = match self.page {
             Queue => self.queue(window, cx).into_any_element(),
+            Execution => self.execution_page(cx).into_any_element(),
             Battle => self.battle_page(window, cx).into_any_element(),
             _ => self.pages(window, cx).into_any_element(),
         };
