@@ -22,6 +22,31 @@ def frame():
             + chunk(b"IDAT", zlib.compress(pixels)) + chunk(b"IEND", b""))
 
 
+def completion_adb(folder):
+    """A private ADB endpoint that records commands and accepts Bilibili game closure."""
+    (folder / "fixture.png").write_bytes(frame())
+    commands = folder / "commands"
+    commands.touch()
+    adb = folder / "fake-adb"
+    adb.write_text(r"""#!/bin/bash
+set -eu
+cd "$MAA_MAC_HOME"
+test -f .maamac-test
+echo "$*" >> commands
+case "$*" in
+  devices) printf 'List of devices attached\nfixture\tdevice\n';;
+  *'shell echo '*) echo 11111111;;
+  *'getprop ro.build.version.release'*) echo 13;;
+  *'wm size'*) printf '1280\n720\n';;
+  *'screencap -p'*) cat fixture.png;;
+  '-s fixture shell am force-stop com.hypergryph.arknights.bilibili') exit 0;;
+  *) exit 1;;
+esac
+""")
+    adb.chmod(0o700)
+    return adb, commands
+
+
 def fixture_source():
     override = os.getenv("MAA_MAC_FIXTURES") or os.getenv("MAA_MAC_HOME")
     return (Path(override) if override else

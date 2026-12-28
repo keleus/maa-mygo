@@ -89,6 +89,7 @@ fn merge(current: &Settings, value: Value) -> Result<(Settings, String)> {
         let mut copy = p.duplicate(unique(&next, &p.name));
         copy.device.adb = Device::default().adb;
         copy.device.launch.clear();
+        copy.after_queue = Default::default();
         for task in &mut copy.tasks {
             let obj = task.params.as_object_mut().context("任务参数格式错误")?;
             for k in [
@@ -110,7 +111,8 @@ fn merge(current: &Settings, value: Value) -> Result<(Settings, String)> {
         next.profiles.push(copy);
     }
     next.validate()?;
-    let mut note = format!("已导入 {count} 套配置，定时与汇报已关闭，请核对设备与任务");
+    let mut note =
+        format!("已导入 {count} 套配置，定时、汇报和队列完成后动作已关闭，请核对设备与任务");
     if windows {
         note.push_str(&format!(
             "。Windows 迁移已清除源石预算，跳过 {skipped} 项，停用待复核 {needs_review} 项"
@@ -826,6 +828,7 @@ mod tests {
         };
         let p = foreign.current_mut();
         p.timers[0].enabled = true;
+        p.after_queue = crate::completion::AfterQueue::Shutdown;
         p.device.launch = "/example.app".into();
         p.device.adb = "/from/elsewhere/adb".into();
         p.tasks[1].params["report_to_penguin"] = json!(true);
@@ -837,6 +840,7 @@ mod tests {
             assert_ne!(p.id, foreign.current().id);
             assert_eq!(p.device.adb, Device::default().adb);
             assert!(p.device.launch.is_empty());
+            assert_eq!(p.after_queue, crate::completion::AfterQueue::None);
             assert!(!p.timers[0].enabled);
             assert!(p.tasks[1].params.get("report_to_penguin").is_none());
             assert!(p.tasks[2].params.get("yituliu_id").is_none());

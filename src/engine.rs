@@ -7,6 +7,7 @@ pub use control::session;
 
 use crate::{
     catalog,
+    completion::AfterQueue,
     model::{Device, Profile, Task, home, write_json},
     update::Runtime,
 };
@@ -15,6 +16,7 @@ use libloading::Library;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
+    cell::Cell,
     ffi::{CStr, CString, c_char, c_void},
     fs,
     io::{self, BufRead, Write},
@@ -35,12 +37,23 @@ static STOP: AtomicBool = AtomicBool::new(false);
 
 #[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq)]
 pub enum Mode {
+    /// An explicitly started, complete task list. Only this entry point may
+    /// use the profile's completion action.
+    Queue,
     Run,
     Verify,
     Connect,
     LaunchGame,
     Probe,
 }
+impl Mode {
+    pub fn runs_tasks(self) -> bool {
+        matches!(self, Self::Run | Self::Queue)
+    }
+}
+
+// Distinct from human-readable @maa log lines, which may contain user data.
+pub const QUEUE_COMPLETED: &str = "@maamac:queue-completed";
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Request {
     pub runtime: Runtime,
@@ -96,6 +109,7 @@ struct Core {
     handle: Handle,
     _tx: Box<Sender<Event>>,
     rx: Receiver<Event>,
+    last_device_task: Cell<Option<&'static str>>,
 }
 #[derive(Default)]
 struct Outcome {
@@ -210,6 +224,7 @@ impl Core {
             handle,
             _tx: tx,
             rx,
+            last_device_task: Cell::new(None),
         };
         for (k, v) in [
             (2, device.touch.as_str()),
@@ -263,6 +278,10 @@ impl Core {
         let args = CString::new(serde_json::to_vec(&p.params(t))?)?;
         let id = unsafe { (self.api.AsstAppendTask)(self.handle, kind.as_ptr(), args.as_ptr()) };
         ensure!(id > 0, "核心拒绝了「{}」，请检查参数和资源", t.label());
+        if t.kind != "VideoRecognition" {
+            self.last_device_task
+                .set(catalog::spec(&t.kind).map(|s| s.kind));
+        }
         log(format!("已加入 · {}", t.title()));
         Ok(id)
     }
@@ -456,6 +475,15 @@ pub fn process(req: Request) -> Result<()> {
         profile: mut p,
         mode,
     } = req;
+    let after = if mode == Mode::Queue {
+        p.after_queue
+    } else {
+        AfterQueue::None
+    };
+    let mode = match mode {
+        mode if mode.runs_tasks() => Mode::Run,
+        other => other,
+    };
     if matches!(mode, Mode::Run | Mode::Verify) {
         p.check_run()?;
         if mode == Mode::Run {
@@ -669,8 +697,27 @@ pub fn process(req: Request) -> Result<()> {
         if pending {
             core.execute(&p)?;
         }
-        if p.back_home && unsafe { (core.api.AsstBackToHome)(core.handle) } == 0 {
-            log("返回主页未成功");
+        ensure!(!stopped(), "已停止");
+        // Calendar, inventory and daily-limit filters can leave a successful
+        // run with no device work. Never turn that into a host action.
+        if let Some(last) = core.last_device_task.get() {
+            if after == AfterQueue::CloseGame && last != "CloseDown" {
+                log("队列完成 · 关闭明日方舟");
+                core.append(&p, &Task::new("CloseDown"))?;
+                core.execute(&p).context("队列已完成，关闭明日方舟失败")?;
+            } else if p.back_home
+                && last != "CloseDown"
+                && after != AfterQueue::CloseEmulator
+                && unsafe { (core.api.AsstBackToHome)(core.handle) } == 0
+            {
+                log("返回主页未成功");
+            }
+            if after.on_host() {
+                ensure!(!stopped(), "已停止");
+                println!("{QUEUE_COMPLETED}");
+            }
+        } else if after != AfterQueue::None {
+            log("未执行设备任务，跳过完成后动作");
         }
     } else {
         log("队列验证通过，未连接设备或执行任务");

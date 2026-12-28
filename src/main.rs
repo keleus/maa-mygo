@@ -2,6 +2,7 @@ mod adb;
 mod calendar;
 mod catalog;
 mod choices;
+mod completion;
 mod data;
 mod editor;
 mod engine;

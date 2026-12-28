@@ -1,6 +1,7 @@
 //! A single queue arbitrates manual runs, schedules and runtime maintenance.
 use crate::{
-    engine::{Mode, Request},
+    completion::{AfterQueue, GRACE_SECONDS},
+    engine::{Mode, QUEUE_COMPLETED, Request},
     model::{Profile, ScheduledStart, Settings, home},
     update::{self, Action, Channel, Installation},
 };
@@ -28,6 +29,9 @@ pub enum Job {
 impl Job {
     pub fn title(&self) -> String {
         match self {
+            Self::Run(p, Mode::Queue) if p.after_queue != AfterQueue::None => {
+                format!("{} · 执行队列 · 完成后{}", p.name, p.after_queue.label())
+            }
             Self::Run(p, m) => format!(
                 "{} · {}",
                 p.name,
@@ -54,7 +58,14 @@ impl Job {
 enum Message {
     Info(String),
     Transfer(update::Transfer),
-    End(Result<String>),
+    End(Result<Finished>),
+}
+enum Finished {
+    Done(String),
+    Stopped,
+    // The worker ran device tasks and exited successfully. The resident
+    // service owns the countdown and arbitrates any newly queued work.
+    HostAction,
 }
 // A check belongs to the exact device, runtime and (for verification) task list tested.
 struct Check {
@@ -99,12 +110,16 @@ pub struct Service {
     pub installed: Installation,
     pub waiting: VecDeque<Job>,
     pub active: Option<Job>,
+    pub run_title: String,
+    pub run_number: u64,
+    pub run_logs: VecDeque<(String, String)>,
     pub logs: VecDeque<(String, String)>,
     pub status: String,
     pub error: bool,
     pub runtime_error: Option<String>,
     pub core_result: Option<(Channel, bool, String)>,
     pub transfer: Option<update::Transfer>,
+    pending: Option<(AfterQueue, Instant)>,
     stop: Arc<AtomicBool>,
     rx: Receiver<Message>,
     tx: Sender<Message>,
@@ -121,12 +136,16 @@ impl Service {
             verification: None,
             waiting: VecDeque::new(),
             active: None,
+            run_title: String::new(),
+            run_number: 0,
+            run_logs: VecDeque::new(),
             logs: VecDeque::new(),
             status: String::new(),
             error: false,
             runtime_error: None,
             core_result: None,
             transfer: None,
+            pending: None,
             stop: Arc::default(),
             rx,
             tx,
@@ -168,7 +187,18 @@ impl Service {
         self.log(msg);
         self.error = true;
     }
+    fn job_log(&mut self, text: impl Into<String>) {
+        self.log(text);
+        if matches!(self.active, Some(Job::Run(_, Mode::Run | Mode::Queue))) {
+            self.run_logs.push_front(self.logs[0].clone());
+            self.run_logs.truncate(500);
+        }
+    }
     pub fn clear(&mut self) {
+        self.run_logs.clear();
+        if self.active.is_none() {
+            self.run_title.clear();
+        }
         self.logs.clear();
         let _ = fs::remove_file(home().join("history.log"));
     }
@@ -181,10 +211,15 @@ impl Service {
         last.matches(p, &self.installed.active)
             .then_some((last.passed, last.message.as_str()))
     }
-    pub fn enqueue(&mut self, job: Job) -> Result<()> {
-        if let Job::Run(ref p, mode) = job {
-            if matches!(mode, Mode::Verify | Mode::Run) {
+    pub fn enqueue(&mut self, mut job: Job) -> Result<()> {
+        if let Job::Run(ref mut p, mode) = job {
+            if mode.runs_tasks() || matches!(mode, Mode::Verify) {
                 p.check_run()?;
+            }
+            if mode == Mode::Queue {
+                p.after_queue.check(&p.device)?;
+            } else {
+                p.after_queue = AfterQueue::None;
             }
             if mode == Mode::LaunchGame {
                 p.device.validate()?;
@@ -242,7 +277,7 @@ impl Service {
                 let job = self.waiting.pop_back().expect("enqueue appended a job");
                 self.waiting.insert(priority, job);
                 priority += 1;
-                if matches!(self.active, Some(Job::Run(_, Mode::Run)))
+                if matches!(self.active, Some(Job::Run(_, mode)) if mode.runs_tasks())
                     && !self.stop.load(Ordering::Relaxed)
                 {
                     self.cancel();
@@ -252,8 +287,13 @@ impl Service {
     }
     pub fn cancel(&mut self) {
         if self.active.is_some() {
+            let countdown = self.countdown();
             self.stop.store(true, Ordering::Relaxed);
-            self.log("正在停止当前任务…");
+            if let Some((action, _)) = countdown {
+                self.job_log(format!("已取消{}", action.label()));
+            } else {
+                self.job_log("正在停止当前任务…");
+            }
         }
     }
     fn start(&mut self, job: Job, prevent_sleep: bool) {
@@ -261,8 +301,13 @@ impl Service {
         let runtime = self.installed.active.clone();
         self.stop = Arc::default();
         let stop = self.stop.clone();
-        self.log(format!("开始 · {}", job.title()));
+        if matches!(job, Job::Run(_, Mode::Run | Mode::Queue)) {
+            self.run_logs.clear();
+            self.run_title = job.title();
+            self.run_number += 1;
+        }
         self.active = Some(job.clone());
+        self.job_log(format!("开始 · {}", job.title()));
         thread::spawn(move || {
             let result = std::panic::catch_unwind(|| match job {
                 Job::Run(p, mode) => execute(
@@ -282,29 +327,103 @@ impl Service {
                             update::Progress::Transfer(t) => Message::Transfer(t),
                         });
                     })
+                    .map(Finished::Done)
                 }
             })
             .unwrap_or_else(|_| Err(anyhow::anyhow!("后台作业异常退出")));
             let _ = tx.send(Message::End(result));
         });
     }
-    pub fn tick(&mut self, settings: &mut Settings) -> bool {
+    pub fn countdown(&self) -> Option<(AfterQueue, u64)> {
+        let (action, deadline) = self.pending?;
+        (action.power() && !self.stop.load(Ordering::Relaxed)).then(|| {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            (action, remaining.as_secs_f64().ceil() as u64)
+        })
+    }
+
+    fn finish_queue(&mut self, settings: &Settings, editing: bool) {
+        let Some((action, deadline)) = self.pending else {
+            return;
+        };
+        let Some(Job::Run(profile, Mode::Queue)) = self.active.as_ref() else {
+            self.pending = None;
+            return;
+        };
+        let reason =
+            if self.stop.load(Ordering::Relaxed) {
+                Some("用户已取消")
+            } else if !self.waiting.is_empty() {
+                Some("还有任务等待运行")
+            } else if action.power() && editing {
+                Some("有未保存的编辑或待确认操作")
+            } else if !settings.profiles.iter().any(|p| {
+                p.id == profile.id && p.after_queue == action && p.device == profile.device
+            }) {
+                Some("配置已更改")
+            } else {
+                None
+            };
+        if let Some(reason) = reason {
+            self.pending = None;
+            let text = format!(
+                "{} · 队列已完成，跳过{} · {reason}",
+                profile.name,
+                action.label()
+            );
+            let _ = self.tx.send(Message::End(Ok(Finished::Done(text))));
+            return;
+        }
+        if Instant::now() < deadline {
+            return;
+        }
+        self.pending = None;
+        let (name, device) = (profile.name.clone(), profile.device.clone());
+        let (tx, stop) = (self.tx.clone(), self.stop.clone());
+        thread::spawn(move || {
+            let result = std::panic::catch_unwind(|| action.perform(&device, &stop))
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("完成后操作异常退出")))
+                .with_context(|| format!("{name} · 队列已完成，{}失败", action.label()))
+                .map(|message| Finished::Done(format!("{name} · {message}")));
+            let _ = tx.send(Message::End(result));
+        });
+    }
+
+    pub fn tick(&mut self, settings: &mut Settings, editing: bool) -> bool {
         let mut changed = false;
         while let Ok(msg) = self.rx.try_recv() {
             changed = true;
             match msg {
                 Message::Info(m) => {
                     self.transfer = None;
-                    self.log(m);
+                    self.job_log(m);
                 }
                 Message::Transfer(t) => self.transfer = Some(t),
                 Message::End(r) => {
                     self.transfer = None;
-                    let job = self.active.take();
-                    match r {
-                        Ok(text) => self.log(text),
-                        Err(e) => self.fail(format!("{e:#}")),
+                    if matches!(r, Ok(Finished::HostAction))
+                        && let Some(Job::Run(profile, Mode::Queue)) = &self.active
+                        && profile.after_queue.on_host()
+                    {
+                        let action = profile.after_queue;
+                        let grace = if action.power() { GRACE_SECONDS } else { 0 };
+                        self.pending = Some((action, Instant::now() + Duration::from_secs(grace)));
+                        self.job_log(format!(
+                            "{} · 队列已完成，准备{}",
+                            profile.name,
+                            action.label()
+                        ));
+                        continue;
                     }
+                    let failed = matches!(r, Err(_) | Ok(Finished::HostAction));
+                    self.job_log(match r {
+                        Ok(Finished::Done(text)) => text,
+                        Ok(Finished::Stopped) => "任务已停止".into(),
+                        Ok(Finished::HostAction) => "队列状态已变化，已跳过完成后动作".into(),
+                        Err(e) => format!("{e:#}"),
+                    });
+                    self.error = failed;
+                    let job = self.active.take();
                     if let Some(Job::Update(
                         Action::Check
                         | Action::Install
@@ -343,7 +462,7 @@ impl Service {
                             self.verification = Some(result);
                         }
                     }
-                    if let Some(Job::Run(p, Mode::Run)) = job
+                    if let Some(Job::Run(p, Mode::Run | Mode::Queue)) = job
                         && p.notify
                     {
                         notify(&self.status);
@@ -367,6 +486,10 @@ impl Service {
                 Ok(profiles) => self.dispatch_scheduled(profiles),
                 Err(e) => self.fail(format!("无法保存定时状态 · {e}")),
             }
+        }
+        if self.pending.is_some() {
+            self.finish_queue(settings, editing);
+            changed = true;
         }
         if self.active.is_none()
             && self.waiting.is_empty()
@@ -407,7 +530,7 @@ fn execute(
     stop: &AtomicBool,
     tx: &Sender<Message>,
     prevent_sleep: bool,
-) -> Result<String> {
+) -> Result<Finished> {
     let bytes = serde_json::to_vec(&req)?;
     let mut child = Command::new(std::env::current_exe()?)
         .arg("--worker")
@@ -418,7 +541,7 @@ fn execute(
     let mut input = child.stdin.take().context("无法打开任务管道")?;
     input.write_all(&bytes)?;
     input.write_all(b"\n")?;
-    let mut awake = if prevent_sleep && req.mode == Mode::Run {
+    let mut awake = if prevent_sleep && req.mode.runs_tasks() {
         Command::new("/usr/bin/caffeinate")
             .args(["-i", "-w", &child.id().to_string()])
             .spawn()
@@ -430,11 +553,15 @@ fn execute(
     let errors = child.stderr.take().unwrap();
     let sender = tx.clone();
     let read = thread::spawn(move || {
+        let mut completed = false;
         for l in BufReader::new(output).lines().map_while(Result::ok) {
             if let Some(text) = l.strip_prefix("@maa ") {
                 let _ = sender.send(Message::Info(text.to_owned()));
+            } else if l == QUEUE_COMPLETED {
+                completed = true;
             }
         }
+        completed
     });
     let err = thread::spawn(move || {
         let mut lines = VecDeque::new();
@@ -453,7 +580,7 @@ fn execute(
             break s;
         }
         if (stop.load(Ordering::Relaxed)
-            || req.mode != Mode::Run && begin.elapsed() > Duration::from_secs(120))
+            || !req.mode.runs_tasks() && begin.elapsed() > Duration::from_secs(120))
             && cancel.is_none()
         {
             let _ = input.write_all(b"stop\n");
@@ -468,18 +595,21 @@ fn execute(
         let _ = a.kill();
         let _ = a.wait();
     }
-    let _ = read.join();
+    let completed = read.join().unwrap_or(false);
     let e = err.join().unwrap_or_default();
     if stop.load(Ordering::Relaxed) {
         if req.mode == Mode::LaunchGame {
-            return Ok("已停止等待游戏启动".into());
+            return Ok(Finished::Done("已停止等待游戏启动".into()));
         }
-        ensure!(req.mode == Mode::Run, "已取消检查");
-        return Ok("任务已停止".into());
+        ensure!(req.mode.runs_tasks(), "已取消检查");
+        return Ok(Finished::Stopped);
     }
     ensure!(cancel.is_none(), "连接或验证超时");
     ensure!(status.success(), "{} · {} {}", req.profile.name, status, e);
-    Ok(format!(
+    if completed && req.mode == Mode::Queue && req.profile.after_queue.on_host() {
+        return Ok(Finished::HostAction);
+    }
+    Ok(Finished::Done(format!(
         "{} · {}",
         req.profile.name,
         match req.mode {
@@ -488,7 +618,7 @@ fn execute(
             Mode::LaunchGame => "明日方舟已打开，未执行任务队列",
             _ => "任务完成",
         }
-    ))
+    )))
 }
 
 #[cfg(feature = "ui-smoke")]
@@ -499,6 +629,7 @@ pub fn check_conflicts() -> Result<()> {
     let scheduled = |name: &str, policy| {
         let mut p = Profile::new(name);
         p.scheduled_start = policy;
+        p.after_queue = AfterQueue::Shutdown;
         p
     };
     q.dispatch_scheduled(vec![
@@ -506,6 +637,9 @@ pub fn check_conflicts() -> Result<()> {
         scheduled("normal", ScheduledStart::Queue),
     ]);
     ensure!(q.waiting.len() == 1);
+    ensure!(
+        matches!(q.waiting.front(), Some(Job::Run(p, Mode::Run)) if p.after_queue == AfterQueue::None)
+    );
     ensure!(!q.stop.load(Ordering::Relaxed));
     let mut invalid = scheduled("invalid", ScheduledStart::Interrupt);
     invalid.tasks.clear();
@@ -551,5 +685,102 @@ mod tests {
         p.device.client = "Official".into();
         runtime.ota = "23".into();
         assert!(!connected.matches(&p, &runtime));
+    }
+}
+
+#[cfg(test)]
+mod completion_tests {
+    use super::*;
+
+    fn fixture(mode: Mode, action: AfterQueue) -> (Service, Settings) {
+        let mut settings = Settings::default();
+        settings.current_mut().after_queue = action;
+        let mut queue = Service::new().unwrap();
+        queue.active = Some(Job::Run(Box::new(settings.current().clone()), mode));
+        (queue, settings)
+    }
+
+    #[test]
+    fn only_a_successful_full_queue_can_begin_a_countdown() {
+        for mode in [
+            Mode::Verify,
+            Mode::Run,
+            Mode::Connect,
+            Mode::LaunchGame,
+            Mode::Probe,
+        ] {
+            let (mut q, mut s) = fixture(mode, AfterQueue::Shutdown);
+            q.tx.send(Message::End(Ok(Finished::HostAction))).unwrap();
+            q.tick(&mut s, false);
+            assert!(q.pending.is_none() && q.active.is_none());
+        }
+        for result in [
+            Err(anyhow::anyhow!("失败")),
+            Ok(Finished::Done("无可执行任务".into())),
+        ] {
+            let (mut q, mut s) = fixture(Mode::Queue, AfterQueue::Shutdown);
+            q.tx.send(Message::End(result)).unwrap();
+            q.tick(&mut s, false);
+            assert!(q.pending.is_none() && q.active.is_none());
+        }
+        for action in [AfterQueue::Shutdown, AfterQueue::Sleep] {
+            let (mut q, mut s) = fixture(Mode::Queue, action);
+            q.tx.send(Message::End(Ok(Finished::HostAction))).unwrap();
+            q.tick(&mut s, false);
+            assert!(q.countdown().is_some_and(|(a, seconds)| a == action
+                && seconds > 0
+                && seconds <= GRACE_SECONDS));
+            q.cancel();
+            q.tick(&mut s, false);
+            q.tick(&mut s, false);
+            assert!(q.pending.is_none() && q.active.is_none() && q.status.contains("用户已取消"));
+        }
+    }
+
+    #[test]
+    fn another_job_a_draft_or_a_changed_profile_cancels_power() {
+        for case in ["waiting", "editing", "device", "setting", "stopped"] {
+            let (mut q, mut s) = fixture(Mode::Queue, AfterQueue::Shutdown);
+            match case {
+                "waiting" => q
+                    .waiting
+                    .push_back(Job::Run(Box::new(Profile::new("later")), Mode::Run)),
+                "device" => s.current_mut().device.address = "emulator-5554".into(),
+                "setting" => s.current_mut().after_queue = AfterQueue::None,
+                "stopped" => q.cancel(),
+                _ => (),
+            }
+            q.tx.send(Message::End(Ok(Finished::HostAction))).unwrap();
+            q.tick(&mut s, case == "editing");
+            assert!(q.countdown().is_none(), "{case}");
+            // Never execute the placeholder waiting job.
+            q.waiting.clear();
+            q.tick(&mut s, false);
+            assert!(
+                q.active.is_none() && q.status.contains("跳过"),
+                "{case} · {}",
+                q.status
+            );
+        }
+    }
+
+    #[test]
+    fn deadline_performs_the_selected_action_once_in_test_mode() {
+        for action in [
+            AfterQueue::CloseEmulator,
+            AfterQueue::Shutdown,
+            AfterQueue::Sleep,
+        ] {
+            let (mut q, s) = fixture(Mode::Queue, action);
+            q.pending = Some((action, Instant::now()));
+            q.finish_queue(&s, false);
+            q.finish_queue(&s, false);
+            let result = q.rx.recv_timeout(Duration::from_secs(3)).unwrap();
+            let Message::End(Ok(Finished::Done(message))) = result else {
+                panic!("未拦截系统操作")
+            };
+            assert!(message.contains("测试已拦截") && message.contains(action.label()));
+            assert!(q.rx.try_recv().is_err() && q.pending.is_none());
+        }
     }
 }

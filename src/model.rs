@@ -10,7 +10,7 @@ use std::{
 };
 use uuid::Uuid;
 
-use crate::catalog;
+use crate::{catalog, completion::AfterQueue};
 
 pub fn background_test() -> bool {
     cfg!(test)
@@ -464,6 +464,8 @@ pub struct Profile {
     #[serde(default)]
     pub back_home: bool,
     #[serde(default)]
+    pub after_queue: AfterQueue,
+    #[serde(default)]
     pub run_limit_minutes: u32,
     #[serde(default)]
     pub scheduled_start: ScheduledStart,
@@ -504,6 +506,7 @@ impl Profile {
             timers: vec![],
             notify: false,
             back_home: false,
+            after_queue: AfterQueue::None,
             run_limit_minutes: 0,
             scheduled_start: ScheduledStart::Queue,
             reminder_minutes: 0,

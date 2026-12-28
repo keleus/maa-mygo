@@ -20,6 +20,7 @@ mod tools;
 mod widgets;
 use crate::{
     catalog,
+    completion::AfterQueue,
     editor::Edit,
     engine::Mode,
     model::{self, Onboarding as Step, Profile, Settings, Task, home},

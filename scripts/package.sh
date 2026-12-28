@@ -33,6 +33,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <key>NSHighResolutionCapable</key><true/>
 <key>NSLocalNetworkUsageDescription</key><string>连接你指定的模拟器或游戏设备。</string>
 <key>NSScreenCaptureUsageDescription</key><string>使用 PlayCover 的系统截图模式识别游戏窗口。</string>
+<key>NSAppleEventsUsageDescription</key><string>仅在你确认整队完成后关机时，请求系统事件执行关机。</string>
 </dict></plist>
 PLIST
 plutil -lint "$app/Contents/Info.plist"

@@ -227,7 +227,31 @@ impl Desktop {
         self.next_tick = cx.spawn(async move |weak, cx| {
             Timer::after(delay).await;
             let _ = weak.update(cx, |ui, cx| {
-                let changed = ui.service.tick(&mut ui.settings);
+                let editing = ui.dirty
+                    || ui.confirm.is_some()
+                    || ui.dragging.is_some()
+                    || ui.shift_editor.is_some()
+                    || ui.profile_draft.is_some()
+                    || ui.timer_tasks.is_some();
+                let counting_down = ui.service.countdown().is_some();
+                let changed = ui.service.tick(&mut ui.settings, editing);
+                if !counting_down && ui.service.countdown().is_some() {
+                    // The queue may have outlived its window. Always make
+                    // cancellation visible, once, at the start of the grace period.
+                    cx.defer(|cx| {
+                        let view = desktop(cx);
+                        if view.read(cx).service.countdown().is_some()
+                            && let Err(error) = show_window(None, cx)
+                        {
+                            view.update(cx, |ui, cx| {
+                                ui.service.cancel();
+                                ui.service
+                                    .fail(format!("无法显示倒计时，已取消电源操作 · {error:#}"));
+                                ui.sync_status(cx);
+                            });
+                        }
+                    });
+                }
                 if changed {
                     ui.sync_status(cx);
                 }

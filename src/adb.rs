@@ -54,7 +54,7 @@ pub(crate) fn interruptible(
     path: &str,
     args: &[&str],
     deadline: Instant,
-    stopped: fn() -> bool,
+    stopped: impl Fn() -> bool,
 ) -> io::Result<Reply> {
     if stopped() {
         return Err(io::ErrorKind::Interrupted.into());
