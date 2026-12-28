@@ -102,6 +102,7 @@ impl Desktop {
         self.settings = next;
         self.battle = Default::default();
         self.roster = Default::default();
+        self.daily = Default::default();
         self.scan = Default::default();
         self.push_tests.clear();
         self.emulator = None;

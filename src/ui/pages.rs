@@ -20,10 +20,13 @@ impl Desktop {
         let p = self.palette;
         let profile = self.profile().clone();
         let body = col()
-            .id(SharedString::from(format!(
-                "page-{:?}-{}",
-                self.page, self.settings.selected
-            )))
+            .id(SharedString::from(
+                if self.page == History && self.daily.open {
+                    format!("daily-{:?}-{}", self.daily.period, self.settings.selected)
+                } else {
+                    format!("page-{:?}-{}", self.page, self.settings.selected)
+                },
+            ))
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
@@ -488,6 +491,7 @@ impl Desktop {
                     ));
                 body.child(a).child(b).child(c)
             }
+            History if self.daily.open => body.child(self.daily_view(cx)),
             History => {
                 let busy = self.service.active.is_some();
                 let mut header = card(p).child(

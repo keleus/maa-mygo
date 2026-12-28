@@ -1,6 +1,7 @@
 //! Runs only in a short-lived child. MaaCore's resource registry is process-global.
 //! Keeping each job in its own process also isolates crashes and channel changes.
 mod bluestacks;
+mod combat;
 mod control;
 mod copilot;
 mod dorm;
@@ -108,7 +109,9 @@ unsafe extern "C" fn callback(code: i32, details: *const c_char, context: *mut c
     }
     // SAFETY: Core lends this string until return. The boxed sender outlives AsstDestroy.
     let bytes = unsafe { CStr::from_ptr(details) }.to_bytes();
-    if code == 20001 && !std::str::from_utf8(bytes).is_ok_and(|s| copilot::relevant_start(s))
+    if code == 20001
+        && !std::str::from_utf8(bytes)
+            .is_ok_and(|s| copilot::relevant_start(s) || s.contains("StoneConfirm"))
         || code == 20002 && !std::str::from_utf8(bytes).is_ok_and(|s| s.contains(recruit::PREFIX))
     {
         return;
@@ -134,6 +137,7 @@ struct Outcome {
     idle: Option<Instant>,
     inventory: Option<Value>,
     copilot: copilot::Progress,
+    daily: combat::Collector,
     slots: recruit::Slots,
     dorms: usize,
 }
@@ -368,6 +372,11 @@ impl Core {
             let what = data["what"].as_str().unwrap_or("");
             let details = &data["details"];
             let title = catalog::label(chain);
+            if chain == "Fight"
+                && let Err(e) = outcome.daily.observe(p, code, &data, chrono::Utc::now())
+            {
+                log(format!("作战日报保存失败 · {e:#}"));
+            }
             if crate::copilot::is_task(chain) {
                 let previous = outcome.copilot.current();
                 if let Some(row) = outcome.copilot.completed(code, &data) {

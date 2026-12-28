@@ -213,6 +213,7 @@ impl Desktop {
         self.index = Default::default();
         self.battle = Default::default();
         self.roster = Default::default();
+        self.daily = Default::default();
         self.picker = Default::default();
         self.dropdown = Default::default();
         self.dragging = None;

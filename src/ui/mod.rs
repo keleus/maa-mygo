@@ -1,5 +1,6 @@
 mod add_task;
 mod battle;
+mod daily;
 mod dashboard;
 mod device;
 mod dialog;
@@ -82,6 +83,7 @@ enum Act {
 
     Page(Page),
     Battle(battle::Action),
+    Daily(daily::Action),
     Profile(usize),
     NewProfile,
     ProfileSource(profile::Source),
@@ -159,6 +161,7 @@ struct Desktop {
     settings: Settings,
     battle: battle::State,
     roster: roster::State,
+    daily: daily::State,
     scan: device::Scan,
     permissions: crate::permission::Permissions,
     push_tests: std::collections::BTreeMap<PushChannel, notifications::Test>,
@@ -210,6 +213,7 @@ impl Desktop {
             status_bar: None,
             battle: Default::default(),
             roster: Default::default(),
+            daily: Default::default(),
             next_tick: gpui::Task::ready(()),
             palette: Palette::new(settings.dark),
             index: Default::default(),
@@ -563,6 +567,7 @@ impl Desktop {
                     | Act::Single
                     | Act::FromHere
                     | Act::Battle(_)
+                    | Act::Daily(_)
                     | Act::Recognize(..)
                     | Act::Report(_)
             )
@@ -730,6 +735,9 @@ impl Desktop {
         if !confirmed && self.ask(&act, window, cx)? {
             return Ok(());
         }
+        if let Act::Daily(action) = act {
+            return self.daily_action(action, cx);
+        }
         if let Act::Battle(action) = act {
             return self.battle_action(action, window, cx);
         }
@@ -834,6 +842,7 @@ impl Desktop {
                 save = false;
             }
             Act::Page(page) => {
+                self.daily.open = false;
                 if page != Battle {
                     self.battle.cancel();
                 }

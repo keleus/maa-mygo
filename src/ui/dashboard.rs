@@ -177,6 +177,9 @@ impl Desktop {
         if self.dirty {
             actions = actions.child(self.save_row(cx));
         }
+        if self.page == History {
+            actions = actions.child(self.history_tabs(cx));
+        }
         if self.page == Battle {
             actions = actions.child(self.battle_actions(cx));
         }
@@ -634,6 +637,7 @@ impl Render for Desktop {
         self.update_drag(window, cx);
         if self.settings.onboarding != Step::Complete
             || matches!(self.page, Queue | Results | Battle)
+            || (self.page == History && self.daily.open)
         {
             self.index.reload(&self.service.installed.active);
         }

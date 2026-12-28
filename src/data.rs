@@ -18,6 +18,7 @@ pub struct Index {
     pub maps: std::sync::Arc<crate::copilot::Maps>,
     pub(crate) version: Runtime,
     pub items: BTreeMap<String, String>,
+    pub materials: std::collections::BTreeSet<String>,
     pub(crate) events: Value,
     pub(crate) main: Vec<crate::stages::Stage>,
 }
@@ -62,10 +63,16 @@ impl Index {
         let roots = rt.layers();
         self.events = crate::calendar::events(rt);
         self.items.clear();
+        self.materials.clear();
         self.choices = crate::choices::Choices::load(&roots);
         for r in &roots {
             if let Some(Value::Object(items)) = read(r.join("resource/item_index.json")) {
                 for (id, info) in items {
+                    if info["classifyType"] == "MATERIAL" {
+                        self.materials.insert(id.clone());
+                    } else {
+                        self.materials.remove(&id);
+                    }
                     if let Some(name) = info["name"].as_str() {
                         self.items.insert(id, name.into());
                     }
@@ -96,12 +103,15 @@ impl Index {
 
 /// Game days start at 04:00 server time. The EN client uses a fixed UTC−7 offset.
 pub fn game_day(now: chrono::DateTime<Utc>, client: &str) -> chrono::NaiveDate {
+    (server_time(now, client) - chrono::Duration::hours(4)).date()
+}
+pub fn server_time(now: chrono::DateTime<Utc>, client: &str) -> chrono::NaiveDateTime {
     let offset = match client {
         "YoStarEN" => -7,
         "YoStarJP" | "YoStarKR" => 9,
         _ => 8,
     };
-    (now + chrono::Duration::hours(offset - 4)).date_naive()
+    (now + chrono::Duration::hours(offset)).naive_utc()
 }
 pub fn due(
     now: chrono::DateTime<Utc>,

@@ -333,6 +333,24 @@ impl Desktop {
             .flex_none()
             .child(tabs)
             .child(divider(p));
+        if view.is_none() {
+            panel = panel.child(
+                row()
+                    .gap_2()
+                    .child(
+                        txt("这里只显示上次结算，历史汇总见作战日报。", 12.5, p.muted)
+                            .flex_1()
+                            .min_w_0(),
+                    )
+                    .child(button(
+                        "view-daily",
+                        "作战日报",
+                        Act::Daily(daily::Action::Open),
+                        p,
+                        cx,
+                    )),
+            );
+        }
         if view == Some(Operators) {
             panel = panel.child(
                 row()

@@ -4,6 +4,7 @@ mod catalog;
 mod choices;
 mod completion;
 mod copilot;
+mod daily;
 mod data;
 mod editor;
 mod engine;
