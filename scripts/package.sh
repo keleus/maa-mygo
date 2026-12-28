@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 if ! command -v cargo >/dev/null; then source "$HOME/.cargo/env"; fi
 version=$(sed -n 's/^version = "\([^"]*\)".*/\1/p' Cargo.toml | head -1)
-arch=$(rustc -vV | sed -n 's/^host: \([^-]*\)-.*/\1/p')
+[[ $# -eq 0 || ( $# -eq 1 && $1 == --prepare ) ]] || { echo "Usage: $0 [--prepare]" >&2; exit 2; }
 cargo build --locked --release
 mkdir -p dist
 stage=$(mktemp -d "$PWD/dist/.package.XXXXXX")
@@ -37,13 +37,10 @@ cat > "$app/Contents/Info.plist" <<PLIST
 </dict></plist>
 PLIST
 plutil -lint "$app/Contents/Info.plist"
-scripts/sign-app.sh "$app"
-archive="MaaMac-v$version-macos-$arch.zip"
-(cd "$stage" && /usr/bin/zip -qry "$archive" MaaMac.app)
+# CI imports its private key only after all build tools have exited.
+if [[ ${1:-} != --prepare ]]; then scripts/sign-app.sh "$app"; fi
 if [[ -e dist/MaaMac.app ]]; then
     test "$(/usr/bin/plutil -extract CFBundleIdentifier raw -o - dist/MaaMac.app/Contents/Info.plist)" = local.maamac.desktop
     mv dist/MaaMac.app "$stage/previous.app"
 fi
 mv "$app" dist/
-mv "$stage/$archive" dist/
-(cd dist && shasum -a 256 "$archive" > "$archive.sha256" && cat "$archive.sha256")
