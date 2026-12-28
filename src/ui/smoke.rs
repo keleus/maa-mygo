@@ -1,5 +1,7 @@
 //! Opt-in integration harness run by scripts/test-ui.sh with an isolated data directory.
 mod background;
+mod copilot;
+mod history;
 mod planning;
 use super::*;
 use gpui_component::input::{Enter, Escape, MoveDown, MoveUp};
@@ -28,6 +30,7 @@ enum DropAt {
     Target,
     Outside,
     Escape,
+    Rejected,
 }
 
 enum Interaction {
@@ -69,7 +72,10 @@ pub(super) fn start(view: &Entity<Desktop>, handle: AnyWindowHandle, cx: &mut Ap
     cx.spawn(async move |cx| {
         let result = match suite.as_str() {
             "background" => background::run(&weak, handle, cx).await,
+            "copilot" => copilot::run(&weak, handle, cx).await,
+            "daily" => history::run(&weak, handle, cx).await,
             "planning" => planning::run(&weak, handle, cx).await,
+            "notifications" => planning::notifications(&weak, handle, cx).await,
             _ => run(&weak, handle, cx, suite == "recruit").await,
         };
         if let Err(error) = result {
@@ -845,6 +851,10 @@ async fn drag(
         weak.update(cx, |ui, _| {
             if key.is_empty() {
                 json!(ui.profile().tasks)
+            } else if key == battle::LIST {
+                json!(ui.profile().copilot.items)
+            } else if key == timers::LIST {
+                json!(ui.profile().timers)
             } else {
                 serde_json::Value::Array(
                     crate::editor::ordered_values(&ui.task().unwrap().params, key).into_owned(),
@@ -857,6 +867,8 @@ async fn drag(
     let target = bounds(to)?;
     let grab = if key.is_empty() {
         point(px(-35.), px(-9.))
+    } else if key == timers::LIST {
+        timers::cells(from)?[0].center() - source.center() + point(px(-2.), px(-5.))
     } else {
         Point::default()
     };
@@ -882,7 +894,7 @@ async fn drag(
         bounds(from)?,
         bounds(to)?
     );
-    if key.is_empty() {
+    if key.is_empty() || key == timers::LIST {
         Timer::after(Duration::from_millis(185)).await;
         draw(cx)?;
         ensure!(rows(cx)? == before, "拖动预览不应改变原队列");

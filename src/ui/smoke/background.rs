@@ -154,22 +154,185 @@ pub(super) async fn run(
         weak.update(cx, |ui, _| ui.page == Queue && !ui.index.items.is_empty())?,
         "重建后快捷键未生效或未按需加载游戏索引"
     );
+    // Inspect every job synchronously, before a service tick can start it.
+    reopened.update(cx, |_, w, cx| {
+        weak.update(cx, |ui, cx| -> Result<()> {
+            ui.dispatch(Act::AfterQueue(AfterQueue::Shutdown), w, cx);
+            ui.dispatch(Act::Select(1), w, cx);
+            let tasks = ui.profile().tasks.clone();
+            for (act, mode) in [
+                (Act::Single, Mode::Run),
+                (Act::FromHere, Mode::Run),
+                (Act::Run(Mode::Verify), Mode::Verify),
+                (Act::Run(Mode::Connect), Mode::Connect),
+            ] {
+                ui.dispatch(act.clone(), w, cx);
+                let Some(Job::Run(job, actual)) = ui.service.waiting.pop_front() else {
+                    anyhow::bail!("未捕获 {act:?} · {:?}", ui.notice);
+                };
+                ensure!(ui.service.waiting.is_empty() && ui.confirm.is_none());
+                ensure!(actual == mode && job.after_queue == AfterQueue::None);
+                match act {
+                    Act::Single => ensure!(job.tasks.len() == 1 && job.tasks[0].id == tasks[1].id),
+                    Act::FromHere => ensure!(json!(job.tasks) == json!(&tasks[1..])),
+                    _ => ensure!(json!(job.tasks) == json!(tasks)),
+                }
+            }
+            ensure!(ui.profile().after_queue == AfterQueue::Shutdown);
+            Ok(())
+        })?
+    })??;
     reopened.update(cx, |_, w, cx| {
         w.dispatch_keystroke(Keystroke::parse("cmd-w").unwrap(), cx);
     })?;
     check_background(cx)?;
     ensure!(draft.upgrade().is_none(), "已取消的草稿输入框仍驻留");
 
+    // A successful real worker must report completion to the resident service.
+    // Replace every device, task and notification setting before admission.
+    let fixture = home().join("fake-adb");
+    ensure!(fixture.is_file() && !fixture.is_symlink());
+    let saved = weak.update(cx, |ui, cx| {
+        let saved = ui.settings.clone();
+        let mut test = saved.clone();
+        ui.page = Queue;
+        test.prevent_sleep = false;
+        let mut profile = Profile::blank("模拟设备");
+        profile.device.adb = fixture.to_string_lossy().into_owned();
+        profile.device.address = "fixture".into();
+        profile.device.touch = "adb".into();
+        profile.after_queue = AfterQueue::Shutdown;
+        let mut task = Task::new("Custom");
+        task.params = json!({"task_names": ["Stop"]});
+        profile.tasks.push(task);
+        *test.current_mut() = profile;
+        ui.use_profiles(test);
+        ui.sync_status(cx);
+        saved
+    })?;
+
+    // Even a windowless menu-bar request must show the power confirmation.
+    ensure!(
+        weak.update(cx, |ui, _| ui.status_bar.as_ref().unwrap().run_title())?
+            .contains("Mac 关机"),
+        "后台运行菜单未说明完成后动作"
+    );
+    cx.update(|cx| status::handle(status::Event::Run, cx))?;
+    let power = cx
+        .update(|cx| lifecycle::window(cx))?
+        .context("未打开关机确认弹窗")?;
+    native_window(power, cx)?;
+    power.update(cx, |_, w, cx| -> Result<()> {
+        weak.update(cx, |ui, _| -> Result<()> {
+            ensure!(
+                ui.confirm
+                    .as_ref()
+                    .is_some_and(|d| d.action == Act::Run(Mode::Queue)),
+                "菜单栏运行时缺少关机确认 · {:?}",
+                ui.notice
+            );
+            ensure!(ui.service.waiting.is_empty() && ui.service.active.is_none());
+            Ok(())
+        })??;
+        w.refresh();
+        w.draw(cx).clear();
+        w.dispatch_keystroke(Keystroke::parse("escape").unwrap(), cx);
+        Ok(())
+    })??;
+    ensure!(weak.update(cx, |ui, _| ui.confirm.is_none()
+        && ui.service.waiting.is_empty())?);
+    // Close the window during a full run, then cancel from its countdown.
+    power.update(cx, |_, w, cx| {
+        w.dispatch_keystroke(Keystroke::parse("cmd-shift-r").unwrap(), cx);
+    })?;
+    power.update(cx, |_, w, cx| -> Result<()> {
+        weak.update(cx, |ui, cx| -> Result<()> {
+            ensure!(
+                ui.confirm
+                    .as_ref()
+                    .is_some_and(|d| d.action == Act::Run(Mode::Queue)),
+                "快捷键运行时缺少关机确认 · {:?}",
+                ui.notice
+            );
+            ui.dispatch(Act::Confirm, w, cx);
+            ensure!(ui.showing_log, "启动队列未切换到日志");
+            ui.dispatch(Act::RunLog(false), w, cx);
+            ensure!(!ui.showing_log);
+            ui.dispatch(Act::RunLog(true), w, cx);
+            ui.dispatch(Act::Select(0), w, cx);
+            ensure!(!ui.showing_log, "选择任务未返回编辑器");
+            let job = ui.service.waiting.front().context("确认后未创建完整队列")?;
+            ensure!(
+                matches!(job, Job::Run(p, Mode::Queue) if p.after_queue == AfterQueue::Shutdown
+                && p.device.adb == fixture.to_string_lossy() && p.device.address == "fixture"
+                && json!(p.tasks) == json!(ui.profile().tasks))
+            );
+            Ok(())
+        })?
+    })??;
+    native_window(power, cx)?.performClose(None);
+    check_background(cx)?;
+    for _ in 0..400 {
+        Timer::after(Duration::from_millis(100)).await;
+        if cx.update(|cx| lifecycle::window(cx).is_some())? {
+            break;
+        }
+        weak.update(cx, |ui, _| -> Result<()> {
+            ensure!(
+                ui.service.active.is_some() || !ui.service.waiting.is_empty(),
+                "队列未进入倒计时 · {}",
+                ui.service.status
+            );
+            Ok(())
+        })??;
+    }
+    let countdown = cx
+        .update(|cx| lifecycle::window(cx))?
+        .context("后台完成时未重新显示倒计时")?;
+    native_window(countdown, cx)?;
+    countdown.update(cx, |_, w, cx| -> Result<()> {
+        weak.update(cx, |ui, _| -> Result<()> {
+            ensure!(matches!(
+                ui.service.countdown(),
+                Some((AfterQueue::Shutdown, 1..=30))
+            ));
+            Ok(())
+        })??;
+        w.refresh();
+        w.draw(cx).clear();
+        w.dispatch_keystroke(Keystroke::parse("escape").unwrap(), cx);
+        Ok(())
+    })??;
+    countdown.update(cx, |_, w, cx| -> Result<()> {
+        weak.update(cx, |ui, cx| -> Result<()> {
+            ui.service.tick(&mut ui.settings, false);
+            ui.service.tick(&mut ui.settings, false);
+            ensure!(
+                ui.service.active.is_none()
+                    && ui.service.countdown().is_none()
+                    && ui.service.status.contains("用户已取消"),
+                "倒计时取消失败 · {}",
+                ui.service.status
+            );
+            ui.use_profiles(saved);
+            ui.dispatch(Act::AfterQueue(AfterQueue::None), w, cx);
+            ensure!(ui.profile().after_queue == AfterQueue::None);
+            Ok(())
+        })?
+    })??;
+    native_window(countdown, cx)?.performClose(None);
+    check_background(cx)?;
+
     // Synchronously intercept the queued run before the next service tick.
     // No game or device is contacted. The fake active job also tests Stop.
     cx.update(|cx| -> Result<()> {
         status::handle(status::Event::Run, cx);
         weak.update(cx, |ui, _| -> Result<()> {
-            let Some(Job::Run(profile, Mode::Run)) = ui.service.waiting.pop_front() else {
+            let Some(Job::Run(profile, Mode::Queue)) = ui.service.waiting.pop_front() else {
                 anyhow::bail!("后台未将当前配置加入队列")
             };
             ensure!(profile.id == ui.profile().id && profile.run_limit_minutes == 17);
-            ui.service.active = Some(Job::Run(profile, Mode::Run));
+            ui.service.active = Some(Job::Run(profile, Mode::Queue));
             Ok(())
         })??;
         status::handle(status::Event::Stop, cx);
@@ -185,12 +348,8 @@ pub(super) async fn run(
         .update(|cx| lifecycle::window(cx))?
         .context("后台退出未显示任务提示")?;
     weak.update(cx, |ui, cx| -> Result<()> {
-        ensure!(
-            ui.notice
-                .as_deref()
-                .is_some_and(|s| s.contains("退出 MaaMac"))
-        );
-        ensure!(ui.can_quit(cx), "再次确认退出无效");
+        ensure!(ui.confirm.as_ref().is_some_and(|d| d.action == Act::Quit));
+        ensure!(!ui.can_quit(cx), "重复退出不应绕过确认弹窗");
         Ok(())
     })??;
     native_window(warning, cx)?.performClose(None);
