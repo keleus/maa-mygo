@@ -33,113 +33,55 @@ impl Desktop {
             Queue => unreachable!(),
             Results => body.child(self.result_page(window, cx)),
             Timers => {
-                let mut body = body.track_scroll(&self.timers_scroll).child(
-                    card(p).child(
-                        title_line(
-                            "当前配置的定时",
-                            "每个时间可单独选择任务。按 Mac 本地时间触发，休眠或退出期间不补跑。",
-                            p,
-                        )
-                        .child(primary(
-                            "add-timer",
-                            "＋ 新增时间",
-                            Act::Timer,
-                            p,
-                            cx,
-                        )),
-                    ),
-                );
-                for (i, t) in profile.timers.iter().enumerate() {
-                    let mut days = row().gap_1p5();
-                    for (d, label) in ["一", "二", "三", "四", "五", "六", "日"]
-                        .iter()
-                        .enumerate()
-                    {
-                        days = days.child(
-                            button(format!("d{i}-{d}"), *label, Act::Day(i, d), p, cx)
-                                .px_0()
-                                .w(px(34.))
-                                .when(t.days[d], |s| s.bg(rgb(p.soft)).text_color(rgb(p.accent))),
-                        );
-                    }
-                    let time =
-                        self.input(&format!("timer-{i}"), &t.time, "08:30", false, window, cx);
-                    body = body.child(
-                        card(p)
-                            .child(
-                                row()
-                                    .gap_3()
-                                    .child(toggle(format!("on-{i}"), t.enabled, Act::Enable(i), cx))
-                                    .child(div().w(px(88.)).child(time))
-                                    .child(days)
-                                    .child(div().flex_1())
-                                    .child(button(
-                                        format!("once-{i}"),
-                                        if t.once { "仅下次" } else { "每周重复" },
-                                        Act::Once(i),
-                                        p,
-                                        cx,
-                                    ))
-                                    .child(glyph(
-                                        format!("remove-{i}"),
-                                        I::Delete,
-                                        Act::RemoveTimer(i),
-                                        p,
-                                        cx,
-                                    )),
-                            )
-                            .child(
-                                row()
-                                    .gap_2()
-                                    .child(
-                                        icon(I::GalleryVerticalEnd, 15.).text_color(rgb(p.muted)),
-                                    )
-                                    .child(
-                                        strong(
-                                            timer_tasks::summary(&profile, t),
-                                            13.,
-                                            if profile.has_tasks_for(t) {
-                                                p.ink
-                                            } else {
-                                                p.danger
-                                            },
-                                        )
-                                        .flex_1()
-                                        .min_w_0()
-                                        .truncate(),
-                                    )
-                                    .child(txt(
-                                        if t.enabled && !profile.has_tasks_for(t) {
-                                            "无可执行任务".into()
-                                        } else {
-                                            t.next(chrono::Local::now())
-                                                .map_or("未启用".into(), |n| {
-                                                    format!("下次 {}", n.format("%m/%d  %H:%M"))
-                                                })
-                                        },
-                                        12.,
-                                        p.muted,
-                                    ))
-                                    .child(
-                                        button(
-                                            format!("task-scope-{i}"),
-                                            "选择任务",
-                                            Act::TimerTasks(i),
-                                            p,
-                                            cx,
-                                        )
-                                        .h(px(28.))
-                                        .px_2()
-                                        .text_size(px(12.5))
-                                        .text_color(rgb(p.accent))
-                                        .bg(rgb(p.soft)),
-                                    ),
-                            ),
+                let body = self.timer_list(body, &profile, window, cx);
+                let strategy = panel(p)
+                    .flex_none()
+                    .px_4()
+                    .py_3()
+                    .gap_2()
+                    .child(
+                        row()
+                            .gap_3()
+                            .child(strong("到点时已有任务", 14., p.ink))
+                            .child(choices(
+                                "policy",
+                                profile.scheduled_start.key(),
+                                &[
+                                    ("queue", "排队等待"),
+                                    ("skip", "跳过本次"),
+                                    ("interrupt", "停止当前任务并优先执行"),
+                                ],
+                                p,
+                                cx,
+                            )),
+                    )
+                    .child(txt(
+                        "仅影响当前配置。手动更新和参数验证会先完成，后台自动下载会让出队列。",
+                        12.,
+                        p.muted,
+                    ))
+                    .child(divider(p))
+                    .child(
+                        row()
+                            .gap_2()
+                            .child(strong("提前通知", 13., p.ink))
+                            .child(div().w(px(64.)).child(self.input(
+                                "remind",
+                                &profile.reminder_minutes.to_string(),
+                                "0",
+                                false,
+                                window,
+                                cx,
+                            )))
+                            .child(txt("分钟，最多 120 分钟，填 0 关闭通知", 12., p.muted)),
                     );
+                let body = body.child(strategy);
+                if self.settings.profiles.len() == 1 {
+                    return body;
                 }
-                let mut overview = card(p).child(section(
+                let mut overview = panel(p).flex_none().px_4().py_3().gap_2().child(section(
                     "所有配置",
-                    "点击配置名可切换。同一配置在同一分钟触发的任务会合并，按队列顺序各执行一次。",
+                    "点击配置名查看或编辑对应的定时。",
                     p,
                 ));
                 for (i, other) in self.settings.profiles.iter().enumerate() {
@@ -153,19 +95,7 @@ impl Desktop {
                     let mut any = false;
                     for t in other.timers.iter().filter(|t| t.enabled) {
                         any = true;
-                        let days = if t.days.iter().all(|d| *d) {
-                            "每天".to_owned()
-                        } else {
-                            format!(
-                                "周{}",
-                                ["一", "二", "三", "四", "五", "六", "日"]
-                                    .iter()
-                                    .enumerate()
-                                    .filter_map(|(i, s)| t.days[i].then_some(*s))
-                                    .collect::<Vec<_>>()
-                                    .join("")
-                            )
-                        };
+                        let days = weekdays(&t.days);
                         r = r.child(pill(
                             format!(
                                 "{days}  {}{} · {} 项",
@@ -179,32 +109,7 @@ impl Desktop {
                     overview =
                         overview.child(r.when(!any, |r| r.child(txt("无启用计划", 12., p.muted))));
                 }
-                let strategy = card(p)
-                    .child(section(
-                        "到点时已有任务",
-                        "仅影响当前配置。手动更新和参数验证会先完成，后台自动下载会让出队列。",
-                        p,
-                    ))
-                    .child(choices(
-                        "policy",
-                        profile.scheduled_start.key(),
-                        &[
-                            ("queue", "排队等待"),
-                            ("skip", "跳过本次"),
-                            ("interrupt", "停止当前任务并优先执行"),
-                        ],
-                        p,
-                        cx,
-                    ))
-                    .child(self.field(
-                        "remind",
-                        "提前通知（0 至 120 分钟，0 表示关闭）",
-                        &profile.reminder_minutes.to_string(),
-                        "0",
-                        window,
-                        cx,
-                    ));
-                body.child(overview).child(strategy)
+                body.child(overview)
             }
             Device => {
                 let d = &profile.device;

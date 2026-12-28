@@ -19,6 +19,7 @@ mod smoke;
 mod stages;
 mod status;
 mod timer_tasks;
+mod timers;
 mod tools;
 mod widgets;
 use crate::{
@@ -98,6 +99,8 @@ enum Act {
     Choice(&'static str, &'static str),
     Pick(String),
     Timer,
+    SortTimers,
+    MoveTimer(usize, usize),
     TimerTasks(usize),
     TimerTask(uuid::Uuid),
     AllTasks,
@@ -959,6 +962,18 @@ impl Desktop {
                     .unwrap_or_else(|| "08:00".into());
                 p.timers.push(model::Timer::new(&time));
                 self.timers_scroll.scroll_to_item(p.timers.len());
+            }
+            // flush() validated and committed time edits at their old indices.
+            // Move complete records so one-shot state, last run and task IDs
+            // all follow the row. Equal HH:MM values keep their manual order.
+            Act::SortTimers => p.timers.sort_by(|a, b| a.time.cmp(&b.time)),
+            Act::MoveTimer(from, to) => {
+                ensure!(
+                    from < p.timers.len() && to < p.timers.len(),
+                    "定时列表已更新，请重试"
+                );
+                let timer = p.timers.remove(from);
+                p.timers.insert(to, timer);
             }
             Act::TimerTasks(i) => {
                 let timer = p.timers.get(i).context("该定时已删除")?;

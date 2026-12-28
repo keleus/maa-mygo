@@ -5,9 +5,20 @@ use std::{cell::RefCell, rc::Rc, time::Instant};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Scope {
+    page: Page,
     profile: uuid::Uuid,
     list: Option<(usize, &'static str)>,
     len: usize,
+}
+
+impl Scope {
+    fn timers(self) -> bool {
+        self.page == Timers && matches!(self.list, Some((_, timers::LIST)))
+    }
+
+    fn full_card(self) -> bool {
+        self.list.is_none() || self.timers()
+    }
 }
 
 #[derive(Clone)]
@@ -18,25 +29,33 @@ pub(super) struct Drag {
     palette: Palette,
 }
 
+enum Card {
+    Task(Task),
+    Timer(timers::Card),
+}
+
 struct Floating {
     drag: Drag,
     offset: Point<Pixels>,
-    card: Option<(Task, Size<Pixels>, Point<Pixels>)>,
+    card: Option<(Card, Size<Pixels>, Point<Pixels>)>,
 }
 impl Render for Floating {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let data = &self.drag;
-        if let Some((task, size, delta)) = &self.card {
+        if let Some((content, size, delta)) = &self.card {
             // The GPUI drag origin is where the pointer crossed its drag
             // threshold. Keep the card pinned to the actual mouse-down point.
-            let card = dashboard::task_card(task, true, size.height, data.palette)
-                .relative()
-                .left(delta.x)
-                .top(delta.y)
-                .w(size.width)
-                .font_family(".AppleSystemUIFont")
-                .shadow_lg()
-                .child(Switch::new(task.id).small().checked(task.enabled));
+            let card = match content {
+                Card::Task(task) => dashboard::task_card(task, true, size.height, data.palette)
+                    .child(Switch::new(task.id).small().checked(task.enabled)),
+                Card::Timer(timer) => timer.preview(data.palette, size.height),
+            }
+            .relative()
+            .left(delta.x)
+            .top(delta.y)
+            .w(size.width)
+            .font_family(".AppleSystemUIFont")
+            .shadow_lg();
             // GPUI fixes a drag view's root at the cursor offset, so the
             // threshold correction must be applied to a child of that root.
             let wrapper = div().w(size.width).h(size.height).child(card);
@@ -152,7 +171,20 @@ impl Preview {
             return None;
         }
         let mut pos = point;
-        pos.y += self.start_offset - self.scroll.offset().y + self.center_offset;
+        pos.y += self.start_offset - self.scroll.offset().y;
+        if self.drag.scope.timers() {
+            // The pointer decides whether the drop is inside the list. A
+            // grab near the top of the handle can put the card's center
+            // below the final row while the pointer is still over that row.
+            let top = self.original.first()?.top();
+            let bottom = self.original.last()?.bottom();
+            if pos.y < top - px(7.) || pos.y > bottom + px(7.) {
+                return None;
+            }
+            pos.y = (pos.y + self.center_offset).clamp(top, bottom);
+        } else {
+            pos.y += self.center_offset;
+        }
         let queue = self.drag.scope.list.is_none();
         if queue {
             pos.y = pos.y.max(self.original.first()?.top());
@@ -167,7 +199,16 @@ impl Preview {
         let up = (px(36.) - (at.y - viewport.top())).max(px(0.));
         let down = (px(36.) - (viewport.bottom() - at.y)).max(px(0.));
         let offset = self.scroll.offset();
-        let next = (offset.y + (up - down) * 0.24).clamp(-self.scroll.max_offset().height, px(0.));
+        let mut next =
+            (offset.y + (up - down) * 0.24).clamp(-self.scroll.max_offset().height, px(0.));
+        if self.drag.scope.timers() {
+            // The page also contains a toolbar, overview and preferences.
+            // Stop at the end of the timer rows, not the end of the page.
+            let top = self.start_offset + viewport.top() - self.original[0].top();
+            let bottom = self.start_offset + viewport.bottom()
+                - self.original[self.original.len() - 1].bottom();
+            next = next.clamp(bottom.min(offset.y), top.max(offset.y));
+        }
         if (next - offset.y).abs() < px(0.1) {
             return false;
         }
@@ -198,6 +239,10 @@ pub(super) struct SortList {
 }
 
 impl SortList {
+    pub(super) fn can_drag(&self) -> bool {
+        self.scope.len > 1
+    }
+
     pub(super) fn positions(&self) -> impl Iterator<Item = (usize, usize)> + use<> {
         ordered_indices(self.scope.len, self.moving.map(|(i, j, _)| (i, j)))
             .into_iter()
@@ -211,7 +256,7 @@ impl SortList {
         title: &str,
         cx: &Context<Desktop>,
     ) -> Stateful<Div> {
-        if self.scope.len < 2 {
+        if !self.can_drag() {
             return element;
         }
         let drag = Drag {
@@ -225,6 +270,12 @@ impl SortList {
         let rows = self.bounds.clone();
         element
             .cursor(CursorStyle::OpenHand)
+            .when(self.scope.full_card(), |el| {
+                el.on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|ui, e: &MouseDownEvent, _, _| ui.card_press = Some(e.position)),
+                )
+            })
             .on_drag(drag, move |data, offset, w, cx| {
                 let card = weak
                     .update(cx, |ui, cx| {
@@ -236,13 +287,16 @@ impl SortList {
                             .take()
                             .filter(|at| source.contains(at))
                             .unwrap_or_else(|| w.mouse_position());
-                        let queue = data.scope.list.is_none();
-                        let slides = if queue {
+                        let full_card = data.scope.full_card();
+                        let slides = if full_card {
                             original.iter().map(|b| Slide::new(b.top(), now)).collect()
                         } else {
                             vec![]
                         };
-                        let mut preview = Preview {
+                        // Project on the first render in update_drag. A fast
+                        // first event may already be several rows away, and
+                        // GPUI cannot request animation frames in on_drag.
+                        let preview = Preview {
                             focus: cx.focus_handle(),
                             drag: data.clone(),
                             original,
@@ -250,19 +304,21 @@ impl SortList {
                             scroll: scroll.clone(),
                             target: None,
                             slides,
-                            center_offset: if queue {
+                            center_offset: if full_card {
                                 source.center().y - grab.y
                             } else {
                                 px(0.)
                             },
                         };
-                        preview.project(w.mouse_position(), w);
-                        let card = queue.then(|| {
-                            (
-                                ui.profile().tasks[index].clone(),
-                                source.size,
-                                w.mouse_position() - grab,
-                            )
+                        let card = full_card.then(|| {
+                            let content = if data.scope.timers() {
+                                Card::Timer(timers::Card::dragged(ui, index, cx))
+                            } else {
+                                Card::Task(ui.profile().tasks[index].clone())
+                            };
+                            // A timer is grabbed by a handle nested inside its
+                            // row. GPUI's offset is relative to that handle.
+                            (content, source.size, offset - (grab - source.origin))
                         });
                         ui.close_dropdown();
                         ui.close_picker();
@@ -343,6 +399,7 @@ impl SortList {
 impl Desktop {
     pub(super) fn sort_list(&self, key: Option<&'static str>, len: usize) -> SortList {
         let scope = Scope {
+            page: self.page,
             profile: self.profile().id,
             list: key.map(|k| (self.selected, k)),
             len,
@@ -364,7 +421,9 @@ impl Desktop {
             palette: self.palette,
             moving,
             offsets,
-            scroll: if key.is_none() {
+            scroll: if scope.timers() {
+                self.timers_scroll.clone()
+            } else if key.is_none() {
                 self.queue_scroll.clone()
             } else {
                 self.inspector_scroll.clone()
@@ -391,7 +450,8 @@ impl Desktop {
             return;
         };
         cx.notify();
-        if self.page != Queue
+        if self.page != data.scope.page
+            || !matches!(self.page, Queue | Timers)
             || self.profile().id != data.scope.profile
             || preview.drag.scope != data.scope
             || preview.drag.from != data.from
@@ -402,6 +462,12 @@ impl Desktop {
             return;
         };
         if to == data.from {
+            return;
+        }
+        if self.page == Timers {
+            if data.scope.timers() && self.profile().timers.len() == data.scope.len {
+                self.dispatch(Act::MoveTimer(data.from, to), w, cx);
+            }
             return;
         }
         let action = match data.scope.list {

@@ -237,6 +237,10 @@ impl Task {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Timer {
+    // Keeps controls attached to the same row across a reorder, even for
+    // duplicate times. Schedules on disk need no extra field or migration.
+    #[serde(skip, default = "Uuid::new_v4")]
+    pub id: Uuid,
     pub enabled: bool,
     pub time: String,
     pub days: [bool; 7],
@@ -253,6 +257,7 @@ pub struct Timer {
 impl Timer {
     pub fn new(time: &str) -> Self {
         Self {
+            id: Uuid::new_v4(),
             enabled: false,
             time: time.into(),
             days: [true; 7],
