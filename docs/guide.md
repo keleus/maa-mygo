@@ -4,9 +4,9 @@
 
 ## 安装与初始化
 
-从本仓库获取源码后，可按[构建说明](#构建与验证)直接运行或自行打包。
+在搭载 Apple Silicon、运行 macOS 14 或更高版本的 Mac 上，[下载最新 DMG](https://github.com/keleus/maa-mac/releases/latest)，将 MaaMac 拖到「应用程序」。从旧的本机构建版迁移时，先按 ⌘Q 退出，再拖入并选择替换。推出镜像，从「应用程序」打开 MaaMac。游戏和模拟器需单独安装。
 
-本地打包后，可以打开 `dist/MaaMac.app`，也可以解压 ZIP 或从 DMG 将 MaaMac 拖到「应用程序」。若正在使用上一版，先按 ⌘Q 退出。运行库、游戏和模拟器需单独安装。应用声明的最低系统为 macOS 14，实测平台为 Apple Silicon、macOS 27.4。本地自签名包未经 Apple 公证。由旧临时签名版本升级时，系统可能要求再次授权。
+发布版使用固定的自签名证书，未经 Apple 公证。若首次打开被拦截，请核实来源，在「系统设置 → 隐私与安全性」中选择「仍要打开」，参见 [Apple 的说明](https://support.apple.com/zh-cn/102445)。更换签名身份时可能需要重新授权。也可以[从源码构建](#构建与验证)。
 
 ![首次设置](images/welcome.png)
 
@@ -262,11 +262,15 @@ Windows 迁移会读取多个配置、队列顺序、常用任务参数、周计
 | --- | --- | --- |
 | MaaCore | 手动首次安装，支持按[所选渠道](images/updates.png)自动更新。新安装默认使用稳定版，自动更新核心默认关闭 | 校验文件名、下载地址、大小、SHA-256 和核心自报版本，子进程加载成功后切换 |
 | 游戏资源及活动关卡 | [MaaResource](https://github.com/MaaAssistantArknights/MaaResource) 和 MAA 官方活动 API。默认开启，已有核心时启动检查，之后默认每 6 小时空闲检查，可改为 1 至 168 小时 | HTTPS 下载，检查资源版本、目录结构、活动 JSON 和实际加载结果。资源归档及活动数据没有独立发布签名 |
-| MaaMac 界面 | 在“更新中心”填写本客户端受信任的 GitHub 发布仓库 `owner/repository`，点击“检查并下载” | 检查稳定版标签、架构、附件摘要、应用标识、版本及代码签名有效性，在 Finder 中显示新版，退出后手动替换 |
+| MaaMac 界面 | 默认从本仓库的 GitHub Releases 自动检查稳定版，也可点「检查新版」 | 确认下载后校验 DMG 摘要、架构、应用标识、版本和签名身份。点「安装并重启」后原位替换 |
 
-用户任务到来时，后台自动下载会让出队列。手动下载可以取消。更新先写入暂存目录，启动探测通过后原子切换活动版本，保留上一组核心和资源供回退。不同来源的更新可以分别成功，失败项目会记录在运行日志。若需要长期保留回退版本，请同时关闭相关自动更新开关。
+用户任务到来时，后台自动下载会让出队列。手动下载可以取消。核心和资源先写入暂存目录，启动探测通过后原子切换活动版本，保留上一组核心和资源供回退。不同来源的更新可以分别成功，失败项目会记录在运行日志。若需要长期保留回退版本，请同时关闭相关自动更新开关。
 
-模拟器内的[《明日方舟》安卓客户端更新](game-update.md)和 [MaaMac 自身更新](client-update.md)分别评估。当前版本不会自动安装游戏 APK 或替换 MaaMac。
+### 更新 MaaMac
+
+完成向导后，MaaMac 会在启动时和每次检查间隔到期时查询稳定版。发现新版本时，侧栏会提示，更新中心可查看版本号和更新说明。可关闭「自动检查 MaaMac 新版本」，随时点「检查新版」。
+
+点「下载更新」后，客户端会在后台下载并校验 DMG。队列空闲时点「安装并重启」并确认，应用会原位替换，配置、核心和资源保留。无法写入安装位置或签名不同时，请从发布页手动安装。详见[客户端更新与发布](client-update.md)。模拟器内的[安卓游戏更新](game-update.md)需另行处理。
 
 ### 选择 MaaCore 更新渠道
 
@@ -282,8 +286,6 @@ Windows 迁移会读取多个配置、队列顺序、常用任务参数、周计
 
 GitHub API 受限时，稳定版查询可回退到 [官网稳定版清单](https://api.maa.plus/MaaAssistantArknights/api/version/stable.json)。清单缺少摘要时，仅为已核对的 `v6.23.5` 官方运行库预置了固定 SHA-256。其他版本缺少摘要会停止安装。
 
-[源码仓库](https://github.com/keleus/maa-mac)为 `keleus/maa-mac`。客户端更新源默认留空，只有仓库发布了匹配的稳定版安装包后才能通过更新中心下载。发布时请使用与 `Cargo.toml` 一致的稳定标签，例如 `v0.3.2`，并提供 `MaaMac-v0.3.2-macos-aarch64.zip`。已固定本机证书的客户端会拒绝签名身份不同的替换包。请只填可信的本客户端仓库。官方 MaaCore 和游戏资源有各自的下载源。
-
 ## 构建与验证
 
 需要 macOS、Xcode 工具链、稳定版 Rust（含 Cargo）、Python 3。构建开启 GPUI 运行时着色器编译。本机使用 Rust 1.101.0，依赖固定在 `Cargo.lock`。若使用 rustup 且当前终端没有 Cargo，先运行 `source "$HOME/.cargo/env"`。
@@ -293,7 +295,7 @@ cargo build --locked
 cargo run --locked
 ```
 
-`scripts/package.sh` 按本机架构生成应用、ZIP 和 SHA-256 文件。`scripts/source.sh` 生成源码包。下面的首次操作只用于希望在同一台 Mac 上长期重建的用户。
+`scripts/package.sh` 按本机架构生成 `dist/MaaMac.app`。`scripts/source.sh` 生成源码包。下面的首次操作只用于希望在同一台 Mac 上长期重建的用户。
 
 ```sh
 scripts/sign-local.sh
@@ -314,17 +316,19 @@ cargo fmt --check
 cargo clippy --all-targets --all-features --locked -- -D warnings
 scripts/package.sh
 scripts/source.sh
-cargo test --locked -- --include-ignored
-(cd dist && shasum -a 256 -c *.zip.sha256)
+cargo test --locked
+(cd dist && shasum -a 256 -c *-source.zip.sha256)
 ```
 
-可选的 DMG 构建脚本使用 [dmgbuild](https://github.com/dmgbuild/dmgbuild) 布置 Finder 拖放界面，无需授予 Finder 自动化权限。
+DMG 构建脚本使用 [dmgbuild](https://github.com/dmgbuild/dmgbuild) 布置 Finder 拖放界面，无需授予 Finder 自动化权限。
 
 ```sh
 python3 -m venv target/dmg-tools
 target/dmg-tools/bin/python -m pip install dmgbuild==2.0.0
 DMGBUILD="$PWD/target/dmg-tools/bin/dmgbuild" scripts/dmg.sh
 (cd dist && shasum -a 256 -c *.dmg.sha256)
+# 以下检查要求应用由固定身份签名
+python3 -B scripts/test-update.py
 ```
 
 测试遵循[本地规则](../AGENTS.md)。原生界面测试需要图形会话，但窗口保持隐藏，不激活应用或显示菜单栏图标。Rust 单元测试按线程隔离临时目录。集成脚本通过 [test_support.py](../scripts/test_support.py) 新建临时用户目录和 `MAA_MAC_HOME`，只复制已安装的核心与资源，优先使用 APFS 写时复制。测试结束后临时目录会清理。可以用 `MAA_MAC_FIXTURES` 指定其他已准备好的运行库来源。
@@ -359,6 +363,7 @@ bin="$PWD/dist/MaaMac.app/Contents/MacOS/maa-mac"
 
 | 命令或快捷键 | 作用 |
 | --- | --- |
+| `--check-client` | 查询 MaaMac 最新稳定版，不下载或安装 |
 | `--check [渠道]` | 检查指定渠道和游戏资源。渠道可用 `stable`、`beta` 或 `alpha`，省略时沿用界面设置。命令中的渠道只对本次操作有效 |
 | `--setup [渠道]` | 安装缺失的核心或切换渠道，并同步资源和活动关卡 |
 | `--install [渠道]` / `--resources` | 单独安装或更新核心 / 单独同步游戏资源与活动关卡 |

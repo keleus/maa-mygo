@@ -11,11 +11,15 @@ MaaMac 是 [MaaAssistantArknights](https://github.com/MaaAssistantArknights/MaaA
 - 关闭窗口后可在菜单栏继续运行，完成时可通过 Bark 或 Webhook 推送结果。
 - 自动战斗可以用干员名册预检编队，作战日报可以对比各关卡的材料掉落效率。
 
-## 运行
+## 安装与更新
 
-目前面向 Apple Silicon 和 macOS 14 及以上版本。安装 Xcode 工具链和稳定版 Rust 后，在仓库根目录运行 `cargo run --locked`，按首次设置向导安装 MaaCore 和游戏资源。
+适用于 Apple Silicon Mac，需 macOS 14 或更高版本。[下载最新 DMG](https://github.com/keleus/maa-mac/releases/latest)，打开后将 MaaMac 拖入「应用程序」，再从那里启动，按向导安装 MaaCore 和游戏资源。
 
-详见[使用指南](docs/guide.md)和[功能对照](docs/parity.md)。
+发布版沿用固定的自签名证书，未经 Apple 公证。首次打开如被拦截，请先确认下载来源可信，再按 [Apple 的说明](https://support.apple.com/zh-cn/102445)前往「系统设置 → 隐私与安全性 → 仍要打开」。从本机构建版切换时，请先退出旧版并手动覆盖，可能需要重新授权。
+
+后续发现新版时，在「更新中心」点「下载更新」，再点「安装并重启」。应用会原位替换，保留配置。沿用同一签名可减少重复授权提示。
+
+详见[使用指南](docs/guide.md)、[源码构建](docs/guide.md#构建与验证)和[功能对照](docs/parity.md)。
 
 ## 许可
 
