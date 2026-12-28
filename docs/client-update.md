@@ -26,8 +26,10 @@ MaaMyGO 沿用 `local.maamac.desktop` 和 `~/Library/Application Support/MaaMac/
 
 ## MaaCore 下载来源
 
-- **Alpha（内测版）** 从 [MaaAssistantArknights 官方 CI](https://github.com/MaaAssistantArknights/MaaAssistantArknights/actions/workflows/ci.yml) 查询 `dev-v2` 上成功的推送构建，通过 `nightly.link` 下载完整的 macOS 运行库，核对附件大小、SHA-256 和提交。自动更新无法实时查询时会跳过本次更新。
+- **Alpha（内测版）** 从 [MaaAssistantArknights 官方 CI](https://github.com/MaaAssistantArknights/MaaAssistantArknights/actions/workflows/ci.yml) 查询 `dev-v2` 上成功的推送构建。已有较早 Alpha 时，客户端优先从 [keleus/maa-core-delta](https://github.com/keleus/maa-core-delta) 获取匹配本机版本的直达补丁，利用本地核心文件还原完整的官方 Actions 附件。补丁仓库每 20 分钟检查一次，尝试为前两个可用构建生成补丁。首次安装、跨渠道、没有匹配补丁或还原失败时，通过 `nightly.link` 下载官方完整附件。两条路径都要核对官方附件大小、SHA-256 和提交。自动更新无法实时查询时会跳过本次更新。
 - **Stable 和 Beta** 以官方发布信息为准。从完整的非 Alpha 安装升级到更高版本时，优先尝试 [keleus/maa-core-delta](https://github.com/keleus/maa-core-delta) 的增量补丁。无法使用增量时先尝试该仓库的完整包镜像，再回退到官方完整包。最终运行库压缩包须与官方大小和 SHA-256 一致。
+
+在「运行记录」中看到「增量还原成功」表示本次只下载了补丁。补丁发布晚于官方构建时，客户端会直接下载完整包，不会等待补丁。还原操作只读本地旧版本，验证通过后才切换核心。
 
 ## 发行版本
 

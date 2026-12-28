@@ -35,16 +35,8 @@ func (u *updater) fetchReleaseArchive(current store.Runtime, release githubRelea
 		return eligibilityErr
 	}
 	if eligible {
-		u.log("正在查找 MaaCore 增量包…")
-		patched, patchErr := u.tryDelta(current, release.TagName, mirror, name, official, destination)
-		if patchErr == nil && patched {
-			return nil
-		}
-		if contextError(u.ctx) != nil {
-			return contextError(u.ctx)
-		}
-		if patchErr != nil {
-			u.log("增量包不可用，改用完整包 · " + patchErr.Error())
+		if patched, err := u.preferDelta(current, release.TagName, mirror, name, official, destination); patched || err != nil {
+			return err
 		}
 	}
 
@@ -60,6 +52,24 @@ func (u *updater) fetchReleaseArchive(current store.Runtime, release githubRelea
 		u.log("镜像不可用，改从官方发布下载完整包 · " + err.Error())
 	}
 	return u.fetchVerified(official, destination)
+}
+
+// A missing or unusable patch is recoverable. Cancellation must never trigger
+// another download, and a successful patch has already passed official.verify.
+func (u *updater) preferDelta(current store.Runtime, target, mirror, name string, official releaseAsset, destination string) (bool, error) {
+	u.log("正在查找 MaaCore 增量包…")
+	patched, err := u.tryDelta(current, target, mirror, name, official, destination)
+	if cancelled := contextError(u.ctx); cancelled != nil {
+		return false, cancelled
+	}
+	if err != nil {
+		u.log("增量包不可用，改用完整包 · " + err.Error())
+	} else if !patched {
+		u.log("未找到匹配的增量包，改用完整包")
+	} else {
+		u.log("增量还原成功，已核对官方 SHA-256")
+	}
+	return patched, nil
 }
 
 func (u *updater) deltaEligible(current store.Runtime, target string) (bool, error) {

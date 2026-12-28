@@ -448,13 +448,27 @@ func (u *updater) fetchCandidate(c candidate, current store.Runtime, folder stri
 		size:   c.build.size,
 		digest: c.build.digest,
 	}
-	// nightly.link already is the public relay for Actions artifacts.  Do not
-	// add a second generic proxy in front of it.
-	if err := u.download(asset.url, outer, asset.size, &asset.size); err != nil {
-		return "", nil, "", err
+	// Alpha patches reconstruct the entire Actions artifact, including the
+	// outer ZIP. Its size and SHA-256 come from the trusted workflow, never
+	// from the patch repository. The same extraction checks apply both ways.
+	patched := false
+	if current.CIRun != nil && *current.CIRun < c.build.number && u.coreReady(current) {
+		tag := fmt.Sprintf("alpha-%d-%d", c.build.number, c.build.id)
+		mirror := u.cfg.deltaBase + "/" + deltaRepository + "/releases/download/" + tag
+		var err error
+		patched, err = u.preferDelta(current, tag, mirror, tag+".zip", asset, outer)
+		if err != nil {
+			return "", nil, "", err
+		}
 	}
-	if err := asset.verify(u.ctx, outer); err != nil {
-		return "", nil, "", err
+	if !patched {
+		// nightly.link is already a relay. Avoid adding a second proxy.
+		if err := u.download(asset.url, outer, asset.size, &asset.size); err != nil {
+			return "", nil, "", err
+		}
+		if err := asset.verify(u.ctx, outer); err != nil {
+			return "", nil, "", err
+		}
 	}
 	version, err := u.extractAlphaRuntime(outer, coreZip, c.build.commit)
 	if err != nil {

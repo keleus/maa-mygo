@@ -15,6 +15,8 @@
 
 **客户端包不含 MaaCore 或游戏资源。** 替换应用不会改写核心。启动后的自动更新读取本地设置。若启用了核心自动更新，选定的 Stable、Beta 或 Alpha 渠道决定更新目标。已安装的 Alpha 不会被额外锁定。资源和客户端各有独立开关。
 
+Stable、Beta 和 Alpha 升级符合条件时会优先使用 [maa-core-delta](https://github.com/keleus/maa-core-delta) 的直达补丁。无法使用补丁时自动切换到完整包。客户端核对还原结果与官方发布或 CI 附件的大小和 SHA-256，无需单独配置。
+
 ## 可以做什么
 
 - 管理多套配置，拖动排列任务，为任务设置周计划，验证单项或从指定位置开始运行。
@@ -33,7 +35,7 @@ scripts/package.sh
 scripts/dmg.sh
 ```
 
-生成的应用、DMG 和 SHA-256 文件位于 `dist/`。macOS 上可用 `python3 -B scripts/verify-dmg.py dist/MaaMyGO-v0.4.2-macos-aarch64.dmg` 只读挂载并验签。
+生成的应用、DMG 和 SHA-256 文件位于 `dist/`。macOS 上可用 `python3 -B scripts/verify-dmg.py dist/MaaMyGO-v0.4.3-macos-aarch64.dmg` 只读挂载并验签。
 
 [GitHub Actions 工作流](.github/workflows/mygo.yml) 在 Ubuntu 上运行无窗口测试、交叉编译、使用 `rcodesign` 临时签名，并由 [go-dmg-writer](https://github.com/JetBrains/go-dmg-writer) 生成磁盘镜像。Linux 本地构建可照工作流安装字体、渲染库，并先运行 `export PATH="$(scripts/ci-signing-tool.sh):$PATH"`。验证 macOS 系统行为、实测动态库和正式签名仍需 Mac。
 
