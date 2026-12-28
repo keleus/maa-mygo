@@ -97,11 +97,14 @@ impl Desktop {
     }
 
     pub(super) fn use_profiles(&mut self, next: Settings) {
+        self.confirm = None;
+        self.queue_menu = None;
         self.settings = next;
         self.scan = Default::default();
         self.emulator = None;
         self.bluestacks_ports.clear();
         self.selected = 0;
+        self.showing_log = false;
         self.adding_task = false;
         self.raw = false;
         self.inspector_tab = 0;

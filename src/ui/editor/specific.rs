@@ -215,9 +215,8 @@ impl Form<'_, '_> {
                     .truncate(),
             );
             if imported {
-                info = info.child(pill("已导入 MaaMac", p)).child(glyph(
+                info = info.child(pill("已导入 MaaMac", p)).child(remove_button(
                     "clear-shift",
-                    I::Close,
                     set("filename", Value::Null),
                     p,
                     self.cx,
@@ -513,9 +512,8 @@ impl Form<'_, '_> {
                         )
                         .flex_1(),
                     )
-                    .child(glyph(
+                    .child(remove_button(
                         format!("cmd-remove-{i}"),
-                        I::Close,
                         Act::Edit(Edit::Nested("details", "actions", json!(next))),
                         p,
                         self.cx,

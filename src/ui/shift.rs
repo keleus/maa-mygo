@@ -311,9 +311,8 @@ impl Editor {
                         .child(self.field((i, j, 1), p, cx))
                         .when(start.clock() > end.clock(), |r| r.child(pill("次日", p)))
                         .child(div().flex_1())
-                        .child(glyph(
+                        .child(remove_button(
                             format!("remove-period-{i}-{j}"),
-                            I::Delete,
                             Act::Shift(Action::Remove(i, j)),
                             p,
                             cx,

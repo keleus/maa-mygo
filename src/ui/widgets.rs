@@ -1,4 +1,19 @@
 use super::*;
+
+pub(super) const WEEKDAYS: [&str; 7] = ["一", "二", "三", "四", "五", "六", "日"];
+
+pub(super) fn weekdays(days: &[bool; 7]) -> String {
+    if days.iter().all(|&on| on) {
+        return "每天".into();
+    }
+    let active = WEEKDAYS
+        .iter()
+        .zip(days)
+        .filter_map(|(label, &on)| on.then_some(*label))
+        .collect::<Vec<_>>();
+    format!("周{}", active.join("、"))
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Palette {
     pub bg: u32,
@@ -137,6 +152,36 @@ pub(super) fn glyph(
         .bg(gpui::transparent_black())
         .text_color(rgb(p.muted))
         .child(icon(symbol, 15.))
+}
+pub(super) fn remove_button(
+    id: impl Into<String>,
+    act: Act,
+    p: Palette,
+    cx: &Context<Desktop>,
+) -> Stateful<Div> {
+    let hint = match act {
+        Act::Remove => "删除任务",
+        Act::RemoveTimer(_) => "删除定时",
+        Act::Shift(_) => "删除时段",
+        Act::Edit(Edit::Set(..)) => "取消选择",
+        _ => "移除此项",
+    };
+    button(id, "", act, p, cx)
+        .size(px(28.))
+        .px_0()
+        .gap_0()
+        .bg(gpui::transparent_black())
+        .tooltip(move |w, cx| gpui_component::tooltip::Tooltip::new(hint).build(w, cx))
+        .child(remove_icon())
+}
+pub(super) fn remove_icon() -> Div {
+    row()
+        .size(px(19.))
+        .rounded_full()
+        .justify_center()
+        .bg(rgb(0xd74138))
+        .text_color(rgb(0xffffff))
+        .child(icon(I::Close, 13.))
 }
 pub(super) fn toggle(id: impl Into<String>, on: bool, act: Act, cx: &Context<Desktop>) -> Switch {
     Switch::new(SharedString::from(id.into()))

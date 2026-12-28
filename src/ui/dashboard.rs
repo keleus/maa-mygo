@@ -8,8 +8,9 @@ pub(super) fn card_height(window: &Window) -> Pixels {
 }
 
 impl Desktop {
-    fn sidebar(&self, cx: &Context<Self>) -> Div {
+    fn sidebar(&self, window: &Window, cx: &Context<Self>) -> Div {
         let p = self.palette;
+        let compact = window.viewport_size().height < px(700.);
         let mut rail = col()
             .w(px(192.))
             .flex_none()
@@ -23,7 +24,7 @@ impl Desktop {
             row()
                 .gap_2p5()
                 .px_2()
-                .mb_6()
+                .mb(px(if compact { 12. } else { 24. }))
                 .child(
                     row()
                         .justify_center()
@@ -49,7 +50,9 @@ impl Desktop {
                     )
                     .px_2()
                     .mb_1p5()
-                    .when(*page == Device, |d| d.mt_5()),
+                    .when(*page == Device, |d| {
+                        d.mt(px(if compact { 12. } else { 20. }))
+                    }),
                 );
             }
             let active = self.page == *page;
@@ -81,7 +84,7 @@ impl Desktop {
         rail = rail.child(
             row()
                 .justify_between()
-                .mt_4()
+                .mt(px(if compact { 10. } else { 16. }))
                 .px_2()
                 .child(txt("我的配置", 11.5, p.muted))
                 .child(glyph("new", I::Plus, Act::NewProfile, p, cx)),
@@ -146,10 +149,29 @@ impl Desktop {
                 )),
         )
     }
-    fn header(&self, cx: &Context<Self>) -> Div {
+    fn header(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
-        let profile = self.profile();
         let title = PAGES.iter().find(|r| r.0 == self.page).unwrap().2;
+        let show_profiles = self.settings.profiles.len() > 1 && self.page != Updates;
+        let mut heading = row().gap_3().child(strong(title, 23., p.ink).flex_none());
+        if show_profiles {
+            let options = self
+                .settings
+                .profiles
+                .iter()
+                .enumerate()
+                .map(|(i, pr)| (json!(i), pr.name.clone()))
+                .collect();
+            heading = heading.child(div().w(px(180.)).min_w_0().child(self.dropdown_field(
+                dropdown::PROFILES,
+                self.profile().name.clone(),
+                &json!(self.settings.selected),
+                options,
+                window,
+                cx,
+            )));
+        }
+        let profile = self.profile();
         let busy = matches!(self.service.active, Some(Job::Run(..)));
         let mut actions = row().gap_2();
         if self.dirty {
@@ -169,7 +191,7 @@ impl Desktop {
                 } else if !self.service.installed.active.ready() {
                     primary("setup", "安装核心", Act::Page(Updates), p, cx)
                 } else {
-                    primary("start", "▶   开始运行", Act::Run(Mode::Run), p, cx)
+                    primary("start", "▶   开始运行", Act::Run(Mode::Queue), p, cx)
                 }
                 .h(px(36.))
                 .px_4(),
@@ -181,28 +203,29 @@ impl Desktop {
             .h(px(83.))
             .gap_3()
             .child(
-                col()
-                    .gap_1()
-                    .flex_1()
-                    .min_w_0()
-                    .child(strong(title, 23., p.ink))
-                    .child(
-                        txt(
-                            if self.page == Updates {
-                                "所有配置共用核心、游戏资源和更新设置".to_owned()
-                            } else {
-                                format!(
-                                    "{}   /   {}   ·   {}",
-                                    profile.name,
-                                    client_name(&profile.device.client),
-                                    profile.device.address
-                                )
-                            },
-                            12.5,
-                            p.muted,
-                        )
-                        .truncate(),
-                    ),
+                col().gap_1().flex_1().min_w_0().child(heading).child(
+                    txt(
+                        if self.page == Updates {
+                            "所有配置共用核心、游戏资源和更新设置".to_owned()
+                        } else if show_profiles {
+                            format!(
+                                "{}   ·   {}",
+                                client_name(&profile.device.client),
+                                profile.device.address
+                            )
+                        } else {
+                            format!(
+                                "{}   /   {}   ·   {}",
+                                profile.name,
+                                client_name(&profile.device.client),
+                                profile.device.address
+                            )
+                        },
+                        12.5,
+                        p.muted,
+                    )
+                    .truncate(),
+                ),
             )
             .child(actions)
     }
@@ -228,10 +251,17 @@ impl Desktop {
             // A row number would animate from the previous occupant on drop.
             let task = task_card(t, selected, height, p)
                 .id(t.id)
+                .when(
+                    self.queue_menu
+                        .as_ref()
+                        .is_some_and(|menu| menu.task == Some(t.id)),
+                    |s| s.border_color(rgb(p.accent)),
+                )
                 .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, e: &MouseDownEvent, _, _| {
-                        this.card_press = Some(e.position);
+                    MouseButton::Right,
+                    cx.listener(move |this, e: &MouseDownEvent, w, cx| {
+                        cx.stop_propagation();
+                        this.show_task_menu(i, e.position, w, cx);
                     }),
                 )
                 .cursor_pointer()
@@ -263,8 +293,19 @@ impl Desktop {
                     .flex_none()
                     .px_4()
                     .gap_2()
-                    .child(strong("执行顺序", 16., p.ink))
+                    .child(
+                        col()
+                            .gap_0p5()
+                            .child(strong("执行顺序", 16., p.ink))
+                            .when(!profile.tasks.is_empty(), |s| {
+                                s.child(txt("拖动排序 · 右键操作", 11.5, p.muted))
+                            }),
+                    )
                     .child(div().flex_1())
+                    .when(
+                        !choosing && !self.showing_log && !self.service.run_logs.is_empty(),
+                        |r| r.child(button("run-log", "日志", Act::RunLog(true), p, cx)),
+                    )
                     .when(!choosing, |r| {
                         r.child(
                             button("add", "＋ 添加任务", Act::ChooseTask, p, cx)
@@ -283,11 +324,11 @@ impl Desktop {
                     .h(px(52.))
                     .flex_none()
                     .child(pill(format!("已启用 {count} / {}", profile.tasks.len()), p))
-                    .when(profile.tasks.len() > 1, |r| {
-                        r.child(txt("拖动卡片调整顺序", 12., p.muted))
-                    }),
+                    .child(self.completion_picker(cx)),
             );
-        let inspector = if choosing {
+        let inspector = if self.showing_log && !choosing {
+            self.run_log(cx)
+        } else if choosing {
             self.task_chooser(window, cx)
         } else {
             self.inspector(window, cx)
@@ -336,6 +377,81 @@ impl Desktop {
                 .child(inspector),
         )
     }
+    fn run_log(&self, cx: &Context<Self>) -> Div {
+        let p = self.palette;
+        let service = &self.service;
+        let mut list = col()
+            .id(("run-log-list", service.run_number as usize))
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .px_4()
+            .py_3()
+            .gap_3();
+        if service.run_logs.is_empty() {
+            list = list.child(txt("等待运行日志…", 13., p.muted));
+        }
+        for (time, text) in &service.run_logs {
+            list = list.child(
+                row()
+                    .flex_none()
+                    .items_start()
+                    .gap_3()
+                    .child(
+                        txt(
+                            time.split_whitespace().last().unwrap_or(time).to_owned(),
+                            12.,
+                            p.muted,
+                        )
+                        .font_family("Menlo")
+                        .line_height(px(20.))
+                        .flex_none(),
+                    )
+                    .child(
+                        txt(
+                            text.clone(),
+                            13.,
+                            if text.contains("失败") || text.contains("Error:") {
+                                p.danger
+                            } else {
+                                p.ink
+                            },
+                        )
+                        .line_height(px(20.))
+                        .flex_1()
+                        .min_w_0(),
+                    ),
+            );
+        }
+        panel(p)
+            .flex_1()
+            .h_full()
+            .min_w_0()
+            .child(
+                row()
+                    .px_4()
+                    .h(px(56.))
+                    .flex_none()
+                    .gap_2()
+                    .child(
+                        col()
+                            .flex_1()
+                            .min_w_0()
+                            .child(strong("运行日志", 16., p.ink))
+                            .child(txt(service.run_title.clone(), 12., p.muted).truncate()),
+                    )
+                    .child(button(
+                        "back-to-task",
+                        "任务设置",
+                        Act::RunLog(false),
+                        p,
+                        cx,
+                    )),
+            )
+            .child(divider(p))
+            .child(list)
+    }
+
     fn inspector(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
         let pane = panel(p).flex_1().h_full().min_w_0();
@@ -353,7 +469,7 @@ impl Desktop {
             .child(glyph("up", I::ArrowUp, Act::Move(-1), p, cx))
             .child(glyph("down", I::ArrowDown, Act::Move(1), p, cx))
             .child(glyph("copy", I::Copy, Act::Duplicate, p, cx))
-            .child(glyph("remove", I::Delete, Act::Remove, p, cx));
+            .child(remove_button("remove", Act::Remove, p, cx));
         let mut fields = col()
             .id(SharedString::from(format!(
                 "inspector-{}-{}-{}-{}",
@@ -386,33 +502,7 @@ impl Desktop {
         } else {
             fields = fields.child(self.task_editor(&t, window, cx));
         }
-        if !self.raw {
-            let mut days = row().gap_1p5().flex_wrap().flex_none();
-            for (i, label) in ["一", "二", "三", "四", "五", "六", "日"]
-                .iter()
-                .enumerate()
-            {
-                days = days.child(
-                    button(format!("weekday-{i}"), *label, Act::TaskDay(i), p, cx)
-                        .w(px(34.))
-                        .px_0()
-                        .when(t.days[i], |s| s.bg(rgb(p.soft)).text_color(rgb(p.accent))),
-                );
-            }
-            fields = fields
-                .child(divider(p))
-                .child(strong("任务周计划", 13., p.ink).flex_none())
-                .child(days)
-                .child(
-                    txt(
-                        "按区服 04:00 换日。仅运行此项时忽略星期限制。",
-                        12.,
-                        p.muted,
-                    )
-                    .flex_none(),
-                )
-                .child(self.field("alias", "任务别名", &t.name, t.label(), window, cx));
-        }
+        let restricted = t.days.contains(&false);
         let footer = row()
             .px_4()
             .gap_2()
@@ -429,8 +519,21 @@ impl Desktop {
                 .text_size(px(12.)),
             )
             .child(button("reset", "重置", Act::Reset, p, cx))
+            .child(
+                button("task-details", "别名与周计划", Act::TaskDetails, p, cx)
+                    .when(restricted, |s| s.bg(rgb(p.soft)).text_color(rgb(p.accent)))
+                    .tooltip(move |w, cx| {
+                        gpui_component::tooltip::Tooltip::new(format!(
+                            "任务周计划 · {}",
+                            weekdays(&t.days)
+                        ))
+                        .build(w, cx)
+                    }),
+            )
             .child(div().flex_1())
             .child(button("single", "仅运行此项", Act::Single, p, cx).text_color(rgb(p.accent)));
+        #[cfg(feature = "ui-smoke")]
+        let footer = smoke::observe_row("task-footer", footer);
         pane.child(header)
             .child(divider(p))
             .child(fields)
@@ -500,48 +603,44 @@ pub(super) fn client_name(s: &str) -> &str {
 impl Render for Desktop {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette;
+        let countdown = self.service.countdown().filter(|_| self.confirm.is_none());
+        if countdown.is_some() {
+            self.queue_menu = None;
+            self.close_dropdown();
+            self.close_picker();
+        }
         self.update_drag(window, cx);
         if self.settings.onboarding != Step::Complete || matches!(self.page, Queue | Results) {
             self.index.reload(&self.service.installed.active);
         }
         if self.settings.onboarding != Step::Complete {
-            return self.guide(window, cx);
+            return self
+                .guide(window, cx)
+                .when_some(self.confirm.as_ref(), |root, dialog| {
+                    root.child(dialog.render(self, window, cx))
+                })
+                .when_some(countdown, |root, (action, seconds)| {
+                    root.child(self.countdown_dialog(action, seconds, window, cx))
+                });
         }
         let body = match self.page {
             Queue => self.queue(window, cx).into_any_element(),
             _ => self.pages(window, cx).into_any_element(),
         };
         let active = self.service.active.is_some();
-        let mut main = col()
+        let main = col()
             .flex_1()
             .min_w_0()
             .h_full()
             .px_6()
             .pt_3()
-            .child(self.header(cx));
-        if let Some((q, act)) = self.confirm.clone() {
-            main = main.child(
-                row()
-                    .pb_3()
-                    .gap_2()
-                    .child(strong(q, 13., p.danger).flex_1())
-                    .child(button("return", "取消", Act::Dismiss, p, cx))
-                    .child(primary("yes", "确认", act, p, cx).bg(rgb(p.danger))),
-            );
-        }
-        if let Some(note) = &self.notice
-            && self.shift_editor.is_none()
-            && self.profile_draft.is_none()
-            && self.timer_tasks.is_none()
-        {
-            main = main.child(
-                row()
-                    .pb_3()
-                    .gap_2()
-                    .child(txt(note.clone(), 13., p.danger).flex_1())
-                    .child(glyph("close", I::Close, Act::Dismiss, p, cx)),
-            );
-        }
+            .child(self.header(window, cx));
+        let notice = self.notice.as_ref().filter(|_| {
+            self.shift_editor.is_none()
+                && self.profile_draft.is_none()
+                && self.timer_tasks.is_none()
+                && self.confirm.is_none()
+        });
         let status = row()
             .id("status")
             .h(px(45.))
@@ -599,8 +698,39 @@ impl Render for Desktop {
                     cx.notify();
                 }
             }))
-            .child(self.sidebar(cx))
+            .child(self.sidebar(window, cx))
             .child(main.child(body).child(status))
+            .when_some(notice, |root, note| {
+                root.child(
+                    row()
+                        .id("notice")
+                        .absolute()
+                        .bottom(px(44.))
+                        .right(px(24.))
+                        .occlude()
+                        .max_w(px(530.))
+                        .px_3()
+                        .py_2()
+                        .gap_2()
+                        .shadow_md()
+                        .rounded_lg()
+                        .bg(rgb(p.card))
+                        .border_1()
+                        .border_color(rgb(p.line))
+                        .child(icon(I::TriangleAlert, 16.).text_color(rgb(p.danger)))
+                        .child(txt(note.clone(), 13., p.ink).min_w_0().line_height(px(19.)))
+                        .child(glyph("close", I::Close, Act::Dismiss, p, cx)),
+                )
+            })
+            .when_some(self.queue_menu.as_ref(), |root, menu| {
+                root.child(menu.render())
+            })
+            .when_some(self.confirm.as_ref(), |root, dialog| {
+                root.child(dialog.render(self, window, cx))
+            })
+            .when_some(countdown, |root, (action, seconds)| {
+                root.child(self.countdown_dialog(action, seconds, window, cx))
+            })
             .when_some(self.shift_editor.as_ref(), |root, editor| {
                 root.child(editor.render(self.notice.as_deref(), p, window, cx))
             })

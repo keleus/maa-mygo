@@ -1,6 +1,7 @@
 mod add_task;
 mod dashboard;
 mod device;
+mod dialog;
 mod dropdown;
 mod editor;
 mod guide;
@@ -8,6 +9,7 @@ mod lifecycle;
 mod menu;
 mod pages;
 mod profile;
+mod queue_menu;
 mod recognition;
 mod reorder;
 mod shift;
@@ -74,11 +76,13 @@ enum Act {
     NewProfile,
     ProfileSource(profile::Source),
     Delete,
+    RunLog(bool),
     Select(usize),
     Toggle(usize),
     ChooseTask,
     Add(&'static str),
     Duplicate,
+    TaskDetails,
     Remove,
     Move(i32),
     Reorder(usize, usize),
@@ -99,7 +103,9 @@ enum Act {
     Enable(usize),
     Once(usize),
     Run(Mode),
+    AfterQueue(AfterQueue),
     Single,
+    FromHere,
     Stop,
     ClearWaiting,
     Update(Update),
@@ -130,6 +136,8 @@ enum Act {
     EventPlan(String, String),
     Material(String),
     Forget(String),
+    Confirm,
+    Quit,
     Dismiss,
 }
 struct Desktop {
@@ -159,11 +167,14 @@ struct Desktop {
     page: Page,
     report: Option<Tool>,
     selected: usize,
+    showing_log: bool,
     adding_task: bool,
     raw: bool,
     inputs: HashMap<String, (Entity<InputState>, String)>,
     dirty: bool,
-    confirm: Option<(&'static str, Act)>,
+    confirm: Option<dialog::Dialog>,
+    countdown_focus: FocusHandle,
+    queue_menu: Option<queue_menu::Menu>,
     notice: Option<String>,
     palette: Palette,
 }
@@ -205,11 +216,14 @@ impl Desktop {
             page: Queue,
             report: Some(Tool::Depot),
             selected,
+            showing_log: false,
             adding_task: false,
             raw: false,
             inputs: HashMap::new(),
             dirty: false,
             confirm: None,
+            countdown_focus: cx.focus_handle(),
+            queue_menu: None,
             notice: None,
         };
         this.sync_status(cx);
@@ -236,6 +250,7 @@ impl Desktop {
         cx: &App,
         selected_shift: Option<&serde_json::Value>,
     ) -> Result<()> {
+        ensure!(self.confirm.is_none(), "请先完成或取消当前操作");
         ensure!(self.shift_editor.is_none(), "请先保存或取消排班时段编辑");
         ensure!(self.profile_draft.is_none(), "请先完成或取消新建配置");
         ensure!(self.timer_tasks.is_none(), "请先保存或取消定时任务选择");
@@ -255,7 +270,6 @@ impl Desktop {
             let p = next.current_mut();
             match key.as_str() {
                 "name" => p.name = v.into(),
-                "alias" => p.tasks[self.selected].name = v.into(),
                 "remind" => p.reminder_minutes = v.parse().context("提醒时间请填写分钟数")?,
                 "run-limit" => {
                     p.run_limit_minutes = v.parse().context("执行时限请填写分钟数，0 表示不限")?
@@ -420,6 +434,26 @@ impl Desktop {
         }
     }
     fn dispatch(&mut self, act: Act, window: &mut Window, cx: &mut Context<Self>) {
+        self.queue_menu = None;
+        if self.service.countdown().is_some() && self.confirm.is_none() && act != Act::Stop {
+            return;
+        }
+        // Weekday taps change only the open task draft. A save shortcut
+        // must never accept a destructive confirmation.
+        let act = match (&mut self.confirm, act) {
+            (Some(dialog), Act::TaskDay(i)) => {
+                if let Some(day) = dialog.task.as_mut().and_then(|t| t.days.get_mut(i)) {
+                    *day = !*day;
+                    self.notice = None;
+                    cx.notify();
+                }
+                return;
+            }
+            (Some(dialog), Act::Save) if dialog.task.is_some() => Act::Confirm,
+            (Some(_), act @ (Act::Confirm | Act::Dismiss | Act::Stop)) => act,
+            (Some(_), _) | (None, Act::TaskDay(_)) => return,
+            (None, act) => act,
+        };
         self.notice = None;
         let old = (
             self.page,
@@ -446,26 +480,60 @@ impl Desktop {
         cx.notify();
     }
     fn apply(&mut self, act: Act, window: &mut Window, cx: &mut Context<Self>) -> Result<()> {
+        if act == Act::Stop {
+            self.service.cancel();
+            return Ok(());
+        }
+        if act == Act::Dismiss {
+            self.confirm = None;
+            return Ok(());
+        }
+        let confirmed = act == Act::Confirm;
+        let act = if confirmed {
+            if let Some(draft) = self.confirm.as_ref().and_then(|d| d.task.as_ref()) {
+                ensure!(draft.days.contains(&true), "周计划至少需要选择一天");
+                let mut next = self.settings.clone();
+                let task = next
+                    .current_mut()
+                    .tasks
+                    .get_mut(self.selected)
+                    .filter(|task| task.id == draft.id)
+                    .context("任务列表已更新，请取消后重试")?;
+                task.name = draft.name.read(cx).value().trim().into();
+                task.days = draft.days;
+                next.save(&home())?;
+                self.settings = next;
+                self.confirm = None;
+                return Ok(());
+            }
+            let Some(dialog) = self.confirm.take() else {
+                return Ok(());
+            };
+            dialog.action
+        } else {
+            act
+        };
         if self.settings.onboarding != Step::Complete
             && matches!(
                 act,
                 Act::NewProfile
                     | Act::Page(_)
-                    | Act::Run(Mode::Run | Mode::LaunchGame)
+                    | Act::Run(Mode::Run | Mode::Queue | Mode::LaunchGame)
                     | Act::Single
+                    | Act::FromHere
                     | Act::Recognize(..)
                     | Act::Report(_)
             )
         {
             anyhow::bail!("请先完成或跳过初始化向导");
         }
-        if matches!(act, Act::Shift(_)) || self.shift_editor.is_some() && act != Act::Stop {
+        if matches!(act, Act::Shift(_)) || self.shift_editor.is_some() {
             return self.shift_action(act, window, cx);
         }
-        if self.timer_tasks.is_some() && act != Act::Stop {
+        if self.timer_tasks.is_some() {
             return self.timer_action(act);
         }
-        if act == Act::NewProfile || self.profile_draft.is_some() && act != Act::Stop {
+        if act == Act::NewProfile || self.profile_draft.is_some() {
             return self.profile_action(act, window, cx);
         }
         match &act {
@@ -570,16 +638,8 @@ impl Desktop {
             }
             _ => (),
         }
-        if matches!(act, Act::Stop) {
-            self.service.cancel();
-            return Ok(());
-        }
         if matches!(act, Act::Discard) {
             self.reset_fields();
-            return Ok(());
-        }
-        if matches!(act, Act::Dismiss) {
-            self.confirm = None;
             return Ok(());
         }
         if let Act::Pick(key) = act {
@@ -613,6 +673,7 @@ impl Desktop {
             return Ok(());
         }
         if let Act::Edit(Edit::Set("filename", key)) = &act
+            && self.page == Queue
             && self.task().is_some_and(|t| t.kind == "Infrast")
         {
             self.commit_fields(cx, Some(key))?;
@@ -624,22 +685,7 @@ impl Desktop {
         if let Act::Recognize(tool, ref file) = act {
             return self.recognize(tool, file.as_deref(), window, cx);
         }
-        let confirm = self.confirm.take();
-        let question = match act {
-            Act::Delete => Some("删除此配置和所有关联定时？"),
-            Act::Remove => Some("从队列移除此任务？"),
-            Act::Clear => Some("清空本地运行记录？"),
-            Act::Reset => Some("清除已设参数并关闭此任务？"),
-            Act::Update(Update::Rollback) => Some("切换到上一次的核心与资源？"),
-            Act::Choice("policy", "interrupt") => {
-                Some("定时到点时将停止正在执行的游戏任务，确定启用？")
-            }
-            _ => None,
-        };
-        if let Some(q) = question
-            && confirm.as_ref().is_none_or(|(_, old)| *old != act)
-        {
-            self.confirm = Some((q, act));
+        if !confirmed && self.ask(&act, window, cx)? {
             return Ok(());
         }
         if matches!(
@@ -661,6 +707,16 @@ impl Desktop {
             self.emulator = None;
         }
         self.close_dropdown();
+        let show_editor = matches!(
+            act,
+            Act::Select(_)
+                | Act::ChooseTask
+                | Act::Add(_)
+                | Act::Quick(_)
+                | Act::Duplicate
+                | Act::Remove
+                | Act::Reset
+        );
         let leave_picker = matches!(
             act,
             Act::Page(_)
@@ -674,6 +730,7 @@ impl Desktop {
         );
         let mut next = self.settings.clone();
         let mut selection = self.selected;
+        let mut deleted_profile = None;
         let p = next.current_mut();
         let mut save = true;
         match act {
@@ -701,19 +758,22 @@ impl Desktop {
                 save = false;
             }
             Act::Profile(i) => {
+                ensure!(i < next.profiles.len(), "该配置已不存在，请重新选择");
                 next.selected = i;
                 selection = 0;
                 self.raw = false;
             }
             Act::Delete => {
                 ensure!(next.profiles.len() > 1, "需要保留一套配置");
-                let id = next.current().id;
+                deleted_profile = Some(next.current().id);
                 next.profiles.remove(next.selected);
                 next.selected = 0;
                 selection = 0;
-                self.service
-                    .waiting
-                    .retain(|j| !matches!(j,Job::Run(p,_) if p.id==id));
+            }
+            Act::RunLog(show) => {
+                self.showing_log = show;
+                self.adding_task = false;
+                save = false;
             }
             Act::Select(i) => {
                 selection = i;
@@ -890,8 +950,11 @@ impl Desktop {
             }
             Act::Once(i) => p.timers[i].once = !p.timers[i].once,
             Act::Day(i, d) => p.timers[i].days[d] = !p.timers[i].days[d],
-            Act::TaskDay(d) => p.tasks[selection].days[d] = !p.tasks[selection].days[d],
-            Act::Run(_) | Act::Single => {
+            Act::AfterQueue(action) => {
+                action.check(&p.device)?;
+                p.after_queue = action;
+            }
+            Act::Run(_) | Act::Single | Act::FromHere => {
                 if self.settings.onboarding != Step::Complete {
                     ensure!(
                         self.service.active.is_none() && self.service.waiting.is_empty(),
@@ -910,6 +973,8 @@ impl Desktop {
                     job.tasks = vec![p.tasks[selection].clone()];
                     job.tasks[0].enabled = true;
                     job.tasks[0].days = [true; 7];
+                } else if act == Act::FromHere {
+                    job.tasks.drain(..selection);
                 }
                 if !self.service.installed.active.ready() {
                     self.page = Updates;
@@ -925,7 +990,17 @@ impl Desktop {
                     );
                 }
                 self.service.enqueue(Job::Run(Box::new(job), mode))?;
+                if self.page == Queue && mode.runs_tasks() {
+                    self.adding_task = false;
+                    self.showing_log = true;
+                }
                 save = false;
+            }
+            Act::Quit if confirmed => {
+                self.service.cancel();
+                self.service.waiting.clear();
+                cx.quit();
+                return Ok(());
             }
             Act::ClearWaiting => {
                 self.service.waiting.clear();
@@ -1117,6 +1192,11 @@ impl Desktop {
         }
         if save {
             next.save(&home())?;
+            if let Some(id) = deleted_profile {
+                self.service
+                    .waiting
+                    .retain(|j| !matches!(j, Job::Run(p, _) if p.id == id));
+            }
             if next.dark != self.settings.dark {
                 self.palette = Palette::new(next.dark);
                 Theme::change(theme(next.dark), Some(window), cx);
@@ -1130,6 +1210,9 @@ impl Desktop {
                 self.scan = Default::default();
             }
             self.settings = next;
+        }
+        if show_editor {
+            self.showing_log = false;
         }
         if leave_picker {
             self.adding_task = false;

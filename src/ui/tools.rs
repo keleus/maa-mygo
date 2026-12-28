@@ -202,9 +202,8 @@ impl Desktop {
                         cx,
                     ));
                 }
-                head = head.child(glyph(
+                head = head.child(remove_button(
                     format!("plan-remove-{i}"),
-                    I::Close,
                     Act::Edit(Edit::Remove("plans", i)),
                     p,
                     cx,
@@ -309,9 +308,8 @@ impl Desktop {
                         w,
                         cx,
                     )))
-                    .child(glyph(
+                    .child(remove_button(
                         format!("remove-{id}"),
-                        I::Close,
                         Act::Forget(id.into()),
                         p,
                         cx,

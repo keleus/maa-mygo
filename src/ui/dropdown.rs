@@ -17,6 +17,15 @@ pub(super) struct Dropdown {
     query: String,
     opening: bool,
 }
+pub(super) const PROFILES: &str = "active-profile";
+
+fn choice(key: &'static str, value: Value) -> Act {
+    if key == PROFILES {
+        return Act::Profile(value.as_u64().unwrap_or(u64::MAX) as usize);
+    }
+    Act::Edit(Edit::Set(key, value))
+}
+
 impl Desktop {
     pub(super) fn close_dropdown(&mut self) {
         if let Some(k) = self.dropdown.open.take() {
@@ -45,7 +54,7 @@ impl Desktop {
             "escape" => self.close_dropdown(),
             "enter" => {
                 if let Some(value) = menu.cursor.and_then(|i| menu.choices.get(i)).cloned() {
-                    self.dispatch(Act::Edit(Edit::Set(k, value)), w, cx);
+                    self.dispatch(choice(k, value), w, cx);
                 }
             }
             "down" | "up" if n > 0 => {
@@ -198,7 +207,7 @@ impl Desktop {
                     })
                     .on_click(cx.listener(move |this, _, w, cx| {
                         cx.stop_propagation();
-                        this.dispatch(Act::Edit(Edit::Set(k, v.clone())), w, cx);
+                        this.dispatch(choice(k, v.clone()), w, cx);
                     })),
             );
         }

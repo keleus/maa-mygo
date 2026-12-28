@@ -6,6 +6,23 @@ use gpui_component::input::{Enter, Escape, MoveDown, MoveUp};
 use shift::Action as Period;
 use stages::Target;
 
+thread_local! {
+    static ROWS: std::cell::RefCell<HashMap<&'static str, Vec<Bounds<Pixels>>>> = Default::default();
+}
+
+pub(super) fn observe_row(key: &'static str, row: Div) -> Div {
+    row.on_children_prepainted(move |cells, _, _| {
+        ROWS.with_borrow_mut(|rows| {
+            rows.insert(key, cells);
+        });
+    })
+}
+
+fn row_cells(key: &'static str) -> Result<Vec<Bounds<Pixels>>> {
+    ROWS.with_borrow(|rows| rows.get(key).cloned())
+        .with_context(|| format!("未显示控件 · {key}"))
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum DropAt {
     Target,
@@ -149,7 +166,9 @@ async fn run(
             CheckStage("LS-6"),
             Click(Act::InspectorTab(2)),
             Click(Act::Material("30012".into())),
+            Click(Act::TaskDetails),
             Click(Act::TaskDay(6)),
+            Click(Act::Confirm),
             Drag("", 1, 3, DropAt::Outside),
             Drag("", 1, 3, DropAt::Target),
             Drag("", 3, 1, DropAt::Target),
@@ -380,7 +399,7 @@ async fn run(
                     );
                     if i == 0 && !recruit {
                         ensure!(ui.settings.onboarding == Step::Welcome);
-                        ui.dispatch(Act::Run(Mode::Run), window, cx);
+                        ui.dispatch(Act::Run(Mode::Queue), window, cx);
                         ensure!(ui.notice.is_some() && ui.service.waiting.is_empty());
                     }
                     match act {
@@ -632,7 +651,7 @@ async fn run(
                         MeasureInspector | CheckInspector => {
                             let handle = &ui.inspector_scroll;
                             let layout = (
-                                handle.bounds_for_item(2).context("找不到任务周计划")?,
+                                handle.bounds_for_item(0).context("找不到任务表单")?,
                                 handle.offset(),
                                 handle.max_offset(),
                             );
@@ -777,8 +796,15 @@ fn mouse_event(
     let window = view.window().context("测试窗口未打开")?;
     ensure!(!window.isVisible() && !window.isKeyWindow());
     let location = NSPoint::new(f32::from(at.x) as f64, f32::from(height - at.y) as f64);
+    // Synthetic NSEvents report buttonNumber 0 even for RightMouseDown.
+    // GPUI maps macOS Control-click to the same right-button events.
+    let (kind, modifiers) = match kind {
+        NSEventType::RightMouseDown => (NSEventType::LeftMouseDown, NSEventModifierFlags::Control),
+        NSEventType::RightMouseUp => (NSEventType::LeftMouseUp, NSEventModifierFlags::Control),
+        _ => (kind, NSEventModifierFlags::empty()),
+    };
     let event = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
-        kind, location, NSEventModifierFlags::empty(), 0., window.windowNumber(), None, 1, 1, 1.
+        kind, location, modifiers, 0., window.windowNumber(), None, 1, 1, 1.
     ).context("创建测试事件失败")?;
     match kind {
         NSEventType::LeftMouseDown => view.mouseDown(&event),

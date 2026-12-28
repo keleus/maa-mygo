@@ -146,6 +146,18 @@ pub(super) fn show_window(page: Option<Page>, cx: &mut App) -> Result<AnyWindowH
 
 pub(super) fn request_close(window: &mut Window, cx: &mut App) -> bool {
     let close = desktop(cx).update(cx, |ui, cx| {
+        if let Some(dialog) = ui.confirm.take() {
+            cx.notify();
+            if dialog.action != Act::Quit || ui.status_bar.is_none() {
+                return false;
+            }
+        }
+        if ui.service.countdown().is_some() {
+            // Closing the warning is a cancellation, never permission to
+            // continue an invisible power countdown.
+            ui.dispatch(Act::Stop, window, cx);
+            return false;
+        }
         if ui.status_bar.is_none() {
             return ui.can_quit(cx);
         }
@@ -209,6 +221,7 @@ impl Desktop {
         self.timers_scroll = Default::default();
         self.adding_task = false;
         self.confirm = None;
+        self.queue_menu = None;
         self.notice = None;
     }
 

@@ -600,13 +600,10 @@ impl Desktop {
                         r.child(primary("cancel", "停止任务", Act::Stop, p, cx))
                     })
                     .when(!self.service.waiting.is_empty(), |r| {
-                        r.child(button(
-                            "clear-waiting",
-                            "清除等待",
-                            Act::ClearWaiting,
-                            p,
-                            cx,
-                        ))
+                        r.child(
+                            button("clear-waiting", "清除等待", Act::ClearWaiting, p, cx)
+                                .text_color(rgb(p.danger)),
+                        )
                     }),
                 );
                 for j in &self.service.waiting {
@@ -623,7 +620,10 @@ impl Desktop {
                                 p,
                                 cx,
                             ))
-                            .child(button("clear", "清空", Act::Clear, p, cx)),
+                            .child(
+                                button("clear", "清空", Act::Clear, p, cx)
+                                    .text_color(rgb(p.danger)),
+                            ),
                     )
                     .child(divider(p));
                 if self.service.logs.is_empty() {

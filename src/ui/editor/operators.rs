@@ -17,13 +17,17 @@ impl Form<'_, '_> {
         if key == "support_unit_name"
             && let Some(name) = v[key].as_str()
         {
-            area = area.child(row().gap_2().child(pill(name.to_owned(), p)).child(glyph(
-                "clear-support",
-                I::Close,
-                set(key, Value::Null),
-                p,
-                self.cx,
-            )));
+            area = area.child(
+                row()
+                    .gap_2()
+                    .child(pill(name.to_owned(), p))
+                    .child(remove_button(
+                        "clear-support",
+                        set(key, Value::Null),
+                        p,
+                        self.cx,
+                    )),
+            );
         }
         if legacy {
             area = area.child(
@@ -39,9 +43,8 @@ impl Form<'_, '_> {
                         p,
                         self.cx,
                     ))
-                    .child(glyph(
+                    .child(remove_button(
                         "clear-old",
-                        I::Close,
                         set("core_char", Value::Null),
                         p,
                         self.cx,

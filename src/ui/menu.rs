@@ -58,7 +58,7 @@ pub(super) fn install(cx: &mut App) {
         KeyBinding::new("cmd-w", CloseWindow, None),
     ]);
     bind!("cmd-s", Save, Act::Save);
-    bind!("cmd-shift-r", RunQueue, Act::Run(Mode::Run));
+    bind!("cmd-shift-r", RunQueue, Act::Run(Mode::Queue));
     bind!("cmd-.", StopRun, Act::Stop);
     bind!("cmd-shift-k", CheckQueue, Act::Run(Mode::Verify));
     bind!("cmd-n", NewProfile, Act::NewProfile);
@@ -115,18 +115,15 @@ impl Desktop {
     }
 
     pub(super) fn can_quit(&mut self, cx: &mut Context<Self>) -> bool {
-        if !self.save_before_close(cx) {
+        if self.confirm.is_some() || !self.save_before_close(cx) {
             return false;
         }
-        let warning = if self.status_bar.is_some() {
-            "后台仍有任务，再次选择「退出 MaaMac」或按 ⌘Q 将中止任务并退出。"
-        } else {
-            "后台仍有任务，再次关闭窗口或按 ⌘Q 将中止任务并退出。"
-        };
-        if (self.service.active.is_some() || !self.service.waiting.is_empty())
-            && self.notice.as_deref() != Some(warning)
-        {
-            self.notice = Some(warning.into());
+        if self.service.active.is_some() || !self.service.waiting.is_empty() {
+            self.queue_menu = None;
+            self.notice = None;
+            self.close_dropdown();
+            self.close_picker();
+            self.confirm = Some(dialog::Dialog::quit(cx));
             cx.notify();
             return false;
         }

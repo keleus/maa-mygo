@@ -147,6 +147,10 @@ impl Bar {
         }
     }
     #[cfg(feature = "ui-smoke")]
+    pub(super) fn run_title(&self) -> String {
+        self.buttons[Event::Run as usize].title().to_string()
+    }
+    #[cfg(feature = "ui-smoke")]
     pub(super) fn test_action(&self) {
         let mtm = MainThreadMarker::new().unwrap();
         let button = self.item.button(mtm).expect("缺少菜单栏按钮");
@@ -180,7 +184,10 @@ impl Desktop {
         let busy = self.service.active.is_some();
         let profile = self.settings.current();
         let name = &profile.name;
-        let text = if let Some(job) = &self.service.active {
+        let countdown = self.service.countdown();
+        let text = if let Some((action, seconds)) = countdown {
+            format!("队列完成 · {seconds} 秒后 {}", action.label())
+        } else if let Some(job) = &self.service.active {
             job.title()
         } else if let Some(job) = self.service.waiting.front() {
             format!("已排队 · {}", job.title())
@@ -214,9 +221,23 @@ impl Desktop {
                             && self.service.installed.active.ready()
                             && profile.enabled_count() > 0,
                     );
-                    button.setTitle(&NSString::from_str(&format!("运行「{name}」")));
+                    let mut title = format!("运行「{name}」");
+                    let after = profile.after_queue;
+                    if after != crate::completion::AfterQueue::None {
+                        title.push_str(" · 完成后");
+                        title.push_str(after.label());
+                        if after.power() {
+                            title.push('…');
+                        }
+                    }
+                    button.setTitle(&NSString::from_str(&title));
                 }
-                Event::Stop => button.setEnabled(busy),
+                Event::Stop => {
+                    button.setEnabled(busy);
+                    let title =
+                        countdown.map_or("停止当前任务", |(action, _)| action.cancel_label());
+                    button.setTitle(&NSString::from_str(title));
+                }
                 _ => (),
             }
         }
@@ -240,9 +261,21 @@ pub(super) fn handle(event: Event, cx: &mut App) {
             None
         }
         Event::Run | Event::Stop => {
+            // A power action must be confirmed for this run, even when the
+            // task list was launched with no window open.
+            if event == Event::Run
+                && view.read(cx).profile().after_queue.power()
+                && let Err(e) = lifecycle::show_window(None, cx)
+            {
+                view.update(cx, |ui, cx| {
+                    ui.service.fail(format!("无法打开确认窗口 · {e:#}"));
+                    ui.sync_status(cx);
+                });
+                return;
+            }
             if let Some(handle) = lifecycle::window(cx) {
                 let action = if event == Event::Run {
-                    Act::Run(Mode::Run)
+                    Act::Run(Mode::Queue)
                 } else {
                     Act::Stop
                 };
@@ -260,7 +293,7 @@ pub(super) fn handle(event: Event, cx: &mut App) {
                         && ui.service.active.is_none()
                         && ui.service.waiting.is_empty()
                     {
-                        let job = Job::Run(Box::new(ui.profile().clone()), Mode::Run);
+                        let job = Job::Run(Box::new(ui.profile().clone()), Mode::Queue);
                         if let Err(e) = ui.service.enqueue(job) {
                             ui.service.fail(format!("启动失败 · {e:#}"));
                         }

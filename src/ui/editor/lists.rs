@@ -308,9 +308,8 @@ impl Form<'_, '_> {
                     self.cx,
                 ))
             })
-            .child(glyph(
+            .child(remove_button(
                 format!("{key}-{i}-remove"),
-                I::Close,
                 Act::Edit(Edit::Remove(key, i)),
                 p,
                 self.cx,
