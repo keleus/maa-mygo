@@ -312,4 +312,6 @@ EOF
 
 数据保存在 `~/Library/Application Support/MaaMac/`。配置、日志、作业缓存与识别结果均为本地明文，应用没有保存游戏密码的字段。`results/<配置 ID>/` 保存仓库、干员、公招和掉落快照。`core-data/` 保存核心日志。删除配置不会清理已有识别文件。在线作业码会请求作业站，企鹅物流和一图流汇报默认关闭。
 
-本项目按 [AGPL-3.0-or-later](LICENSE) 提供。界面依赖 [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui) 和 [GPUI Component](https://github.com/longbridge/gpui-component)，图标随组件资源引入，见 [Apache 许可](licenses/APACHE-2.0) 与 [Lucide 许可](licenses/LUCIDE)。打包脚本会将依赖清单及本地可用的授权文本写入应用的 `Contents/Resources/THIRD-PARTY.txt`。MaaCore 和游戏资源由相应上游项目单独发布。
+MaaMac 源码采用 [GNU Affero General Public License v3.0 only（AGPL-3.0-only）](LICENSE)，与 [MAA 的许可声明](https://github.com/MaaAssistantArknights/MaaAssistantArknights#声明)一致。使用 MaaCore 前请阅读 [MAA 用户协议](https://github.com/MaaAssistantArknights/MaaAssistantArknights/blob/dev-v2/terms-of-service.md)。MAA 的标志不在其 AGPL 授权范围内。MaaMac 使用[自己的应用图标](scripts/icon.swift)。
+
+界面依赖 [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui) 和 [GPUI Component](https://github.com/longbridge/gpui-component)，图标随组件资源引入，见 [Apache 许可](licenses/APACHE-2.0) 与 [Lucide 许可](licenses/LUCIDE)。打包脚本会将依赖清单及本地可用的授权文本写入应用的 `Contents/Resources/THIRD-PARTY.txt`。MaaCore 和游戏资源由相应上游项目单独发布。
