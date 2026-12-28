@@ -8,7 +8,7 @@ import uuid
 from test_support import completion_adb, isolated_test
 
 root = Path(__file__).resolve().parents[1]
-binary = Path(os.getenv("MAA_MAC_BIN", root / "target/debug/maa-mac")).resolve()
+binary = Path(os.getenv("MAA_MAC_BIN", root / "dist/MaaMyGO.app/Contents/MacOS/MaaMyGO")).resolve()
 
 with isolated_test() as (folder, env):
     active = json.loads((folder / "installation.json").read_text())["active"]
@@ -27,21 +27,11 @@ with isolated_test() as (folder, env):
                "device": {"touch": "adb", "adb": str(adb), "address": "fixture", "launch": ""},
                "tasks": [{"kind": "Fight", "enabled": True,
                           "params": {"stage": "", "times": 1, "stone": 1, "series": 1, "medicine": 0}}]}
-    request = {"runtime": active, "profile": profile, "mode": "Run"}
-    log = folder / "output"
-    with log.open("w") as stream, subprocess.Popen(
-            [binary, "--worker"], cwd=folder, env=env, text=True, stdin=subprocess.PIPE,
-            stdout=stream, stderr=subprocess.STDOUT) as child:
-        try:
-            child.stdin.write(json.dumps(request) + "\n")
-            child.stdin.flush()
-            child.wait(timeout=45)
-        finally:
-            if child.poll() is None:
-                child.kill()
-                child.wait()
+    (folder / "settings.json").write_text(json.dumps({"profiles":[profile]}))
+    child = subprocess.run([binary, "--run"], cwd=folder, env=env, text=True, timeout=45,
+                           capture_output=True, stdin=subprocess.DEVNULL)
     reports = list((folder / "results" / profile["id"] / "DailyReport").glob("*.json"))
-    assert child.returncode == 0 and len(reports) == 1, log.read_text()[-2000:]
+    assert child.returncode == 0 and len(reports) == 1, (child.stdout+child.stderr)[-2000:]
     day = json.loads(reports[0].read_text())
     assert day["version"] == 1 and len(day["sessions"]) == 1
     row = day["sessions"][0]

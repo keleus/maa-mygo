@@ -7,7 +7,7 @@ import subprocess
 from test_support import isolated_test
 
 root = Path(__file__).resolve().parents[1]
-binary = Path(os.getenv("MAA_MAC_BIN", root / "target/debug/maa-mac")).resolve()
+binary = Path(os.getenv("MAA_MAC_BIN", root / "dist/MaaMyGO.app/Contents/MacOS/MaaMyGO")).resolve()
 with isolated_test(runtime=False) as (folder, env):
     # A synthetic user home stands in for the normal Application Support folder.
     # Never use or open the actual user's profile, even for negative cases.

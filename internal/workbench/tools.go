@@ -1,0 +1,324 @@
+package workbench
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/keleus/maa-mygo/internal/copilot"
+	"github.com/keleus/maa-mygo/internal/daily"
+	"github.com/keleus/maa-mygo/internal/device"
+	"github.com/keleus/maa-mygo/internal/host"
+	"github.com/keleus/maa-mygo/internal/model"
+	"github.com/keleus/maa-mygo/internal/push"
+	"github.com/keleus/maa-mygo/internal/results"
+	"github.com/keleus/maa-mygo/internal/store"
+	"github.com/keleus/maa-mygo/internal/transfer"
+)
+
+func (s *service) tool(ctx context.Context, cfg *model.Settings, p model.Profile, name, arg string, log func(string)) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if log == nil {
+		log = func(string) {}
+	}
+	home := s.editor.home
+	report := func(note string, err error) error {
+		if err == nil && note != "" {
+			log(note)
+		}
+		return err
+	}
+	switch name {
+	case "detect-adb":
+		return report(device.Detect(ctx, p.Device))
+	case "request-notifications":
+		return host.RequestNotifications(ctx)
+	case "test-push":
+		return testDestinations(ctx, cfg, p, log)
+	case "export":
+		if !filepath.IsAbs(arg) {
+			return errors.New("请选择导出位置")
+		}
+		return transfer.ExportFile(home, arg, p)
+	case "import", "import-roster":
+		if !filepath.IsAbs(arg) {
+			return errors.New("请选择要导入的 JSON 文件")
+		}
+		data, err := transfer.ReadImport(home, arg)
+		if err != nil {
+			return err
+		}
+		if name == "import-roster" {
+			_, layers := activeResources(home)
+			return report(results.ImportRoster(home, p.ID, layers, data))
+		}
+		var note string
+		_, err = s.editor.configure(func(current *model.Settings) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			next, message, err := transfer.ImportAt(ctx, home, arg, current, data)
+			if err != nil {
+				return err
+			}
+			*current, note = *next, message
+			return nil
+		})
+		return report(note, err)
+	case "import-daily":
+		if err := checkToolFile(home, arg); err != nil {
+			return err
+		}
+		return report(daily.Import(home, p.ID, []string{arg}))
+	case "daily":
+		days, err := strconv.Atoi(arg)
+		if err != nil || (days != 1 && days != 7 && days != 30) {
+			return errors.New("请选择最近 1、7 或 30 天")
+		}
+		client, _ := p.Device["client"].(string)
+		lines, err := daily.Summary(home, p.ID, client, time.Now(), days)
+		if err != nil {
+			return err
+		}
+		for _, line := range lines {
+			log(line)
+		}
+		return nil
+	case "copilot-add", "copilot-fetch":
+		_, layers := activeResources(home)
+		if name == "copilot-fetch" {
+			return s.restoreBook(ctx, p, layers, log)
+		}
+		// Inspect also accepts a multiline mix of operation codes and paths.
+		// Apply the same test boundary to each absolute path in that input.
+		if store.TestMode() {
+			source := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(arg), "\ufeff"))
+			if !strings.HasPrefix(source, "{") {
+				for line := range strings.SplitSeq(source, "\n") {
+					if path := strings.TrimSpace(line); filepath.IsAbs(path) {
+						if err := checkToolFile(home, path); err != nil {
+							return err
+						}
+					}
+				}
+			}
+		}
+		entries, err := copilot.Inspect(ctx, home, layers, arg)
+		if err != nil {
+			return err
+		}
+		var note string
+		err = s.editBook(ctx, p, func(current *model.Profile) error {
+			book := &current.Copilot
+			if !book.Multi && len(entries) == 1 {
+				book.Single = &entries[0]
+				note = "已载入作业 · " + entries[0].Title
+				return nil
+			}
+			book.Multi = true
+			before := len(book.Items)
+			for _, entry := range entries {
+				if !slices.ContainsFunc(book.Items, func(row model.Entry) bool {
+					return row.Filename == entry.Filename && row.IsRaid == entry.IsRaid
+				}) {
+					book.Items = append(book.Items, entry)
+				}
+			}
+			note = fmt.Sprintf("已添加 %d 项，请勾选要运行的作业", len(book.Items)-before)
+			return nil
+		})
+		return report(note, err)
+	case "copilot-queue", "copilot-verify", "copilot-run":
+		task, err := copilot.Task(p.Copilot)
+		if err != nil {
+			return err
+		}
+		if name == "copilot-queue" {
+			task.Enabled = false
+			err = s.editBook(ctx, p, func(current *model.Profile) error {
+				current.Tasks = append(current.Tasks, task)
+				return nil
+			})
+			return report("已加入任务队列，默认关闭", err)
+		}
+		mode := "Run"
+		if name == "copilot-verify" {
+			mode = "Verify"
+		}
+		return s.performRun(ctx, singleToolProfile(p, task), mode, nil, log)
+	case "recognize", "video":
+		var task model.Task
+		if name == "video" {
+			if err := checkToolFile(home, arg); err != nil {
+				return err
+			}
+			task = model.NewTask("VideoRecognition")
+			task.Params = map[string]any{"filename": arg}
+		} else {
+			switch arg {
+			case "Depot", "OperBox":
+				task = model.NewTask(arg)
+			case "Recruit":
+				// Zero attempts alone still permits tapping preferred tags.
+				task = model.DraftTask(arg)
+				task.Enabled, task.Name = true, "公招标签识别"
+				task.Params["report_to_penguin"] = false
+				task.Params["report_to_yituliu"] = false
+			default:
+				return errors.New("请选择仓库、干员或公招标签识别")
+			}
+		}
+		return s.performRun(ctx, singleToolProfile(p, task), "Run", nil, log)
+	default:
+		return fmt.Errorf("不支持的操作 %q", name)
+	}
+}
+
+// A one-shot action must never inherit the queue's startup, host actions,
+// timers, or external delivery credentials. Keep the ID for result routing.
+func singleToolProfile(p model.Profile, task model.Task) model.Profile {
+	p = p.WithoutPush()
+	p.Tasks = []model.Task{task}
+	p.Timers, p.AfterQueue = nil, nil
+	p.Notify, p.BackHome, p.ScheduledPower = false, false, false
+	p.ReminderMinutes = 0
+	p.Device["launch"] = ""
+	p.Device["launch_hidden"], p.Device["bluestacks_fullscreen"] = false, false
+	return p
+}
+
+func checkToolFile(home, path string) error {
+	if !filepath.IsAbs(path) {
+		return errors.New("请选择本地文件")
+	}
+	if store.TestMode() {
+		real, err := filepath.EvalSymlinks(path)
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(home, real)
+		if err != nil || !filepath.IsLocal(rel) {
+			return errors.New("请选择测试目录内的文件")
+		}
+	}
+	if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() {
+		return errors.New("找不到所选文件或文件不是普通文件")
+	}
+	return nil
+}
+
+func testDestinations(ctx context.Context, cfg *model.Settings, p model.Profile, log func(string)) error {
+	if store.TestMode() {
+		return errors.New("测试模式禁止发送外部推送")
+	}
+	enabled := false
+	for _, ch := range []push.Channel{push.Bark, push.Webhook} {
+		dest, _ := p.Push[string(ch)].(map[string]any)
+		if dest["enabled"] == true {
+			enabled = true
+		}
+	}
+	if !enabled {
+		return errors.New("请先启用一个推送渠道")
+	}
+	failed := false
+	// Dispatch serializes failure callbacks and redacts all credentials.
+	push.Dispatch(ctx, p, cfg, push.EventTest, func(message string) {
+		failed = true
+		log(message)
+	})
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if failed {
+		return errors.New("部分推送未能送达，请查看运行记录")
+	}
+	return nil
+}
+
+// Loading may take a network round trip. Commit against the current profile
+// under the editor lock, keeping timer claims and unrelated edits intact.
+func (s *service) editBook(ctx context.Context, original model.Profile, edit func(*model.Profile) error) error {
+	_, err := s.editor.configure(func(settings *model.Settings) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		for i := range settings.Profiles {
+			p := &settings.Profiles[i]
+			if p.ID == original.ID {
+				if !reflect.DeepEqual(p.Copilot, original.Copilot) {
+					return errors.New("作业列表已更改，请重新选择")
+				}
+				return edit(p)
+			}
+		}
+		return errors.New("配置已被删除")
+	})
+	return err
+}
+
+func (s *service) restoreBook(ctx context.Context, p model.Profile, layers []string, log func(string)) error {
+	source := func(row *model.Entry) string {
+		if row == nil || row.WindowsID == nil || strings.HasPrefix(row.Filename, "local://") {
+			return ""
+		}
+		return fmt.Sprintf("maa://%d", *row.WindowsID)
+	}
+	pending := make([]string, 0, len(p.Copilot.Items)+1)
+	add := func(row *model.Entry) {
+		if key := source(row); key != "" && !slices.Contains(pending, key) {
+			pending = append(pending, key)
+		}
+	}
+	add(p.Copilot.Single)
+	for i := range p.Copilot.Items {
+		add(&p.Copilot.Items[i])
+	}
+	if len(pending) == 0 {
+		return errors.New("没有需要补齐的作业")
+	}
+	// A batch may return two difficulty variants per source. Stay within
+	// Inspect's 200-row limit and retain the original Windows row choices.
+	loaded := make(map[string]model.Entry, len(pending))
+	for chunk := range slices.Chunk(pending, 100) {
+		entries, err := copilot.Inspect(ctx, s.editor.home, layers, strings.Join(chunk, "\n"))
+		if err != nil {
+			return err
+		}
+		for _, entry := range entries {
+			loaded[entry.Filename] = entry
+		}
+	}
+	if len(loaded) != len(pending) {
+		return errors.New("未能补齐全部作业，请稍后重试")
+	}
+	err := s.editBook(ctx, p, func(current *model.Profile) error {
+		replace := func(row *model.Entry) {
+			if entry, ok := loaded[source(row)]; ok {
+				entry.Checked = row.Checked
+				if entry.Kind == "Normal" {
+					entry.IsRaid, entry.NavNameOverride = row.IsRaid, row.NavNameOverride
+				}
+				*row = entry
+			}
+		}
+		replace(current.Copilot.Single)
+		for i := range current.Copilot.Items {
+			replace(&current.Copilot.Items[i])
+		}
+		return nil
+	})
+	if err == nil {
+		log(fmt.Sprintf("已补齐 %d 份作业，请核对关卡和勾选项", len(loaded)))
+	}
+	return err
+}

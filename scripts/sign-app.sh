@@ -1,7 +1,7 @@
 #!/bin/bash
 # Keep the designated requirement stable across local rebuilds.
 set -euo pipefail
-app=${1:?Usage: scripts/sign-app.sh /path/to/MaaMac.app}
+app=${1:?Usage: scripts/sign-app.sh /path/to/MaaMyGO.app}
 bundle=local.maamac.desktop
 test "$(/usr/bin/plutil -extract CFBundleIdentifier raw -o - "$app/Contents/Info.plist")" = "$bundle"
 pin="$HOME/Library/Application Support/MaaMacSigning/identity.sha1"
@@ -10,7 +10,7 @@ if [[ -n "${MAAMAC_SIGN_IDENTITY:-}" ]]; then
 elif [[ -f "$pin" ]]; then
     cert=$(cat "$pin")
     if ! [[ "$cert" =~ ^[0-9A-F]{40}$ ]] ; then
-        echo 'Invalid MaaMac signing fingerprint. Refusing to change identities.' >&2
+        echo 'Invalid MaaMyGO signing fingerprint. Refusing to change identities.' >&2
         exit 1
     fi
     req="identifier \"$bundle\" and certificate leaf = H\"$cert\""

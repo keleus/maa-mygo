@@ -1,0 +1,305 @@
+package workbench
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/keleus/maa-mygo/internal/client"
+	"github.com/keleus/maa-mygo/internal/copilot"
+	"github.com/keleus/maa-mygo/internal/model"
+	"github.com/keleus/maa-mygo/internal/rest"
+	"github.com/keleus/maa-mygo/internal/store"
+	"github.com/keleus/maa-mygo/internal/update"
+	"github.com/keleus/maa-mygo/internal/worker"
+)
+
+// A service belongs to the process, not to a window. active is the exclusive
+// lease for all device, runtime and client operations. Timers can be claimed
+// while a worker is running. Their profile snapshots are immutable.
+type service struct {
+	editor  *controller
+	runner  worker.Runner
+	ctx     context.Context
+	cancel  context.CancelFunc
+	wake    chan struct{}
+	wg      sync.WaitGroup
+	journal history
+	catalog indexes
+	// I/O and user callbacks run without mu. Scheduler ticks run on one goroutine.
+	mu               sync.Mutex
+	active           *operation
+	waiting          []model.Profile
+	revisits         []*rest.Revisit
+	closing, editing bool
+	foreground       int
+	status           Status
+	maintenance      maintenance
+	lastMinute       time.Time
+	release          client.Release
+	prepared         *client.Prepared
+	autoBlocked      bool
+	update           func(context.Context, string, string, string, func(string)) error
+	performRun       func(context.Context, model.Profile, string, *rest.Revisit, func(string)) error
+}
+
+type operation struct {
+	name                 string
+	automatic, preempted bool
+	ctx                  context.Context
+	cancel               context.CancelFunc
+	done                 chan struct{}
+}
+
+func newService(home string, file *store.SettingsFile, settings *model.Settings, runner worker.Runner) *service {
+	ctx, cancel := context.WithCancel(context.Background())
+	c := &controller{home: home, file: file, saved: settings.Clone()}
+	c.verify = func(ctx context.Context, rt store.Runtime, p model.Profile, log func(string)) error {
+		if err := copilot.Prepare(ctx, home, p, log); err != nil {
+			return err
+		}
+		return runner.Verify(ctx, rt, p, log)
+	}
+	s := &service{editor: c, runner: runner, ctx: ctx, cancel: cancel, wake: make(chan struct{}, 1), maintenance: make(maintenance), update: update.Run}
+	s.performRun = s.execute
+	s.journal.load(home)
+	s.status.Client = "MaaMyGO v" + client.Version
+	s.status.Next = nextLabel(settings, time.Now())
+	return s
+}
+
+func Start(home string, file *store.SettingsFile, settings *model.Settings, runner worker.Runner) (Snapshot, Actions, func()) {
+	s := newService(home, file, settings, runner)
+	view := s.editor.refresh()
+	a := s.editor.actions()
+	a.Save = func(v Snapshot) (Snapshot, error) {
+		out, err := s.editor.save(v)
+		if err == nil {
+			s.signal()
+		}
+		return out, err
+	}
+	a.Configure = func(edit func(*model.Settings) error) (Snapshot, error) {
+		out, err := s.editor.configure(edit)
+		if err == nil {
+			s.signal()
+		}
+		return out, err
+	}
+	a.Verify = func(ctx context.Context, draft Snapshot, id string, log func(string)) error {
+		return s.manual(ctx, "verify", log, func(ctx context.Context, log func(string)) error { return s.editor.check(ctx, draft, id, log) })
+	}
+	a.Perform = s.perform
+	a.Stop = s.stop
+	a.Status = s.snapshot
+	a.Editing = func(editing bool) { s.mu.Lock(); s.editing = editing; s.mu.Unlock() }
+	a.Results = s.results
+	a.Stages = s.stages
+	a.Builtins = s.builtins
+	if !store.TestMode() {
+		s.wg.Add(1)
+		go s.loop()
+	}
+	return view, a, s.close
+}
+
+func (s *service) signal() {
+	select {
+	case s.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (s *service) close() {
+	s.mu.Lock()
+	s.closing = true
+	s.cancel()
+	if s.active != nil {
+		s.active.cancel()
+	}
+	s.mu.Unlock()
+	s.wg.Wait()
+	s.prepared.Close()
+}
+
+func (s *service) stop() {
+	s.mu.Lock()
+	if s.active != nil {
+		s.active.cancel()
+	}
+	s.mu.Unlock()
+}
+
+func (s *service) snapshot() Status {
+	s.mu.Lock()
+	status := s.status
+	status.Busy = s.active != nil || len(s.waiting) > 0
+	status.Automatic = s.active != nil && s.active.automatic
+	status.CanAutoInstall = status.CanAutoInstall && !status.Busy && !s.editing && !s.status.Restart
+	s.mu.Unlock()
+	status.Lines = s.journal.lines()
+	return status
+}
+
+var labels = map[string]string{
+	"run": "执行任务队列", "run-one": "单项运行", "run-from": "从此项运行", "scheduled": "定时运行", "rest": "智能休息",
+	"connect": "测试连接", "detect-adb": "检测 ADB", "launch-game": "启动游戏", "verify": "离线验证",
+	"check": "检查核心版本", "setup": "安装核心并同步资源", "install": "安装核心", "resources": "同步资源", "rollback": "回退运行库",
+	"check-client": "检查客户端更新", "download-client": "下载客户端", "install-client": "安装客户端",
+	"auto-core": "自动更新核心", "auto-resources": "自动同步资源", "auto-client": "自动检查客户端",
+	"import": "导入配置", "export": "导出配置", "daily": "作战日报", "import-daily": "导入日报", "import-roster": "导入名册",
+	"test-push": "测试推送", "request-notifications": "申请通知权限", "clear-history": "清空记录",
+	"copilot-add": "载入作业", "copilot-queue": "加入队列", "copilot-verify": "验证作业", "copilot-run": "运行作业", "copilot-fetch": "补齐作业",
+	"recognize": "识别", "video": "录像识别",
+}
+
+// beginLocked acquires the only execution slot. A caller must pair it with
+// finish even on cancellation or an unsuccessful native process exit.
+func (s *service) beginLocked(parent context.Context, name string, automatic bool) *operation {
+	ctx, cancel := context.WithCancel(parent)
+	op := &operation{name: name, automatic: automatic, ctx: ctx, cancel: cancel, done: make(chan struct{})}
+	s.active = op
+	s.status.Title = labels[name]
+	s.wg.Add(1)
+	return op
+}
+
+func (s *service) finish(op *operation, err error) {
+	title := labels[op.name]
+	switch {
+	case errors.Is(err, context.Canceled):
+		title += "已取消"
+	case errors.Is(err, worker.ErrSkipped):
+		title += " · 今日无适用任务"
+	case err != nil:
+		title += "失败 · " + err.Error()
+	default:
+		title += "完成"
+	}
+	if op.name != "clear-history" {
+		s.journal.record(title)
+	}
+	op.cancel()
+	s.mu.Lock()
+	if op.preempted {
+		s.maintenance.deferAction(op.name)
+	}
+	s.status.Title = title
+	s.active = nil
+	close(op.done)
+	s.mu.Unlock()
+	s.signal()
+	s.wg.Done()
+}
+
+// A manual request can take priority over automatic maintenance. It waits for
+// the previous updater to finish cleaning its stage before reading the active
+// installation. A second manual run cannot interrupt an unrelated operation.
+func (s *service) acquire(ctx context.Context, name string) (*operation, error) {
+	s.mu.Lock()
+	s.foreground++
+	defer func() { s.foreground--; s.mu.Unlock() }()
+	for {
+		if s.closing || s.status.Restart {
+			return nil, errors.New("客户端正在退出")
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if len(s.waiting) != 0 {
+			return nil, errors.New("定时任务正在排队，请稍后重试")
+		}
+		if s.active == nil {
+			s.maintenance.started(name, time.Now())
+			return s.beginLocked(ctx, name, false), nil
+		}
+		previous := s.active
+		if !previous.automatic {
+			return nil, errors.New("已有操作正在进行，请先停止或等待完成")
+		}
+		previous.preempted = true
+		previous.cancel()
+		s.mu.Unlock()
+		select {
+		case <-previous.done:
+		case <-ctx.Done():
+		}
+		s.mu.Lock()
+	}
+}
+
+func (s *service) manual(ctx context.Context, name string, report func(string), fn func(context.Context, func(string)) error) (err error) {
+	op, err := s.acquire(ctx, name)
+	if err != nil {
+		return err
+	}
+	defer func() { s.finish(op, err) }()
+	log := func(line string) {
+		if strings.TrimSpace(line) == "" {
+			return
+		}
+		s.journal.record(line)
+		if report != nil {
+			report(line)
+		}
+	}
+	if name != "clear-history" {
+		s.journal.record("开始 · " + labels[name])
+	}
+	err = fn(op.ctx, log)
+	if errors.Is(err, worker.ErrSkipped) {
+		log("本次没有符合计划的任务，未触发完成后动作")
+		return nil
+	}
+	return err
+}
+
+func (s *service) perform(ctx context.Context, name, arg string, log func(string)) error {
+	if _, ok := labels[name]; !ok {
+		return fmt.Errorf("不支持的操作 %q", name)
+	}
+	return s.manual(ctx, name, log, func(ctx context.Context, log func(string)) error {
+		cfg := s.editor.settings()
+		p := cfg.Profiles[cfg.Selected]
+		switch name {
+		case "run", "run-one", "run-from", "connect", "launch-game":
+			mode := map[string]string{"run": "Queue", "run-one": "Run", "run-from": "Run", "connect": "Connect", "launch-game": "LaunchGame"}[name]
+			if name == "run-one" || name == "run-from" {
+				index := p.TaskIndex(arg)
+				if index < 0 {
+					return errors.New("任务已被删除")
+				}
+				p.Tasks = slices.Clone(p.Tasks[index:])
+				if name == "run-one" {
+					p.Tasks = p.Tasks[:1]
+				}
+				p.Tasks[0].Enabled = true
+				p.Timers = nil
+				p.AfterQueue = nil
+			}
+			return s.performRun(ctx, p, mode, nil, log)
+		case "check", "setup", "install", "resources", "rollback":
+			if store.TestMode() && name != "rollback" {
+				return errors.New("测试模式禁止联网更新运行库")
+			}
+			if err := s.update(ctx, s.editor.home, name, cfg.CoreChannel, log); err != nil {
+				return err
+			}
+			if (name == "setup" || name == "install") && cfg.Onboarding != "complete" {
+				_, err := s.editor.configure(func(next *model.Settings) error { next.Onboarding = "complete"; return nil })
+				return err
+			}
+			return nil
+		case "check-client", "download-client", "install-client":
+			return s.clientAction(ctx, name, arg, log)
+		case "clear-history":
+			return s.journal.clear()
+		default:
+			return s.tool(ctx, cfg, p, name, arg, log)
+		}
+	})
+}

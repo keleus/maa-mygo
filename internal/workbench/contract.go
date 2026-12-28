@@ -1,0 +1,77 @@
+// Package workbench owns the editor and serializes changes to persisted settings.
+package workbench
+
+import (
+	"context"
+
+	"github.com/keleus/maa-mygo/internal/model"
+)
+
+type Task struct {
+	ID, Kind, Name string
+	Enabled        bool
+	Days           [7]bool
+	Params         map[string]any // JSON values, including json.Number
+}
+
+type Profile struct {
+	ID, Name string
+	Tasks    []Task
+}
+
+type Snapshot struct {
+	Settings  *model.Settings // detached, read only. Use Configure for non-queue changes.
+	Profiles  []Profile
+	Selected  int    // profile index
+	TaskID    string // remembered task in the selected profile
+	Dark      bool
+	CoreLabel string // human-readable, e.g. "内测版 #123 · v6.23.5"
+	CoreReady bool
+	CoreError string // reason when unavailable
+	Warning   string // non-fatal failure after committing settings
+	Kinds     []Kind
+}
+
+type Kind struct {
+	ID, Name, Description string
+	Defaults              map[string]any
+}
+
+// Actions are supplied by the application. Save commits an edited snapshot
+// atomically and returns a fresh copy. Verify is blocking: run it off the UI
+// thread with an independent snapshot and a cancelable context. Empty taskID
+// verifies the enabled queue, otherwise verify only that ID.
+type Actions struct {
+	Save      func(Snapshot) (Snapshot, error)
+	Verify    func(ctx context.Context, draft Snapshot, taskID string, log func(string)) error
+	NewID     func() string
+	Configure func(edit func(*model.Settings) error) (Snapshot, error)
+	Perform   func(ctx context.Context, action, argument string, log func(string)) error
+	Refresh   func() Snapshot
+	Status    func() Status
+	Stop      func()
+	Editing   func(bool)
+	Results   func() ([]Result, error)
+	Stages    func(query string, openOnly bool) []Stage
+	Builtins  func(query string) []Result
+}
+
+type Result struct{ Name, Summary, Path string }
+
+type Stage struct {
+	Code, Name, Detail string
+	Open               bool
+}
+
+type Status struct {
+	Automatic      bool
+	Busy           bool
+	Title          string
+	Lines          []string
+	Next           string
+	Client         string
+	CanDownload    bool
+	CanInstall     bool
+	CanAutoInstall bool
+	Restart        bool
+}

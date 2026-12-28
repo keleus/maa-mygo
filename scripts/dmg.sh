@@ -1,19 +1,21 @@
 #!/bin/bash
-# Build a drag-and-drop disk image without AppleScript or Finder automation.
+# Pure-Go disk writer keeps the Linux and macOS packaging paths identical.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-app="$PWD/dist/MaaMac.app"
-test -d "$app" || { echo "Run scripts/package.sh first"; exit 1; }
-codesign --verify --strict --deep "$app"
-version=$(plutil -extract CFBundleShortVersionString raw -o - "$app/Contents/Info.plist")
-arch=$(lipo -archs "$app/Contents/MacOS/maa-mac" | tr ' ' '-')
-if [[ "$arch" = arm64 ]]; then arch=aarch64; fi
-image="MaaMac-v$version-macos-$arch.dmg"
-stage=$(mktemp -d "$PWD/dist/.image.XXXXXXXX")
+app=dist/MaaMyGO.app
+test -d "$app" || { echo 'Run scripts/package.sh first' >&2; exit 1; }
+python3 -B scripts/check-client-bundle.py "$app"
+python3 -B scripts/mygo_support.py "$app"
+if [[ $(uname -s) == Darwin ]]; then /usr/bin/codesign --verify --strict --deep "$app"; fi
+version=$(python3 -B -c 'import json; print(json.load(open("mygo.json"))["version"])')
+file="MaaMyGO-v$version-macos-aarch64.dmg"
+stage=$(mktemp -d "$PWD/dist/.dmg.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
-swift scripts/installer.swift "$stage"
-"${DMGBUILD:-dmgbuild}" -s scripts/dmg-settings.py -Dapp="$app" -Dbackground="$stage/install.png" \
-    "MaaMac $version" "$stage/$image"
-hdiutil verify "$stage/$image" -quiet
-mv "$stage/$image" dist/
-(cd dist && shasum -a 256 "$image" > "$image.sha256" && cat "$image.sha256")
+mkdir "$stage/volume"
+cp -RP "$app" "$stage/volume/"
+ln -s /Applications "$stage/volume/Applications"
+unset GOOS GOARCH
+CGO_ENABLED=0 go run ./cmd/dmg "$stage/volume" "$stage/$file"
+if [[ $(uname -s) == Darwin ]]; then /usr/bin/hdiutil verify -quiet "$stage/$file"; fi
+mv "$stage/$file" dist/
+(cd dist && shasum -a 256 "$file" > "$file.sha256" && cat "$file.sha256")

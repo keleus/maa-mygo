@@ -1,46 +1,48 @@
 #!/bin/bash
+# Build only the desktop client. No core, local settings or signing key is an input.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-if ! command -v cargo >/dev/null; then source "$HOME/.cargo/env"; fi
-version=$(sed -n 's/^version = "\([^"]*\)".*/\1/p' Cargo.toml | head -1)
 [[ $# -eq 0 || ( $# -eq 1 && $1 == --prepare ) ]] || { echo "Usage: $0 [--prepare]" >&2; exit 2; }
-cargo build --locked --release
+unset GOOS GOARCH MYGO_INSPECTOR
+export CGO_ENABLED=0
+export GOFLAGS="${GOFLAGS:-} -tags=mygo_nowebview -trimpath"
+go tool mygo build -platform darwin/arm64 -skip-dmg -skip-notarize -sign -
 mkdir -p dist
-stage=$(mktemp -d "$PWD/dist/.package.XXXXXX")
+stage=$(mktemp -d "$PWD/dist/.package.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
-app="$stage/MaaMac.app"
-mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$stage/MaaMac.iconset"
-swift scripts/icon.swift "$stage/MaaMac.iconset"
-iconutil -c icns "$stage/MaaMac.iconset" -o "$app/Contents/Resources/MaaMac.icns"
-install -m 755 "${CARGO_TARGET_DIR:-target}/release/maa-mac" "$app/Contents/MacOS/maa-mac"
-cp LICENSE "$app/Contents/Resources/"
-cp -R licenses "$app/Contents/Resources/"
-python3 scripts/notices.py >"$app/Contents/Resources/THIRD-PARTY.txt"
-cat > "$app/Contents/Info.plist" <<PLIST
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-<key>CFBundleExecutable</key><string>maa-mac</string>
-<key>CFBundleIdentifier</key><string>local.maamac.desktop</string>
-<key>CFBundleName</key><string>MaaMac</string>
-<key>CFBundleDisplayName</key><string>MaaMac</string>
-<key>CFBundleIconFile</key><string>MaaMac</string>
-<key>CFBundleShortVersionString</key><string>$version</string>
-<key>CFBundleVersion</key><string>$version</string>
-<key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
-<key>CFBundlePackageType</key><string>APPL</string>
-<key>LSMinimumSystemVersion</key><string>14.0</string>
-<key>NSHighResolutionCapable</key><true/>
-<key>NSLocalNetworkUsageDescription</key><string>连接你指定的模拟器或游戏设备。</string>
-<key>NSScreenCaptureUsageDescription</key><string>使用 PlayCover 的系统截图模式识别游戏窗口。</string>
-<key>NSAppleEventsUsageDescription</key><string>仅在你确认整队完成后关机时，请求系统事件执行关机。</string>
-</dict></plist>
-PLIST
-plutil -lint "$app/Contents/Info.plist"
-# CI imports its private key only after all build tools have exited.
-if [[ ${1:-} != --prepare ]]; then scripts/sign-app.sh "$app"; fi
-if [[ -e dist/MaaMac.app ]]; then
-    test "$(/usr/bin/plutil -extract CFBundleIdentifier raw -o - dist/MaaMac.app/Contents/Info.plist)" = local.maamac.desktop
-    mv dist/MaaMac.app "$stage/previous.app"
+app="$stage/MaaMyGO.app"
+cp -RP build/maa-mygo/darwin-arm64/MaaMyGO.app "$app"
+case "$(uname -s)" in
+  Darwin)
+    if [[ ${1:-} != --prepare && ( -n ${MAAMAC_SIGN_IDENTITY:-} || -f "$HOME/Library/Application Support/MaaMacSigning/identity.sha1" ) ]]; then
+        scripts/sign-app.sh "$app"
+    fi
+    /usr/bin/codesign --verify --strict --deep "$app"
+    ;;
+  Linux)
+    # A Go linker signature only covers the executable. Seal the whole bundle
+    # for CI. This is an ad hoc build, never a signed public release.
+    if [[ ${1:-} != --prepare ]]; then
+        command -v rcodesign >/dev/null || { echo "请安装 rcodesign 或运行 scripts/ci-signing-tool.sh" >&2; exit 1; }
+        rcodesign sign --timestamp-url none "$app"
+    fi
+    ;;
+  *) echo "请在 Linux 或 macOS 构建" >&2; exit 1 ;;
+esac
+python3 -B scripts/check-client-bundle.py "$app"
+python3 -B scripts/mygo_support.py "$app"
+if [[ -e dist/MaaMyGO.app || -L dist/MaaMyGO.app ]]; then
+    python3 -B - <<'PY'
+import plistlib
+from pathlib import Path
+app = Path("dist/MaaMyGO.app")
+if app.is_symlink() or plistlib.loads((app / "Contents/Info.plist").read_bytes()).get("CFBundleIdentifier") != "local.maamac.desktop":
+    raise SystemExit("已有客户端目录无效，未覆盖")
+PY
+    mv dist/MaaMyGO.app "$stage/old.app"
 fi
-mv "$app" dist/
+if ! mv "$app" dist/; then
+    if [[ -e "$stage/old.app" ]]; then mv "$stage/old.app" dist/MaaMyGO.app; fi
+    exit 1
+fi
+echo "已生成 dist/MaaMyGO.app"

@@ -1,0 +1,333 @@
+// Package ui presents the native MaaMyGO desktop. The workbench owns all
+// persistence, runtime access and background jobs.
+package ui
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"reflect"
+	"slices"
+	"strings"
+
+	"github.com/egoist/mygo/ui"
+	"github.com/keleus/maa-mygo/internal/catalog"
+	"github.com/keleus/maa-mygo/internal/workbench"
+)
+
+// Keep text as entered, including temporarily invalid numbers. A draft is
+// owned by a task, never by a recycled list row or the current inspector.
+type taskDraft struct {
+	task     workbench.Task
+	kind     workbench.Kind
+	name     *ui.Signal[string]
+	enabled  *ui.Signal[bool]
+	days     *ui.Signal[[7]bool]
+	fields   map[string]*parameter
+	other    []*parameter
+	tab      *ui.Signal[int]
+	rawMode  *ui.Signal[bool]
+	raw      *ui.Signal[string]
+	rawStart string
+	replaced bool
+}
+
+type parameter struct {
+	spec    catalog.Field
+	initial string
+	value   *ui.Signal[string]
+	flag    *ui.Signal[bool]
+}
+
+var fightKeys = []string{"stage", "times", "series", "medicine", "stone", "medicine_expire_days"}
+
+func (p *parameter) text() string {
+	if p.flag != nil {
+		if p.flag.Get() == (p.initial == "true") {
+			return p.initial
+		}
+		if p.flag.Get() {
+			return "true"
+		}
+		return "false"
+	}
+	return p.value.Get()
+}
+
+func (p *parameter) parse(fight bool) (any, error) {
+	v, err := catalog.Parse(p.spec, p.text())
+	if err != nil {
+		return nil, err
+	}
+	if fight && p.spec.Key == "times" && v == 0 {
+		return nil, errors.New("作战次数应大于 0，留空则不限次数")
+	}
+	return v, nil
+}
+
+func newDraft(task workbench.Task, kind workbench.Kind) *taskDraft {
+	d := &taskDraft{
+		task: task, kind: kind, name: ui.NewSignal(task.Name), enabled: ui.NewSignal(task.Enabled), days: ui.NewSignal(task.Days),
+		tab: ui.NewSignal(0), rawMode: ui.NewSignal(false), raw: ui.NewSignal(""),
+		fields: make(map[string]*parameter),
+	}
+	spec, _ := catalog.Lookup(task.Kind)
+	for _, f := range spec.Fields {
+		text := catalog.Display(f, task.Params[f.Key])
+		p := &parameter{spec: f, initial: text}
+		if f.Type == "bool" {
+			p.flag = ui.NewSignal(text == "true")
+		} else {
+			p.value = ui.NewSignal(text)
+		}
+		d.fields[f.Key] = p
+		if task.Kind != "Fight" || !slices.Contains(fightKeys, f.Key) {
+			d.other = append(d.other, p)
+		}
+	}
+	return d
+}
+
+func (d *taskDraft) title() string {
+	if name := strings.TrimSpace(d.name.Get()); name != "" {
+		return name
+	}
+	return d.kind.Name
+}
+
+func (d *taskDraft) changed() bool {
+	if d.replaced || d.name.Get() != d.task.Name || d.enabled.Get() != d.task.Enabled || d.days.Get() != d.task.Days ||
+		d.rawMode.Get() && d.raw.Get() != d.rawStart {
+		return true
+	}
+	for _, param := range d.fields {
+		if param.text() != param.initial {
+			return true
+		}
+	}
+	return false
+}
+
+// Decode only edited text. Unknown properties and integer precision from the
+// original document survive unrelated changes, including reordering.
+func (d *taskDraft) params() (map[string]any, error) {
+	if d.rawMode.Peek() && d.raw.Peek() != d.rawStart {
+		var all map[string]any
+		dec := json.NewDecoder(strings.NewReader(d.raw.Peek()))
+		dec.UseNumber()
+		if err := dec.Decode(&all); err != nil || all == nil || dec.Decode(new(any)) != io.EOF {
+			return nil, errors.New("参数必须是单个有效的 JSON 对象")
+		}
+		if _, known := catalog.Lookup(d.task.Kind); known {
+			if err := catalog.Validate(d.task.Kind, all); err != nil {
+				return nil, err
+			}
+		}
+		return all, nil
+	}
+	p := maps.Clone(d.task.Params)
+	if p == nil {
+		p = make(map[string]any)
+	}
+	fight := d.task.Kind == "Fight"
+	spec, _ := catalog.Lookup(d.task.Kind)
+	for _, f := range spec.Fields {
+		param := d.fields[f.Key]
+		if param.text() == param.initial {
+			continue
+		}
+		v, err := param.parse(fight)
+		if err != nil {
+			if fight && !slices.Contains(fightKeys, f.Key) {
+				d.tab.Set(1)
+			} else {
+				d.tab.Set(0)
+			}
+			return nil, fmt.Errorf("%s · %w", f.Title, err)
+		}
+		if v == nil {
+			delete(p, f.Key)
+		} else {
+			p[f.Key] = v
+		}
+	}
+	return p, nil
+}
+
+func (d *taskDraft) edited() (workbench.Task, error) {
+	task := d.task
+	task.Name, task.Enabled, task.Days = d.name.Peek(), d.enabled.Peek(), d.days.Peek()
+	params, err := d.params()
+	task.Params = params
+	return task, err
+}
+
+// Switch modes only after a successful conversion. Invalid raw text remains
+// editable even when selecting a different task and coming back later.
+func (q *queue) switchMode(d *taskDraft) error {
+	params, err := d.params()
+	if err != nil {
+		return err
+	}
+	if !d.rawMode.Peek() {
+		b, err := json.MarshalIndent(params, "", "  ")
+		if err != nil {
+			return err
+		}
+		d.rawStart = string(b)
+		d.raw.Set(d.rawStart)
+		d.rawMode.Set(true)
+		return nil
+	}
+	if d.raw.Peek() == d.rawStart {
+		d.rawMode.Set(false)
+		return nil
+	}
+	t := d.task
+	t.Params = params
+	next := newDraft(t, d.kind)
+	next.name, next.enabled, next.days = d.name, d.enabled, d.days
+	for _, original := range q.profile.Tasks {
+		if original.ID == t.ID {
+			next.replaced = !reflect.DeepEqual(original.Params, params)
+			break
+		}
+	}
+	tasks := slices.Clone(q.tasks.Peek())
+	tasks[slices.Index(tasks, d)] = next
+	q.tasks.Set(tasks)
+	return nil
+}
+
+type queue struct {
+	profile  workbench.Profile
+	tasks    *ui.Signal[[]*taskDraft]
+	selected *ui.Signal[string]
+}
+
+func (q *queue) current() *taskDraft {
+	id := q.selected.Get()
+	for _, d := range q.tasks.Get() {
+		if d.task.ID == id {
+			return d
+		}
+	}
+	return nil
+}
+
+func (q *queue) changed() bool {
+	tasks := q.tasks.Get()
+	if len(tasks) != len(q.profile.Tasks) {
+		return true
+	}
+	for i, d := range tasks {
+		if q.profile.Tasks[i].ID != d.task.ID || d.changed() {
+			return true
+		}
+	}
+	return false
+}
+
+type document struct {
+	base     workbench.Snapshot
+	settings *settingsDraft
+	queues   []*queue
+	current  *ui.Signal[int]
+	dark     *ui.Signal[bool]
+}
+
+func load(snapshot workbench.Snapshot) *document {
+	index := snapshot.Selected
+	if index < 0 || index >= len(snapshot.Profiles) {
+		index = 0
+	}
+	doc := &document{base: snapshot, settings: newSettingsDraft(snapshot.Settings), current: ui.NewSignal(index), dark: ui.NewSignal(snapshot.Dark)}
+	for i, p := range snapshot.Profiles {
+		tasks := make([]*taskDraft, 0, len(p.Tasks))
+		selected := ""
+		for _, task := range p.Tasks {
+			tasks = append(tasks, newDraft(task, doc.kind(task.Kind)))
+			if selected == "" || (i == index && task.ID == snapshot.TaskID) {
+				selected = task.ID
+			}
+		}
+		doc.queues = append(doc.queues, &queue{
+			profile: p, tasks: ui.NewSignalFunc(tasks, slices.Equal), selected: ui.NewSignal(selected),
+		})
+	}
+	return doc
+}
+
+func (doc *document) kind(id string) workbench.Kind {
+	for _, k := range doc.base.Kinds {
+		if k.ID == id {
+			return k
+		}
+	}
+	return workbench.Kind{ID: id, Name: id}
+}
+
+func (doc *document) queue() *queue {
+	if len(doc.queues) == 0 {
+		return nil
+	}
+	return doc.queues[doc.current.Get()]
+}
+
+func (doc *document) changed() bool {
+	return doc.queueChanged() || doc.settings.changed()
+}
+
+func (doc *document) queueChanged() bool {
+	if doc.dark.Get() != doc.base.Dark || doc.current.Get() != doc.base.Selected {
+		return true
+	}
+	return slices.ContainsFunc(doc.queues, (*queue).changed)
+}
+
+// A nil target saves every draft. For an offline check, a bad draft in a
+// different profile or an unrelated task must not block the requested check.
+func (doc *document) snapshot(target *string) (workbench.Snapshot, error) {
+	out := doc.base
+	// The settings include notification credentials and timer keys that are
+	// deliberately excluded from their JSON encoding. Queue actions only
+	// need the editor fields. Never round-trip these settings through JSON.
+	out.Settings = nil
+	out.Selected, out.Dark = doc.current.Peek(), doc.dark.Peek()
+	if q := doc.queue(); q != nil {
+		out.TaskID = q.selected.Peek()
+	}
+	out.Profiles = slices.Clone(out.Profiles)
+	for i, q := range doc.queues {
+		tasks := make([]workbench.Task, 0, len(q.tasks.Peek()))
+		for _, d := range q.tasks.Peek() {
+			task := d.task
+			task.Enabled = d.enabled.Peek()
+			if target == nil || i == out.Selected && (*target == task.ID || *target == "" && task.Enabled) {
+				var err error
+				task, err = d.edited()
+				if err != nil {
+					doc.current.Set(i)
+					q.selected.Set(d.task.ID)
+					return workbench.Snapshot{}, fmt.Errorf("%s · %s · %w", q.profile.Name, d.title(), err)
+				}
+			}
+			tasks = append(tasks, task)
+		}
+		out.Profiles[i].Tasks = tasks
+	}
+	// Detach all nested values, including maps in arrays and catalog defaults,
+	// before handing a snapshot to an action on a different goroutine.
+	b, err := json.Marshal(out)
+	if err != nil {
+		return workbench.Snapshot{}, err
+	}
+	var copy workbench.Snapshot
+	decoder := json.NewDecoder(bytes.NewReader(b))
+	decoder.UseNumber()
+	err = decoder.Decode(&copy)
+	return copy, err
+}

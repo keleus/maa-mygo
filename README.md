@@ -1,26 +1,44 @@
-# MaaMac
+# maa-mygo
 
-MaaMac 是 [MaaAssistantArknights](https://github.com/MaaAssistantArknights/MaaAssistantArknights) 的非官方 macOS 客户端，使用 Rust 和 GPUI 编写，调用 MaaCore 执行《明日方舟》任务。
+**MaaMyGO** 是面向 Apple Silicon Mac 的非官方《明日方舟》自动化客户端。界面和任务管理使用 [MyGo](https://github.com/egoist/mygo) 与 Go 编写，游戏识别和操作交给 [MaaCore](https://github.com/MaaAssistantArknights/MaaAssistantArknights)。支持 macOS 14 及以上版本。
 
-这是我按个人喜好开发、供自己日常使用的项目，与 MAA Team 没有隶属或合作关系。官方客户端请前往 [MAA 官网](https://maa.plus/)。
+[下载 CI 构建](https://github.com/keleus/maa-mygo/actions/workflows/mygo.yml) · [使用指南](docs/guide.md) · [版本与更新](docs/client-update.md) · [识别性能测试](docs/recognition.md)
 
-## 和官方 Mac 版有什么不同？
+![MaaMyGO 的任务队列与理智作战设置](docs/images/mygo-queue.png)
 
-- 每套配置独立保存设备和任务。每个定时可以单独选任务，比如早上跑日常，中午只收基建。
-- 队列支持拖动排序，右键可以只运行一项，或从选中的任务开始运行。
-- 关闭窗口后可在菜单栏继续运行，完成时可通过 Bark 或 Webhook 推送结果。
-- 自动战斗可以用干员名册预检编队，作战日报可以对比各关卡的材料掉落效率。
+## 安装与升级
 
-## 安装与更新
+1. 登录 GitHub，在 [Actions](https://github.com/keleus/maa-mygo/actions/workflows/mygo.yml) 打开最近一次成功的 `main` 构建，下载 `MaaMyGO-macOS-arm64`。解压后可在该目录运行 `shasum -a 256 -c *.dmg.sha256`。
+2. 打开 DMG，把 `MaaMyGO.app` 拖到「应用程序」。CI 构建使用临时签名，未经 Apple 公证，macOS 可能阻止首次打开。
+3. **从 MaaMac 升级**时，先正常退出旧应用，再打开 MaaMyGO。两者沿用同一个数据目录和实例锁。原有配置、MaaCore、游戏资源和识别结果可继续使用。首次全新安装则在「更新中心」选择渠道，点击「安装核心并同步资源」。
+4. 在「设备连接」选择区服和连接方式，测试连接。检查「任务队列」中启用的任务、理智药及源石上限，先点「验证队列」，确认后再运行。
 
-适用于 Apple Silicon Mac，需 macOS 14 或更高版本。[下载最新 DMG](https://github.com/keleus/maa-mac/releases/latest)，打开后将 MaaMac 拖入「应用程序」，再从那里启动，按向导安装 MaaCore 和游戏资源。
+**客户端包不含 MaaCore 或游戏资源。** 替换应用不会改写核心。启动后的自动更新读取本地设置。若启用了核心自动更新，选定的 Stable、Beta 或 Alpha 渠道决定更新目标。已安装的 Alpha 不会被额外锁定。资源和客户端各有独立开关。
 
-发布版沿用固定的自签名证书，未经 Apple 公证。首次打开如被拦截，请先确认下载来源可信，再按 [Apple 的说明](https://support.apple.com/zh-cn/102445)前往「系统设置 → 隐私与安全性 → 仍要打开」。从本机构建版切换时，请先退出旧版并手动覆盖，可能需要重新授权。
+## 可以做什么
 
-后续发现新版时，在「更新中心」点「下载更新」，再点「安装并重启」。应用会原位替换，保留配置。沿用同一签名可减少重复授权提示。
+- 管理多套配置，拖动排列任务，为任务设置周计划，验证单项或从指定位置开始运行。
+- 连接 ADB 模拟器或 PlayCover，按区服筛选开放关卡，运行理智作战、公开招募、基建换班等任务。
+- 载入本地文件、内置作业与作业站编号，验证自动编队，查看识别结果、作战日报和运行记录。
+- 设置一次性或重复定时计划，选择忙时跳过、排队或中断。应用驻留期间可自动更新和安排智能休息回访。
 
-详见[使用指南](docs/guide.md)、[源码构建](docs/guide.md#构建与验证)和[功能对照](docs/parity.md)。
+## 从源码构建
 
-## 许可
+使用 `go.mod` 指定的 Go 版本和 Python 3.11 或更高版本。客户端以 `CGO_ENABLED=0` 编译，运行时通过 [purego](https://github.com/ebitengine/purego) 加载系统框架与外部 MaaCore。打包只生成 macOS arm64 客户端。
 
-本项目采用 [AGPL-3.0-only](LICENSE)。使用 MaaCore 前请阅读 [MAA 用户协议](https://github.com/MaaAssistantArknights/MaaAssistantArknights/blob/dev-v2/terms-of-service.md)。
+```sh
+go mod download
+python3 -B scripts/test-mygo.py
+scripts/package.sh
+scripts/dmg.sh
+```
+
+生成的应用、DMG 和 SHA-256 文件位于 `dist/`。macOS 上可用 `python3 -B scripts/verify-dmg.py dist/MaaMyGO-v0.4.0-macos-aarch64.dmg` 只读挂载并验签。
+
+[GitHub Actions 工作流](.github/workflows/mygo.yml) 在 Ubuntu 上运行无窗口测试、交叉编译、使用 `rcodesign` 临时签名，并由 [go-dmg-writer](https://github.com/JetBrains/go-dmg-writer) 生成磁盘镜像。Linux 本地构建可照工作流安装字体、渲染库，并先运行 `export PATH="$(scripts/ci-signing-tool.sh):$PATH"`。验证 macOS 系统行为、实测动态库和正式签名仍需 Mac。
+
+## 开发与许可
+
+[测试和命令行说明](docs/guide.md#开发验证)涵盖隔离测试、兼容性检查和常用命令。若需反馈问题，请附系统版本、客户端版本、核心版本和相关日志片段，移除设备地址、账号和推送凭据。
+
+本项目按 [AGPL-3.0](LICENSE) 分发。感谢 MAA、MyGo 与各依赖项目的贡献者。[第三方许可](assets/mygo/THIRD-PARTY.txt)随应用一起分发。请自行评估自动化的使用风险。

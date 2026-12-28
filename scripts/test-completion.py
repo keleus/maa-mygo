@@ -1,5 +1,10 @@
-"""Run real queue workers against an isolated fake ADB. No host actions are sent."""
-from datetime import datetime, timezone
+"""Exercise the Go queue worker protocol with an isolated fake ADB.
+
+The worker receives the same locked file description as its parent on fd 3.
+No host completion action is executed by this test process.
+"""
+
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -8,100 +13,157 @@ import uuid
 
 from test_support import completion_adb, isolated_test
 
-root = Path(__file__).resolve().parents[1]
-binary = Path(os.getenv("MAA_MAC_BIN", root / "target/debug/maa-mac")).resolve(strict=True)
-marker = "@maamac:queue-completed"
-custom = {"kind": "Custom", "enabled": True, "params": {"task_names": ["Stop"]}}
-close = {"kind": "CloseDown", "enabled": True, "params": {}}
+
+ROOT = Path(__file__).resolve().parents[1]
+BINARY = Path(
+    os.getenv("MAA_MAC_BIN", ROOT / "dist/MaaMyGO.app/Contents/MacOS/MaaMyGO")
+).resolve(strict=True)
+COMPLETED = "@maamac:worker-completed"
+SKIPPED = "@maamac:worker-skipped"
+ERROR = "@maamac:error:"
 
 
-def run(mode, action, tasks, *, success=True, cancel=False, scheduled_power=False):
-    with isolated_test() as (folder, env):
+def custom(name="Stop", *, enabled=True):
+    return {
+        "kind": "Custom",
+        "enabled": enabled,
+        "params": {"task_names": [name]},
+    }
+
+
+def close_down():
+    return {"kind": "CloseDown", "enabled": True, "params": {}}
+
+
+def run_worker(case, tasks, *, action="shutdown", mode="Queue", cancel=False):
+    """Run one worker in a fresh test home and return exit status, log and ADB calls."""
+    assert mode in {"Verify", "Connect", "Run", "Queue", "Scheduled", "LaunchGame", "Rest"}
+    with isolated_test() as (folder, base_env):
         adb, commands = completion_adb(folder)
         runtime = json.loads((folder / "installation.json").read_text())["active"]
-        profile = {"id": str(uuid.uuid4()), "name": "fixture", "timers": [], "tasks": tasks,
-                   "device": {"touch": "adb", "client": "Bilibili", "adb": str(adb), "address": "fixture"},
-                   "after_queue": action, "scheduled_power": scheduled_power}
+        profile = {
+            "id": str(uuid.uuid4()),
+            "name": "completion-" + case,
+            "timers": [],
+            "tasks": tasks,
+            "device": {
+                "touch": "adb",
+                "client": "Bilibili",
+                "adb": str(adb),
+                "address": "fixture",
+                "launch": "",
+            },
+            "after_queue": action,
+            "scheduled_power": False,
+        }
         request = {"runtime": runtime, "profile": profile, "mode": mode}
-        # Keep stdin open; an EOF is itself a worker cancellation request.
-        with (folder / "output").open("w+") as output, subprocess.Popen(
-                [binary, "--worker"], cwd=folder, env=env, text=True, stdin=subprocess.PIPE,
-                stdout=output, stderr=subprocess.STDOUT) as child:
-            try:
-                child.stdin.write(json.dumps(request) + "\n" + ("stop\n" if cancel else ""))
-                child.stdin.flush()
-                child.wait(timeout=40)
-            finally:
-                if child.poll() is None:
-                    child.kill()
-                    child.wait()
-            output.seek(0)
-            log = output.read()
-        assert (child.returncode == 0) == success, (mode, action, child.returncode, log)
-        return log, commands.read_text().splitlines()
+        output_path = folder / "worker-output"
+        lock_path = folder / "instance.lock"
+
+        # InheritedLock requires fd 3 to be a duplicate of the parent's locked
+        # open file description. Opening a second lock file in the child would
+        # correctly fail its non-blocking flock check.
+        with lock_path.open("a+b", buffering=0) as lock:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            env = {**base_env, "MAA_MAC_WORKER_LOCK": "3"}
+
+            def inherit_lock_on_fd3():
+                if lock.fileno() != 3:
+                    os.dup2(lock.fileno(), 3)
+                os.set_inheritable(3, True)
+
+            with output_path.open("w+") as output, subprocess.Popen(
+                [BINARY, "--worker"],
+                cwd=folder,
+                env=env,
+                text=True,
+                stdin=subprocess.PIPE,
+                stdout=output,
+                stderr=subprocess.STDOUT,
+                pass_fds=(lock.fileno(),),
+                preexec_fn=inherit_lock_on_fd3,
+            ) as child:
+                try:
+                    child.stdin.write(json.dumps(request) + "\n")
+                    if cancel:
+                        child.stdin.write("stop\n")
+                    child.stdin.flush()
+                    child.wait(timeout=45)
+                finally:
+                    if child.poll() is None:
+                        child.kill()
+                        child.wait()
+                output.seek(0)
+                log = output.read()
+                returncode = child.returncode
+
+        calls = commands.read_text().splitlines()
+        return returncode, log, calls
 
 
 def close_commands(commands):
-    return [text for text in commands if "force-stop" in text]
+    return [line for line in commands if "force-stop" in line]
 
 
-def check_scheduled():
-    log, calls = run("Scheduled", "close_emulator", [custom])
-    assert log.splitlines().count(marker) == 1 and not close_commands(calls), (log, calls)
-    log, calls = run("Scheduled", ["close_game", "close_emulator", "shutdown"], [custom, close])
-    assert log.splitlines().count(marker) == 1 and len(close_commands(calls)) == 1, (log, calls)
-    for allowed in (False, True):
-        log, calls = run("Scheduled", "shutdown", [custom], scheduled_power=allowed)
-        assert log.splitlines().count(marker) == int(allowed) and not close_commands(calls), (log, calls)
-    log, calls = run("Scheduled", "close_emulator", [custom], cancel=True, success=False)
-    assert marker not in log and not close_commands(calls), (log, calls)
+def assert_status(log, *, completed=0, skipped=0, errors=0):
+    lines = log.splitlines()
+    assert lines.count(COMPLETED) == completed, log
+    assert lines.count(SKIPPED) == skipped, log
+    assert sum(line.startswith(ERROR) for line in lines) == errors, log
+
+
+def check_completed():
+    code, log, calls = run_worker("completed", [custom()])
+    assert code == 0, (code, log)
+    assert_status(log, completed=1)
+    assert not close_commands(calls), calls
+    assert "已加入 · 自定义任务" in log, log
+
+
+def check_skipped():
+    code, log, calls = run_worker("skipped", [custom(enabled=False)])
+    assert code == 0, (code, log)
+    assert_status(log, skipped=1)
+    assert not calls, calls
+    assert "未连接设备" in log, log
+
+
+def check_cancelled():
+    code, log, calls = run_worker("cancelled", [custom()], cancel=True)
+    assert code != 0, (code, log)
+    assert_status(log, errors=1)
+    assert COMPLETED not in log and SKIPPED not in log, log
+    assert not close_commands(calls), calls
+
+
+def check_error():
+    missing = "MaaMacMissingTaskForCompletionTest"
+    code, log, calls = run_worker("error", [custom(), custom(missing)])
+    assert code != 0, (code, log)
+    assert_status(log, errors=1)
+    assert COMPLETED not in log and SKIPPED not in log, log
+    assert not close_commands(calls), calls
+
+
+def check_close_game():
+    expected = ["-s fixture shell am force-stop com.hypergryph.arknights.bilibili"]
+    for case, tasks in (
+        ("close-game", [custom()]),
+        ("close-game-already-present", [custom(), close_down()]),
+    ):
+        code, log, calls = run_worker(case, tasks, action="close_game")
+        assert code == 0, (case, code, log)
+        assert_status(log, completed=1)
+        assert close_commands(calls) == expected, (case, log, calls)
+        assert log.count("已加入 · 关闭游戏") == 1, log
+        assert log.index("已加入 · 自定义任务") < log.index("已加入 · 关闭游戏"), log
+        assert log.index("已加入 · 关闭游戏") < log.index(COMPLETED), log
 
 
 if __name__ == "__main__":
-    check_scheduled()
-    expected = ["-s fixture shell am force-stop com.hypergryph.arknights.bilibili"]
-    log, calls = run("Queue", "close_game", [custom])
-    assert close_commands(calls) == expected, (log, calls)
-    assert log.index("执行完成 · 自定义任务") < log.index("已加入 · 关闭游戏"), log
-    log, calls = run("Queue", "close_game", [custom, close])
-    assert close_commands(calls) == expected and log.count("已加入 · 关闭游戏") == 1, (log, calls)
-    combined = ["shutdown", "close_emulator", "close_game"]
-    # The saved action is only a change guard. Run the temporary choice.
-    log, calls = run({"Temporary": "none"}, combined, [custom])
-    assert close_commands(calls) == expected and log.splitlines().count(marker) == 1, (log, calls)
-    log, calls = run({"Temporary": "shutdown"}, "none", [custom])
-    assert not close_commands(calls) and marker not in log, (log, calls)
-    for tasks in ([custom], [custom, close]):
-        log, calls = run("Queue", combined, tasks)
-        assert close_commands(calls) == expected and log.count("已加入 · 关闭游戏") == 1, (log, calls)
-        assert log.splitlines().count(marker) == 1 and log.index("已加入 · 关闭游戏") < log.index(marker), log
-    log, calls = run("Run", combined, [custom])
-    assert not close_commands(calls) and marker not in log, (log, calls)
-    log, calls = run("Run", combined, [custom, close])
-    assert close_commands(calls) == expected and marker not in log, (log, calls)
-    for mode in ("Run", "Battle", "Verify", "Connect"):
-        log, calls = run(mode, "close_game", [custom])
-        assert not close_commands(calls) and marker not in log, (log, calls)
-    for action in ("shutdown", "sleep", "close_emulator"):
-        log, calls = run("Queue", action, [custom])
-        assert log.splitlines().count(marker) == 1 and not close_commands(calls), (log, calls)
-    for mode in ("Run", "Battle", "Verify"):
-        log, calls = run(mode, "shutdown", [custom])
-        assert marker not in log and not close_commands(calls), (log, calls)
-    # This is a valid weekly schedule with nothing due on today's server day.
-    later = (datetime.now(timezone.utc).weekday() + 3) % 7
-    other_day = {**custom, "days": [day == later for day in range(7)]}
-    log, calls = run("Queue", "shutdown", [other_day])
-    assert marker not in log and not calls and "未连接设备" in log, (log, calls)
-    # Invalid input and explicit cancellation must never request a host action.
-    log, calls = run("Queue", "shutdown", [{**custom, "enabled": False}], success=False)
-    assert marker not in log and not calls, (log, calls)
-    # A connection and one accepted task do not mean the full queue succeeded.
-    rejected = {**custom, "params": {"task_names": ["MaaMacMissingTaskForCompletionTest"]}}
-    for action in ("close_game", "shutdown", combined):
-        log, calls = run("Queue", action, [custom, rejected], success=False)
-        assert "已加入 · 自定义任务" in log and "核心拒绝" in log, log
-        assert marker not in log and not close_commands(calls), (log, calls)
-    log, calls = run("Queue", "shutdown", [custom], cancel=True, success=False)
-    assert marker not in log and not close_commands(calls), (log, calls)
-    print("Isolated completion actions passed with simulated ADB")
+    check_completed()
+    check_skipped()
+    check_cancelled()
+    check_error()
+    check_close_game()
+    print("Go worker completion protocol passed with inherited fd 3 and simulated ADB")

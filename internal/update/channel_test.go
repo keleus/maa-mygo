@@ -1,0 +1,163 @@
+package update
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/keleus/maa-mygo/internal/store"
+)
+
+func TestBetaResolutionBindsOfficialFeedTagAndReleaseAsset(t *testing.T) {
+	const tag = "v2.0.0-beta.2"
+	archive := storedZipFixture(t, "bundle/libMaaCore.dylib", []byte("beta"))
+	digest := sha256.Sum256(archive)
+	var base string
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		name := "MAA-" + tag + "-macos-runtime-universal.zip"
+		release := map[string]any{
+			"tag_name": tag, "html_url": base + "/" + upstreamRepository + "/releases/tag/" + tag,
+			"draft": false, "prerelease": true,
+			"assets": []any{map[string]any{
+				"name": name, "size": len(archive), "digest": "sha256:" + hex.EncodeToString(digest[:]),
+				"browser_download_url": base + "/" + upstreamRepository + "/releases/download/" + tag + "/" + name,
+			}},
+		}
+		switch r.URL.Path {
+		case "/api/version/beta.json":
+			writeJSON(w, map[string]any{"version": tag, "details": release})
+		case "/repos/" + upstreamRepository + "/releases/tags/" + tag:
+			writeJSON(w, release)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	server := httptest.NewServer(handler)
+	defer server.Close()
+	base = server.URL
+	cfg := configForRun
+	cfg.githubAPI = base
+	cfg.releaseBase = base
+	cfg.otaAPI = base + "/api"
+	cfg.allowHTTP = true
+	cfg.client = server.Client()
+	u := updater{ctx: context.Background(), home: t.TempDir(), channel: "beta", cfg: cfg, log: func(string) {}}
+	candidate, err := u.resolveCandidate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if candidate.release == nil || candidate.release.TagName != tag || candidate.backup {
+		t.Fatalf("unexpected beta candidate: %#v", candidate)
+	}
+}
+
+func TestAlphaResolutionAndArtifactExtractionRequireTrustedWorkflow(t *testing.T) {
+	commit := "abcdef0123456789abcdef0123456789abcdef01"
+	version := "v2.0.0-5-g" + commit[:10]
+	inner := zipFixture(t, map[string][]byte{
+		"bundle/libMaaCore.dylib":      []byte("alpha"),
+		"bundle/resource/version.json": []byte(`{"last_updated":"2026-02-01 00:00:00"}`),
+	})
+	outer := alphaOuter(t, "MAA-"+version+"-macos-runtime-universal.zip", inner)
+	digest := sha256.Sum256(outer)
+	var base string
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		repository := map[string]any{"id": upstreamRepositoryID, "full_name": upstreamRepository}
+		run := map[string]any{
+			"id": 123, "event": "push", "head_branch": alphaBranch, "path": alphaWorkflow,
+			"status": "completed", "conclusion": "success", "head_sha": commit, "run_number": 77,
+			"repository": repository, "head_repository": repository,
+		}
+		switch r.URL.Path {
+		case "/repos/" + upstreamRepository + "/actions/workflows/ci.yml/runs":
+			writeJSON(w, map[string]any{"workflow_runs": []any{run}})
+		case "/repos/" + upstreamRepository + "/actions/runs/123/artifacts":
+			writeJSON(w, map[string]any{"artifacts": []any{map[string]any{
+				"id": 456, "name": alphaArtifact, "expired": false, "size_in_bytes": len(outer),
+				"digest":               "sha256:" + hex.EncodeToString(digest[:]),
+				"archive_download_url": base + "/repos/" + upstreamRepository + "/actions/artifacts/456/zip",
+				"workflow_run": map[string]any{
+					"id": 123, "repository_id": upstreamRepositoryID, "head_repository_id": upstreamRepositoryID,
+					"head_branch": alphaBranch, "head_sha": commit,
+				},
+			}}})
+		case "/" + upstreamRepository + "/actions/artifacts/456.zip":
+			_, _ = w.Write(outer)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	server := httptest.NewServer(handler)
+	defer server.Close()
+	base = server.URL
+	cfg := configForRun
+	cfg.githubAPI = base
+	cfg.releaseBase = base
+	cfg.nightlyBase = base
+	cfg.allowHTTP = true
+	cfg.client = server.Client()
+	cfg.now = func() time.Time { return time.Date(2026, 12, 29, 0, 0, 0, 0, time.UTC) }
+	u := updater{ctx: context.Background(), home: t.TempDir(), channel: "alpha", cfg: cfg, log: func(string) {}}
+	candidate, err := u.resolveCandidate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if candidate.build == nil || candidate.build.number != 77 || candidate.build.backup {
+		t.Fatalf("unexpected alpha candidate: %#v", candidate)
+	}
+	folder := t.TempDir()
+	actual, run, archivePath, err := u.fetchCandidate(candidate, store.Runtime{}, folder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if actual != version || run == nil || *run != 77 {
+		t.Fatalf("wrong extracted alpha identity: %s %#v", actual, run)
+	}
+	got, err := os.ReadFile(archivePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, inner) {
+		t.Fatal("alpha outer archive did not yield the authenticated runtime ZIP")
+	}
+}
+
+func alphaOuter(t *testing.T, name string, inner []byte) []byte {
+	t.Helper()
+	var buffer bytes.Buffer
+	writer := zip.NewWriter(&buffer)
+	entry, err := writer.CreateHeader(&zip.FileHeader{Name: name, Method: zip.Store})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := entry.Write(inner); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buffer.Bytes()
+}
+
+func TestTrustedAlphaMetadataRejectsForkAndMismatchedArtifact(t *testing.T) {
+	repository := repositoryInfo{ID: upstreamRepositoryID, FullName: upstreamRepository}
+	run := workflowRun{
+		ID: 1, Event: "push", HeadBranch: alphaBranch, Path: alphaWorkflow, Status: "completed", Conclusion: "success",
+		HeadSHA: strings.Repeat("a", 40), RunNumber: 2, Repository: repository, HeadRepository: repository,
+	}
+	if !trustedRun(run) {
+		t.Fatal("valid upstream workflow was rejected")
+	}
+	run.HeadRepository.ID = 1
+	if trustedRun(run) {
+		t.Fatal("forked workflow was trusted")
+	}
+}

@@ -1,0 +1,261 @@
+package ui
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
+
+func (a *desktop) header(doc *document) {
+	bar := ui.Current().TitleBar()
+	dirty := ui.NewMemo(doc.changed)
+	initialized := false
+	ui.Watch(dirty.Get, func(edited, _ bool) {
+		if initialized && edited && !a.busy() {
+			a.status.Set(message{})
+		}
+		initialized = true
+	})
+	ui.Row().DragWindow().Style(s.Height(70), s.NoShrink(true), s.Gap(10), s.Dynamic(func() s.Attr {
+		b := bar.Get()
+		return s.Padding(0, b.Right+20, 0, b.Left+20)
+	})).Children(func() {
+		ui.Row().Style(s.Width(32), s.Height(32), s.Justify(s.Center), s.Radius(10),
+			s.Background(s.Hex("#087c70")), s.TextColor(s.Hex("#ffffff"))).Children(func() {
+			ui.Icon(robot).Style(s.Width(23), s.Height(23))
+		})
+		ui.Text(appName).Style(s.FontSize(20), s.FontWeight(s.Bold))
+		if len(doc.queues) > 0 {
+			ui.Button("").Label("切换配置").Style(control, s.MaxWidth(170), s.MinWidth(80)).Disabled(a.busy).Children(func() {
+				ui.Text(func() string { return doc.queue().profile.Name }).Style(s.SingleLine(true))
+				ui.Icon(chevron).Style(s.Width(13), s.Height(13), s.TextColor(s.Palette.TextMuted))
+			}).Menu(func(m *ui.Menu) {
+				for i, q := range doc.queues {
+					m.Item(q.profile.Name).Radio(doc.current.Peek() == i).OnClick(func() {
+						doc.current.Set(i)
+						a.status.Set(message{})
+					})
+				}
+				if a.actions.Configure != nil {
+					m.Separator()
+					m.Item("新建配置…").OnClick(func() { a.editProfile("new") })
+					m.Item("管理配置…").OnClick(func() { a.page.Set(preferencesPage) })
+				}
+			})
+		}
+		ui.Spacer()
+		ui.DynamicOn(doc.dark.Get, func(dark bool) {
+			symbol, label := moon, "切换到深色模式"
+			if dark {
+				symbol, label = sun, "切换到浅色模式"
+			}
+			iconButton(label, symbol, func() { doc.dark.Set(!dark) }).Disabled(a.busy)
+		})
+		ui.Show(dirty, func() {
+			ui.Text("未保存").Style(muted)
+			ui.Button("放弃").Style(control).Disabled(a.busy).OnClick(func() { a.confirmDiscard.Set(true) })
+		})
+		ui.Button("保存").Style(control).Tooltip("保存所有配置").Disabled(func() bool {
+			q := doc.queue()
+			return a.busy() || (a.actions.Save == nil && a.actions.Configure == nil) || q == nil ||
+				!dirty.Get() && q.selected.Get() == doc.base.TaskID
+		}).OnClick(func() { a.save() })
+		ui.Show(a.busy, func() {
+			ui.Show(func() bool {
+				return a.live.Get().Automatic && !a.queueBlocked() && doc.base.CoreReady && a.actions.Perform != nil
+			}, func() {
+				ui.PrimaryButton("运行队列").Style(control).Tooltip("暂停自动更新并运行当前队列").Disabled(func() bool { return !queueEnabled(doc.queue()) }).OnClick(func() { a.runQueue("run", "") })
+			})
+			ui.Button(func() string {
+				if a.stopping.Get() {
+					return "正在停止…"
+				}
+				if job := a.job.Get(); job != nil && job.action == "verify" {
+					return "取消验证"
+				}
+				return "停止"
+			}).Style(control, s.TextColor(s.Palette.Danger)).Disabled(a.stopping).OnClick(a.stop)
+		}, func() {
+			ui.Show(func() bool { return a.page.Get() == battlePage && doc.settings != nil }, func() {
+				disabled := func() bool { return a.noAction() || !doc.base.CoreReady || !bookReady(doc) }
+				ui.Button("验证作业").Style(control).Disabled(disabled).OnClick(func() { a.activeRun(true) })
+				ui.PrimaryButton("开始战斗").Style(control).Disabled(disabled).OnClick(func() { a.activeRun(false) })
+			}, func() {
+				ui.Button("验证队列").Style(control).Tooltip("仅离线检查参数 · ⇧⌘K").Disabled(func() bool {
+					return !doc.base.CoreReady || a.actions.Verify == nil || !queueEnabled(doc.queue())
+				}).OnClick(func() { a.verify("") })
+				if a.actions.Perform != nil {
+					if doc.base.CoreReady {
+						ui.PrimaryButton("运行队列").Style(control).Tooltip("保存更改并运行 · ⇧⌘R").Disabled(func() bool {
+							return !queueEnabled(doc.queue())
+						}).OnClick(func() { a.runQueue("run", "") })
+					} else {
+						ui.Show(func() bool { return a.page.Get() != updatesPage }, func() {
+							ui.PrimaryButton("安装核心").Style(control).OnClick(func() { a.page.Set(updatesPage) })
+						})
+					}
+				}
+			})
+		})
+	})
+}
+
+func (a *desktop) list(doc *document, q *queue) {
+	ui.Column().Style(panel, s.Width(s.Percent(35)), s.MinWidth(310), s.MaxWidth(450)).Children(func() {
+		ui.Row().Style(panelHead).Children(func() {
+			ui.Text("执行顺序").Style(title)
+			ui.Spacer()
+			ui.MenuButton("添加任务", func(m *ui.Menu) {
+				for _, k := range doc.base.Kinds {
+					m.Item(k.Name).Tooltip(k.Description).OnClick(func() {
+						a.create(q, k)
+					})
+				}
+			}).Style(smallButton, s.TextColor(ink), s.Background(soft), s.BorderWidth(0)).
+				Disabled(func() bool { return a.busy() || a.actions.NewID == nil || len(doc.base.Kinds) == 0 })
+		})
+		ui.Column().Style(flex, s.Padding(9, 10)).Children(func() {
+			list := ui.List(q.tasks, func(d *taskDraft) string { return d.task.ID }, func(d *taskDraft, row ui.ListRow) {
+				// MyGo otherwise clamps a release outside the window to the nearest row.
+				row.Element().OnDragMissed(func(ui.Point) {}).Label(func() string { return fmt.Sprintf("第 %d 项 · %s", row.Index()+1, d.title()) }).
+					ContextMenu(func(m *ui.Menu) {
+						if a.actions.Perform != nil {
+							m.Item("只运行此项").Disabled(a.queueBlocked() || !doc.base.CoreReady).OnClick(func() { a.runQueue("run-one", d.task.ID) })
+							m.Item("从此项运行").Disabled(a.queueBlocked() || !doc.base.CoreReady).OnClick(func() { a.runQueue("run-from", d.task.ID) })
+							m.Separator()
+						}
+						m.Item("只验证此项").Disabled(a.busy() || !doc.base.CoreReady || a.actions.Verify == nil).
+							OnClick(func() { a.verify(d.task.ID) })
+					})
+				ui.Row().Style(s.Height(s.Fill), s.Gap(10), s.Padding(0, 11), s.Radius(10),
+					s.Hover(s.Background(tint)), s.When(row.Selected, s.Background(soft), s.Hover(s.Background(soft)))).Children(func() {
+					ui.Text(func() string { return fmt.Sprintf("%02d", row.Index()+1) }).Style(
+						muted, s.Width(21), s.FontWeight(s.Medium), s.When(row.Selected, s.TextColor(ink)))
+					ui.Column().Style(flex, s.Gap(4)).Children(func() {
+						ui.Text(d.title).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.SingleLine(true),
+							s.When(row.Selected, s.TextColor(ink)))
+						ui.Text(d.summary).Style(muted, s.SingleLine(true))
+					})
+					ui.Switch(d.enabled, "").Label(func() string { return fmt.Sprintf("启用第 %d 项", row.Index()+1) }).Disabled(a.busy)
+				})
+			}).Select(q.selected).SelectionColor(s.Transparent).RowHeight(60).Label("任务队列").
+				RowLabel(func(d *taskDraft) string { return d.title() }).
+				Reorder(func(rows []int, to int) {
+					if !a.busy() {
+						q.tasks.Set(ui.MoveItems(q.tasks.Peek(), rows, to))
+					}
+				}).Style(flex, s.Gap(5))
+			list.Children(func() {
+				ui.Column().Style(s.Padding(52, 12), s.Align(s.Center), s.Gap(8)).Children(func() {
+					ui.Icon(stack).Style(s.Width(28), s.Height(28), s.TextColor(s.Palette.TextMuted))
+					ui.Text("队列为空").Style(caption)
+					ui.Text("添加任务后可拖动调整顺序").Style(muted)
+				})
+			})
+			ui.Watch(func() int { return slices.Index(q.tasks.Get(), q.current()) }, func(index, _ int) {
+				if index >= 0 {
+					list.ScrollTo(index, 0)
+				}
+			})
+		})
+		ui.Row().Style(panelFoot).Children(func() {
+			ui.Text(func() string {
+				n := 0
+				for _, d := range q.tasks.Get() {
+					if d.enabled.Get() {
+						n++
+					}
+				}
+				return fmt.Sprintf("已启用 %d / %d", n, len(q.tasks.Get()))
+			}).Style(muted, s.TextColor(ink), s.FontWeight(s.Medium))
+			ui.Spacer()
+			ui.Text("拖动排序 · 右键更多操作").Style(muted)
+		})
+	})
+}
+
+func (d *taskDraft) summary() string {
+	if d.rawMode.Get() {
+		return d.kind.Name + " · JSON"
+	}
+	if d.task.Kind != "Fight" {
+		if strings.TrimSpace(d.name.Get()) != "" {
+			return d.kind.Name
+		}
+		if d.kind.Description != "" {
+			return d.kind.Description
+		}
+		return d.task.Kind
+	}
+	stage, times := strings.TrimSpace(d.fields["stage"].text()), strings.TrimSpace(d.fields["times"].text())
+	if stage == "" {
+		stage = "当前关卡"
+	}
+	if _, err := d.fields["times"].parse(true); err != nil {
+		return stage + " · 次数待修正"
+	}
+	if times == "" {
+		return stage + " · 不限次数"
+	}
+	return stage + " · " + times + " 次"
+}
+
+func (a *desktop) footer(doc *document) {
+	ui.Row().Style(s.Height(50), s.NoShrink(true), s.Gap(9), s.Padding(0, 23)).Children(func() {
+		color, label := ink, doc.base.CoreLabel
+		if !doc.base.CoreReady {
+			color, label = s.Palette.Warning, "核心不可用，仍可编辑和保存"
+		} else if label == "" {
+			label = "MaaCore 就绪"
+		}
+		ui.Box().Style(s.Width(7), s.Height(7), s.Radius(4), s.Background(color))
+		ui.Text(label).Tooltip(doc.base.CoreError).Style(muted, s.SingleLine(true), s.MaxWidth(300))
+		ui.Spacer()
+		ui.Show(func() bool { return a.status.Get().text != "" }, func() {
+			ui.Text(func() string { return a.status.Get().text }).Role(ui.RoleStatus).Style(muted, s.SingleLine(true),
+				s.MaxWidth(s.Percent(50)), s.TextColor(ink), s.When(func() bool { return a.status.Get().failed }, s.TextColor(s.Palette.Danger)))
+			ui.Button("详情").Style(smallButton).OnClick(func() { a.detail.Set(true) })
+		}, func() {
+			ui.Text(func() string {
+				state := a.live.Get()
+				if state.Busy && state.Title != "" {
+					return state.Title
+				}
+				if !doc.base.CoreReady {
+					return "请在更新中心安装核心与游戏资源"
+				}
+				if doc.settings != nil && doc.queue() != nil {
+					form := doc.settings.profiles[doc.queue().profile.ID]
+					return form.text["client"].Get() + " · " + form.text["address"].Get()
+				}
+				return "就绪"
+			}).Style(muted, s.SingleLine(true), s.MaxWidth(s.Percent(54)))
+		})
+	})
+}
+
+func (a *desktop) messageDialogs() {
+	ui.DialogFor(a.remove, func(d *taskDraft, panel ui.Element) {
+		panel.Label("移除任务").Style(s.Width(350), s.Gap(16))
+		ui.Text("从队列中移除此任务？").Style(title)
+		ui.Text(d.title).Style(s.SingleLine(true))
+		ui.Row().Style(s.Justify(s.End), s.Gap(8)).Children(func() {
+			ui.Button("取消").OnClick(func() { a.remove.Set(nil) })
+			ui.Button("移除").Style(s.TextColor(s.Palette.Danger)).OnClick(func() {
+				a.delete(d)
+				a.remove.Set(nil)
+			})
+		})
+	})
+	ui.Dialog(a.detail, func(panel ui.Element) {
+		panel.Label("操作详情").Style(s.Width(490), s.Gap(16))
+		ui.Text("操作详情").Style(title)
+		ui.ScrollView().Style(s.MaxHeight(280)).Children(func() {
+			ui.Text(func() string { return a.status.Get().text }).Selectable()
+		})
+		ui.Button("关闭").OnClick(func() { a.detail.Set(false) })
+	})
+}

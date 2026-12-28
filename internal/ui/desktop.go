@@ -1,0 +1,215 @@
+package ui
+
+import (
+	"fmt"
+	"os"
+
+	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
+
+type page int
+
+const (
+	queuePage page = iota
+	battlePage
+	resultsPage
+	timersPage
+	historyPage
+	devicePage
+	preferencesPage
+	updatesPage
+)
+
+var pages = []struct {
+	id       page
+	label    string
+	key      ui.Key
+	shortcut string
+}{
+	{queuePage, "任务队列", ui.Key1, "1"},
+	{battlePage, "自动战斗", ui.Key5, "5"},
+	{timersPage, "定时计划", ui.Key2, "2"},
+	{historyPage, "运行记录", ui.Key3, "3"},
+	{resultsPage, "识别结果", ui.Key6, "6"},
+	{devicePage, "设备连接", ui.Key7, "7"},
+	{preferencesPage, "配置与偏好", ui.KeyComma, ","},
+	{updatesPage, "更新中心", ui.Key4, "4"},
+}
+
+func (a *desktop) showWindow() {
+	if os.Getenv("MAA_MAC_TEST") == "1" {
+		return
+	}
+	if a.win == nil {
+		a.open()
+		return
+	}
+	if a.win.IsMinimized() {
+		a.win.Restore()
+	}
+	a.win.Show()
+}
+
+func (a *desktop) shortcutActions() {
+	ui.Shortcut(ui.Cmd, ui.KeyS, func() { a.save() })
+	ui.Shortcut(ui.Cmd, ui.KeyPeriod, a.stop)
+	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyR, func() { a.activeRun(false) })
+	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyK, func() { a.activeRun(true) })
+	ui.Shortcut(ui.Cmd, ui.KeyN, func() { a.editProfile("new") })
+	for _, p := range pages {
+		ui.Shortcut(ui.Cmd, p.key, func() { a.page.Set(p.id) })
+	}
+}
+
+func (a *desktop) menuItem(label, key string, fn func()) *mygo.MenuItem {
+	return &mygo.MenuItem{Label: label, Accelerator: key, Click: func(*mygo.MenuItem, *mygo.Window) {
+		a.showWindow()
+		if a.post != nil {
+			a.post(func() {
+				if !a.modal() {
+					fn()
+				}
+			})
+		}
+	}}
+}
+
+func (a *desktop) installMenus() {
+	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) { a.quitting = true })
+	mygo.App.OnQuitCanceled(func() { a.quitting = false })
+	mygo.App.OnActivate(func(visible bool) {
+		if !visible && !a.quitting {
+			a.showWindow()
+		}
+	})
+	var windows []*mygo.MenuItem
+	for _, p := range pages {
+		windows = append(windows, a.menuItem(p.label, "CmdOrCtrl+"+p.shortcut, func() { a.page.Set(p.id) }))
+	}
+	mygo.App.SetMenu(mygo.NewMenu([]*mygo.MenuItem{
+		{Label: appName, Submenu: []*mygo.MenuItem{
+			{Role: mygo.RoleAbout, Label: "关于 " + appName}, mygo.Separator(),
+			{Role: mygo.RoleHide, Label: "隐藏 " + appName}, {Role: mygo.RoleHideOthers, Label: "隐藏其他应用"},
+			mygo.Separator(), {Role: mygo.RoleQuit, Label: "退出 " + appName},
+		}},
+		{Label: "任务", Submenu: []*mygo.MenuItem{
+			a.menuItem("新建配置…", "CmdOrCtrl+N", func() { a.editProfile("new") }),
+			a.menuItem("保存更改", "CmdOrCtrl+S", func() { a.save() }), mygo.Separator(),
+			a.menuItem("验证当前队列或作业", "CmdOrCtrl+Shift+K", func() { a.activeRun(true) }),
+			a.menuItem("运行当前队列或作业", "CmdOrCtrl+Shift+R", func() { a.activeRun(false) }),
+			a.menuItem("停止", "CmdOrCtrl+.", a.stop),
+		}},
+		{Role: mygo.RoleEditMenu, Label: "编辑"},
+		{Label: "前往", Submenu: windows},
+		{Role: mygo.RoleWindowMenu, Label: "窗口"},
+	}))
+}
+
+func (a *desktop) syncTray() {
+	if a.win == nil || os.Getenv("MAA_MAC_TEST") == "1" {
+		return
+	}
+	settings := a.doc.Peek().base.Settings
+	if settings == nil || !settings.MenuBar {
+		if a.tray != nil {
+			a.tray.Destroy()
+			a.tray = nil
+		}
+		return
+	}
+	if a.tray != nil {
+		return
+	}
+	tray, err := mygo.NewTray(mygo.TrayOptions{
+		ID: "maa-mygo", Title: "MAA", ToolTip: appName, Menu: a.trayMenu(),
+	})
+	if err != nil {
+		a.fail(fmt.Errorf("无法创建菜单栏图标，关窗将退出 · %w", err))
+		return
+	}
+	a.tray = tray
+	tray.OnMenuWillOpen(func() { tray.SetMenu(a.trayMenu()) })
+}
+
+func (a *desktop) trayMenu() *mygo.Menu {
+	state := a.live.Peek()
+	if a.actions.Status != nil {
+		state = a.actions.Status()
+	}
+	label := "空闲"
+	if state.Busy || a.job.Peek() != nil {
+		label = state.Title
+		if label == "" {
+			label = "正在运行"
+		}
+	}
+	items := []*mygo.MenuItem{
+		{Label: "打开 " + appName, Click: func(*mygo.MenuItem, *mygo.Window) { a.showWindow() }},
+		{Label: label, Disabled: true},
+	}
+	if state.Next != "" {
+		items = append(items, &mygo.MenuItem{Label: state.Next, Disabled: true})
+	}
+	if state.Busy || a.job.Peek() != nil {
+		items = append(items, a.menuItem("停止当前操作", "", a.stop))
+	} else {
+		items = append(items, a.menuItem("运行当前队列", "", func() { a.runQueue("run", "") }))
+	}
+	for _, p := range pages {
+		if p.id == historyPage || p.id == timersPage || p.id == updatesPage {
+			items = append(items, a.menuItem(p.label, "", func() { a.page.Set(p.id) }))
+		}
+	}
+	return mygo.NewMenu(append(items, mygo.Separator(), &mygo.MenuItem{
+		Label: "退出 " + appName, Click: func(*mygo.MenuItem, *mygo.Window) { mygo.App.Quit() },
+	}))
+}
+
+type question struct {
+	title, description, confirm string
+	apply                       func()
+}
+
+func (a *desktop) ask(title, description, confirm string, apply func()) {
+	a.question.Set(&question{title, description, confirm, apply})
+}
+
+func (a *desktop) dialogs() {
+	ui.AlertDialog(a.confirmDiscard, "放弃全部未保存的更改？", "所有配置都将恢复到上次保存的状态。",
+		ui.AlertButton{Label: "继续编辑"},
+		ui.AlertButton{Label: "放弃更改", Destructive: true, OnClick: a.discard})
+	ui.AlertDialog(a.confirmClose, "要保存更改再关闭吗？", "关闭后会丢失尚未保存的任务和设置。",
+		ui.AlertButton{Label: "放弃并关闭", Destructive: true, OnClick: func() { a.discard(); a.finishClose() }},
+		ui.AlertButton{Label: "继续编辑"},
+		ui.AlertButton{Label: "保存并关闭", OnClick: func() {
+			if a.save() {
+				a.finishClose()
+			}
+		}})
+	ui.AlertDialog(a.confirmStop, "当前操作还在进行", "退出会中断当前操作，并停止后续定时计划，直到你再次打开应用。",
+		ui.AlertButton{Label: "继续运行"},
+		ui.AlertButton{Label: "停止并退出", Destructive: true, OnClick: func() {
+			if !a.busy() {
+				a.finishClose()
+				return
+			}
+			a.closeAfterStop = true
+			a.stop()
+		}})
+	ui.DialogFor(a.question, func(q *question, panel ui.Element) {
+		panel.Label(q.title).Style(s.Width(420), s.Gap(16))
+		ui.Text(q.title).Style(title)
+		ui.Text(q.description).Style(s.TextColor(s.Palette.TextMuted))
+		ui.Row().Style(s.Justify(s.End), s.Gap(10)).Children(func() {
+			ui.Button("取消").OnClick(func() { a.question.Set(nil) })
+			ui.Button(q.confirm).Style(s.TextColor(s.Palette.Danger)).OnClick(func() { a.question.Set(nil); q.apply() })
+		})
+	})
+	ui.DialogFor(a.profileEdit, a.profileDialog)
+	ui.DialogFor(a.timerEdit, a.timerDialog)
+	ui.DialogFor(a.stageValue, a.stageDialog)
+	ui.DialogFor(a.resultDetail, a.resultDialog)
+	ui.Dialog(a.builtins, a.builtinDialog)
+}

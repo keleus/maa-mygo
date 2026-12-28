@@ -1,0 +1,311 @@
+package ui
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"reflect"
+	"slices"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+	"github.com/keleus/maa-mygo/internal/model"
+	"github.com/keleus/maa-mygo/internal/workbench"
+)
+
+// Run owns the desktop until the native event loop exits. The application
+// keeps its lock and resident service alive for the same lifetime.
+func Run(initial workbench.Snapshot, actions workbench.Actions) error {
+	mygo.App.SetName(appName)
+	mygo.App.WhenReady(func() {
+		a := newDesktop(initial, actions)
+		a.installMenus()
+		a.open()
+		a.syncTray()
+	})
+	return mygo.App.Run()
+}
+
+const appName = "MaaMyGO"
+
+type message struct {
+	text   string
+	failed bool
+}
+
+type operation struct {
+	action string
+	cancel context.CancelFunc
+}
+
+type desktop struct {
+	actions      workbench.Actions
+	doc          *ui.Signal[*document]
+	status       *ui.Signal[message]
+	live         *ui.Signal[workbench.Status]
+	job          *ui.Signal[*operation]
+	stopping     *ui.Signal[bool]
+	page         *ui.Signal[page]
+	historyQuery *ui.Signal[string]
+	builtins     *ui.Signal[bool]
+	stageValue   *ui.Signal[*ui.Signal[string]]
+	jobSource    *ui.Signal[string]
+	resultDetail *ui.Signal[*workbench.Result]
+
+	confirmDiscard, confirmClose, confirmStop, detail *ui.Signal[bool]
+	remove                                            *ui.Signal[*taskDraft]
+	question                                          *ui.Signal[*question]
+	profileEdit                                       *ui.Signal[*profileDialog]
+	timerEdit                                         *ui.Signal[*timerDialog]
+	composing                                         *ui.Signal[string]
+	picking                                           *ui.Signal[bool]
+
+	win                                      *mygo.Window
+	tray                                     *mygo.Tray
+	post                                     func(func())
+	closeWindow                              func()
+	quitting, quitAfterClose, closeAfterStop bool
+	autoRequested, refreshing                bool
+}
+
+func newDesktop(initial workbench.Snapshot, actions workbench.Actions) *desktop {
+	first := queuePage
+	if initial.Settings != nil && !initial.CoreReady && actions.Perform != nil {
+		first = updatesPage
+	}
+	var status workbench.Status
+	if actions.Status != nil {
+		status = actions.Status()
+	}
+	return &desktop{
+		actions: actions, doc: ui.NewSignal(load(initial)), status: ui.NewSignal(message{}),
+		live: ui.NewSignalFunc(status, func(x, y workbench.Status) bool { return reflect.DeepEqual(x, y) }),
+		job:  ui.NewSignal[*operation](nil), stopping: ui.NewSignal(false),
+		page: ui.NewSignal(first), historyQuery: ui.NewSignal(""), builtins: ui.NewSignal(false),
+		stageValue: ui.NewSignal[*ui.Signal[string]](nil), jobSource: ui.NewSignal(""), resultDetail: ui.NewSignal[*workbench.Result](nil),
+		confirmDiscard: ui.NewSignal(false), confirmClose: ui.NewSignal(false), confirmStop: ui.NewSignal(false),
+		detail: ui.NewSignal(false), remove: ui.NewSignal[*taskDraft](nil),
+		question: ui.NewSignal[*question](nil), profileEdit: ui.NewSignal[*profileDialog](nil),
+		timerEdit: ui.NewSignal[*timerDialog](nil), picking: ui.NewSignal(false),
+	}
+}
+
+func (a *desktop) open() *mygo.Window {
+	win := mygo.NewWindow(mygo.WindowOptions{
+		Title: appName, Hidden: os.Getenv("MAA_MAC_TEST") == "1", Width: 1160, Height: 774, MinWidth: 960, MinHeight: 620,
+		TitleBarStyle: mygo.TitleBarHidden, TitleBarHeight: 66,
+		BackgroundColor: "light-dark(#f5f7f9, #15181c)",
+		Content:         ui.View(a.view),
+	})
+	a.win, a.closeWindow = win, win.Close
+	win.OnClose(func(e *mygo.CloseEvent) {
+		if a.tray != nil && !a.quitting {
+			// Hiding keeps the view, its drafts and all job callbacks alive.
+			e.PreventDefault()
+			win.Hide()
+			return
+		}
+		a.quitAfterClose = a.quitting
+		switch {
+		case a.profileEdit.Peek() != nil || a.timerEdit.Peek() != nil || a.picking.Peek():
+			// Finish the modal editor or file picker before closing.
+		case a.busy():
+			a.detail.Set(false)
+			a.question.Set(nil)
+			a.confirmStop.Set(true)
+		case a.composing != nil || a.doc.Peek().changed():
+			a.remove.Set(nil)
+			a.confirmDiscard.Set(false)
+			a.detail.Set(false)
+			a.question.Set(nil)
+			a.resultDetail.Set(nil)
+			a.stageValue.Set(nil)
+			a.builtins.Set(false)
+			a.confirmClose.Set(true)
+		default:
+			return
+		}
+		e.PreventDefault()
+		if !win.IsVisible() {
+			a.showWindow()
+		}
+		win.Invalidate()
+	})
+	win.OnClosed(func() { a.win, a.closeWindow = nil, nil })
+	return win
+}
+
+func (a *desktop) finishClose() {
+	if a.quitAfterClose {
+		mygo.App.Quit()
+	} else if a.closeWindow != nil {
+		a.closeWindow()
+	}
+}
+
+func (a *desktop) modal() bool {
+	return a.picking.Peek() || a.confirmClose.Peek() || a.confirmStop.Peek() || a.confirmDiscard.Peek() ||
+		a.detail.Peek() || a.remove.Peek() != nil || a.question.Peek() != nil ||
+		a.timerEdit.Peek() != nil || a.profileEdit.Peek() != nil || a.stageValue.Peek() != nil || a.resultDetail.Peek() != nil || a.builtins.Peek()
+}
+
+func (a *desktop) busy() bool { return a.job.Get() != nil || a.live.Get().Busy }
+
+// An automatic download yields to a manual queue. The service cancels the
+// download and waits for cleanup before it starts the requested tasks.
+func (a *desktop) queueBlocked() bool {
+	state := a.live.Get()
+	return a.stopping.Get() || a.job.Get() != nil || state.Busy && !state.Automatic
+}
+
+func (a *desktop) editing() bool {
+	return a.composing != nil || a.modal() || a.doc.Peek().changed()
+}
+
+func (a *desktop) fail(err error) { a.status.Set(message{text: err.Error(), failed: true}) }
+
+func (a *desktop) accept(snapshot workbench.Snapshot, success string) {
+	a.doc.Set(load(snapshot))
+	a.status.Set(message{text: success})
+	if snapshot.Warning != "" {
+		a.fail(errors.New(snapshot.Warning))
+	}
+	a.syncTray()
+}
+
+func (a *desktop) save() bool {
+	if a.queueBlocked() || a.composing != nil {
+		return false
+	}
+	doc := a.doc.Peek()
+	saved := doc.base
+	settingsChanged := doc.settings.changed()
+	// Validate all user input before committing either part of the edit.
+	if settingsChanged {
+		if a.actions.Configure == nil {
+			return false
+		}
+		check := saved.Settings.Clone()
+		err := doc.settings.apply(check)
+		if err == nil {
+			err = check.Validate()
+		}
+		if err != nil {
+			a.fail(fmt.Errorf("保存失败 · %w", err))
+			return false
+		}
+	}
+	selected := doc.queue() != nil && doc.queue().selected.Peek() != saved.TaskID
+	queueSaved := doc.queueChanged() || selected && a.actions.Save != nil || !settingsChanged
+	if queueSaved {
+		if a.actions.Save == nil {
+			return false
+		}
+		draft, err := doc.snapshot(nil)
+		if err == nil {
+			saved, err = a.actions.Save(draft)
+		}
+		if err != nil {
+			a.fail(fmt.Errorf("保存失败 · %w", err))
+			return false
+		}
+	}
+	if settingsChanged {
+		next, err := a.actions.Configure(doc.settings.apply)
+		if err != nil {
+			if queueSaved {
+				// Queue commit succeeded. Keep the unsaved fields editable and
+				// let Discard return to the actual on-disk queue.
+				current := load(saved)
+				current.settings = doc.settings
+				a.doc.Set(current)
+			}
+			a.fail(fmt.Errorf("设置保存失败 · %w", err))
+			return false
+		}
+		if next.Warning == "" {
+			next.Warning = saved.Warning
+		}
+		saved = next
+	}
+	a.accept(saved, "配置已保存")
+	return true
+}
+
+func (a *desktop) savePending() bool {
+	if a.queueBlocked() || a.composing != nil {
+		return false
+	}
+	return !a.doc.Peek().changed() || a.save()
+}
+
+func (a *desktop) configure(success string, edit func(*model.Settings) error) bool {
+	if a.actions.Configure == nil || !a.savePending() {
+		return false
+	}
+	next, err := a.actions.Configure(edit)
+	if err != nil {
+		a.fail(err)
+		return false
+	}
+	a.accept(next, success)
+	return true
+}
+
+func (a *desktop) discard() {
+	saved := a.doc.Peek().base
+	if a.actions.Refresh != nil {
+		saved = a.actions.Refresh()
+	}
+	a.doc.Set(load(saved))
+	a.status.Set(message{text: "已恢复上次保存的配置"})
+}
+
+func (a *desktop) create(q *queue, k workbench.Kind) {
+	t := workbench.Task{Kind: k.ID, Params: k.Defaults}
+	for day := range t.Days {
+		t.Days[day] = true
+	}
+	a.add(q, t, len(q.tasks.Peek()))
+}
+
+func (a *desktop) add(q *queue, t workbench.Task, at int) {
+	if a.busy() || a.actions.NewID == nil {
+		return
+	}
+	t.ID = a.actions.NewID()
+	if t.ID == "" || slices.ContainsFunc(q.tasks.Peek(), func(d *taskDraft) bool { return d.task.ID == t.ID }) {
+		a.fail(errors.New("无法分配新的任务 ID"))
+		return
+	}
+	d := newDraft(t, a.doc.Peek().kind(t.Kind))
+	q.tasks.Set(slices.Insert(slices.Clone(q.tasks.Peek()), at, d))
+	q.selected.Set(t.ID)
+}
+
+func (a *desktop) duplicate(q *queue, d *taskDraft) {
+	t, err := d.edited()
+	if err != nil {
+		a.fail(err)
+		return
+	}
+	t.Enabled = false
+	a.add(q, t, slices.Index(q.tasks.Peek(), d)+1)
+}
+
+func (a *desktop) delete(d *taskDraft) {
+	q := a.doc.Peek().queue()
+	tasks := q.tasks.Peek()
+	i := slices.Index(tasks, d)
+	if i < 0 || a.busy() {
+		return
+	}
+	tasks = slices.Delete(slices.Clone(tasks), i, i+1)
+	q.tasks.Set(tasks)
+	if len(tasks) == 0 {
+		q.selected.Set("")
+	} else if q.selected.Peek() == d.task.ID {
+		q.selected.Set(tasks[min(i, len(tasks)-1)].task.ID)
+	}
+}

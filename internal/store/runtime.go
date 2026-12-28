@@ -1,0 +1,152 @@
+// Package store handles v1 settings, instance locking and runtime selection.
+package store
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+
+	"github.com/keleus/maa-mygo/internal/jsondoc"
+)
+
+type Runtime struct {
+	Core     string  `json:"core"`
+	CIRun    *uint64 `json:"ci_run,omitempty"`
+	Base     string  `json:"base"`
+	Resource string  `json:"resource"`
+	OTA      string  `json:"ota"`
+}
+
+type Installation struct {
+	Active   Runtime  `json:"active"`
+	Previous *Runtime `json:"previous"`
+}
+
+// Reject ambiguous or partially corrupt installation pointers. In particular,
+// a duplicate ci_run must not silently change an Alpha into another channel.
+func (rt *Runtime) UnmarshalJSON(data []byte) error {
+	var next Runtime
+	if err := jsondoc.Fields(data, map[string]any{
+		"core": &next.Core, "ci_run": &next.CIRun, "base": &next.Base,
+		"resource": &next.Resource, "ota": &next.OTA,
+	}, "core"); err != nil {
+		return err
+	}
+	*rt = next
+	return nil
+}
+
+func (s *Installation) UnmarshalJSON(data []byte) error {
+	var next Installation
+	if err := jsondoc.Fields(data, map[string]any{
+		"active": &next.Active, "previous": &next.Previous,
+	}, "active"); err != nil {
+		return err
+	}
+	*s = next
+	return nil
+}
+
+var ErrNoCore = errors.New("尚未安装 MaaCore，仍可编辑任务")
+
+// Match the versioned directory names accepted by Rust, including the
+// git-describe versions used by CI builds. No path component is user-chosen.
+var coreVersion = regexp.MustCompile(`^v?(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$`)
+var layerVersion = regexp.MustCompile(`^[0-9 _:-]*$`)
+
+func (rt Runtime) Validate() error {
+	parts := coreVersion.FindStringSubmatch(rt.Core)
+	if parts == nil {
+		return errors.New("安装清单中的核心版本无效")
+	}
+	plain, _, _ := strings.Cut(strings.TrimPrefix(rt.Core, "v"), "-")
+	plain, _, _ = strings.Cut(plain, "+")
+	for _, number := range strings.Split(plain, ".") {
+		if _, err := strconv.ParseUint(number, 10, 64); err != nil {
+			return errors.New("安装清单中的核心版本超出范围")
+		}
+	}
+	for _, id := range strings.Split(parts[1], ".") {
+		if len(id) > 1 && id[0] == '0' && strings.Trim(id, "0123456789") == "" {
+			return errors.New("安装清单中的预发布版本无效")
+		}
+	}
+	for _, name := range []string{rt.Base, rt.Resource, rt.OTA} {
+		if !layerVersion.MatchString(name) {
+			return errors.New("安装清单中的资源版本无效")
+		}
+	}
+	return nil
+}
+
+func (rt Runtime) Label() string {
+	if rt.CIRun != nil {
+		return fmt.Sprintf("内测版 #%d · %s", *rt.CIRun, rt.Core)
+	}
+	if rt.Core == "" {
+		return "未安装"
+	}
+	version, _, _ := strings.Cut(rt.Core, "+")
+	if strings.Contains(version, "-") {
+		return "公测版 · " + rt.Core
+	}
+	return "稳定版 · " + rt.Core
+}
+
+// ReadInstallation is independent of settings.core_channel and client version.
+// Only explicit or scheduled maintenance applies channel preferences.
+func ReadInstallation(home string) (Installation, error) {
+	var state Installation
+	data, err := ReadDocument(filepath.Join(home, "installation.json"), 1<<20)
+	if errors.Is(err, os.ErrNotExist) {
+		return state, ErrNoCore
+	}
+	if err != nil {
+		return state, fmt.Errorf("读取安装清单失败，已保留原文件 · %w", err)
+	}
+	if err := json.Unmarshal(data, &state); err != nil {
+		return Installation{}, fmt.Errorf("安装清单损坏，已保留原文件 · %w", err)
+	}
+	if err := state.Active.Validate(); err != nil {
+		return Installation{}, err
+	}
+	if state.Previous != nil {
+		if err := state.Previous.Validate(); err != nil {
+			return Installation{}, err
+		}
+	}
+	return state, nil
+}
+
+// Layers returns exactly the selected paths, never the largest version found
+// on disk. Check each path before passing it to the dynamic loader.
+func (rt Runtime) Layers(home string) ([]string, error) {
+	if err := rt.Validate(); err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, part := range []struct{ dir, name string }{
+		{"runtime", rt.Core}, {"resources", rt.Resource}, {"ota", rt.OTA},
+	} {
+		if part.name == "" {
+			continue
+		}
+		parent := filepath.Join(home, part.dir)
+		root := filepath.Join(parent, part.name)
+		for _, path := range []string{parent, root, filepath.Join(root, "resource")} {
+			if info, err := os.Lstat(path); err != nil || !info.IsDir() {
+				return nil, fmt.Errorf("本地 %s 层不完整或为符号链接，已保留现有安装", part.dir)
+			}
+		}
+		out = append(out, root)
+	}
+	if !regular(filepath.Join(out[0], "libMaaCore.dylib")) {
+		return nil, errors.New("活动版本缺少 libMaaCore.dylib，未切换或下载其他核心")
+	}
+	return out, nil
+}

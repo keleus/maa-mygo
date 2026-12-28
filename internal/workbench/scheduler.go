@@ -1,0 +1,231 @@
+package workbench
+
+import (
+	"slices"
+	"time"
+
+	"github.com/keleus/maa-mygo/internal/calendar"
+	"github.com/keleus/maa-mygo/internal/host"
+	"github.com/keleus/maa-mygo/internal/model"
+	"github.com/keleus/maa-mygo/internal/plan"
+	"github.com/keleus/maa-mygo/internal/rest"
+	"github.com/keleus/maa-mygo/internal/schedule"
+	"github.com/keleus/maa-mygo/internal/store"
+)
+
+type maintenance map[string]time.Time
+
+func (m maintenance) deferAction(name string) { delete(m, name) }
+func (m maintenance) started(name string, now time.Time) {
+	switch name {
+	case "setup":
+		m["auto-core"], m["auto-resources"] = now, now
+	case "install", "auto-core":
+		m["auto-core"] = now
+	case "resources", "auto-resources":
+		m["auto-resources"] = now
+	case "check-client", "auto-client":
+		m["auto-client"] = now
+	}
+}
+
+func (m maintenance) due(cfg *model.Settings, now time.Time, ready bool) string {
+	if cfg.Onboarding != "complete" {
+		return ""
+	}
+	next, _, ok := schedule.Next(cfg, now)
+	lead := next.Add(-time.Duration(cfg.UpdateLeadMinutes) * time.Minute)
+	var first string
+	for _, check := range []struct {
+		name    string
+		enabled bool
+	}{
+		{"auto-core", ready && cfg.AutoCore}, {"auto-resources", ready && cfg.AutoResource}, {"auto-client", cfg.AutoClient},
+	} {
+		if !check.enabled {
+			continue
+		}
+		last := m[check.name]
+		if last.IsZero() || last.After(now) || now.Sub(last) >= time.Duration(cfg.UpdateHours)*time.Hour ||
+			(ok && now.Before(next) && !now.Before(lead) && last.Before(lead)) {
+			delete(m, check.name) // remember preflight even when the device is busy
+			if first == "" {
+				first = check.name
+			}
+		}
+	}
+	return first
+}
+
+func nextLabel(cfg *model.Settings, now time.Time) string {
+	if at, name, ok := schedule.Next(cfg, now); ok {
+		return at.Format("01-02 15:04") + " · " + name
+	}
+	return "暂无定时"
+}
+
+func (s *service) loop() {
+	defer s.wg.Done()
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+	for s.ctx.Err() == nil {
+		s.tick(time.Now())
+		select {
+		case <-s.ctx.Done():
+			return
+		case <-ticker.C:
+		case <-s.wake:
+		}
+	}
+}
+
+func (s *service) claim(now time.Time) ([]model.Profile, *model.Settings) {
+	c := s.editor
+	c.mu.Lock()
+	jobs, err := schedule.Claim(c.saved, now, c.file.Save)
+	cfg := c.saved.Clone()
+	c.mu.Unlock()
+	if err != nil {
+		s.journal.record("定时状态保存失败，本次未运行 · " + err.Error())
+		jobs = nil
+	}
+	if minute := now.Truncate(time.Minute); !s.lastMinute.Equal(minute) {
+		s.lastMinute = minute
+		for _, p := range cfg.Profiles {
+			if msg, ok := schedule.Reminder(p, now); ok {
+				s.journal.record(msg)
+				if p.Notify && !store.TestMode() {
+					s.wg.Add(1)
+					go func() { defer s.wg.Done(); _ = host.Notify(s.ctx, msg) }()
+				}
+			}
+		}
+	}
+	return jobs, cfg
+}
+
+func applicable(home string, layers []string, p model.Profile, now time.Time) bool {
+	if len(layers) == 0 {
+		return false
+	}
+	preview := p.Clone()
+	calendar.Apply(layers, &preview, now, nil)
+	return slices.ContainsFunc(preview.Tasks, func(t model.Task) bool {
+		return t.Enabled && (t.Kind != "UserDataUpdate" || len(plan.UserDataTasks(home, preview, t, now)) > 0)
+	})
+}
+
+func (s *service) enqueue(jobs []model.Profile, layers []string, now time.Time) {
+	front := 0
+	for _, p := range jobs {
+		if p.ScheduledStart == "interrupt" && !applicable(s.editor.home, layers, p, now) {
+			s.journal.record("今日无适用任务或运行库不可用，保留当前队列 · " + p.Name)
+			continue
+		}
+		s.mu.Lock()
+		active := s.active
+		busy := len(s.waiting) > 0 || active != nil && !active.automatic
+		if busy && p.ScheduledStart == "skip" {
+			s.mu.Unlock()
+			s.journal.record("已按忙时策略跳过 · " + p.Name)
+			continue
+		}
+		if p.ScheduledStart == "interrupt" {
+			s.waiting = slices.Insert(s.waiting, front, p)
+			front++
+			if active != nil && slices.Contains([]string{"run", "run-one", "run-from", "scheduled", "rest", "copilot-run"}, active.name) {
+				active.cancel()
+			}
+		} else {
+			s.waiting = append(s.waiting, p)
+		}
+		if active != nil && active.automatic {
+			active.preempted = true
+			active.cancel()
+		}
+		s.mu.Unlock()
+	}
+}
+
+func (s *service) tick(now time.Time) {
+	s.mu.Lock()
+	skip := s.closing || s.status.Restart || s.active != nil && s.active.name == "install-client"
+	s.mu.Unlock()
+	if skip {
+		return
+	}
+	jobs, cfg := s.claim(now)
+	inst, err := store.ReadInstallation(s.editor.home)
+	var layers []string
+	if err == nil {
+		layers, _ = inst.Active.Layers(s.editor.home)
+	}
+	s.enqueue(jobs, layers, now)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closing || s.status.Restart {
+		return
+	}
+	s.status.Next = nextLabel(cfg, now)
+	due := s.maintenance.due(cfg, now, len(layers) > 0)
+	s.revisits = slices.DeleteFunc(s.revisits, func(r *rest.Revisit) bool {
+		_, _, ok := r.Source(cfg, now)
+		return !ok || !r.Plan.AvoidTimers(cfg, now)
+	})
+	slices.SortStableFunc(s.revisits, func(a, b *rest.Revisit) int { return a.Plan.At.Compare(b.Plan.At) })
+	if len(s.revisits) > 0 {
+		r := s.revisits[0]
+		if at, _, ok := schedule.Next(cfg, now); !ok || r.Plan.At.Before(at) {
+			s.status.Next = r.Plan.At.Local().Format("01-02 15:04") + " · 智能休息"
+		}
+	}
+	auto := cfg.Onboarding == "complete" && cfg.AutoClient && cfg.AutoInstallClient && !s.autoBlocked
+	s.status.CanAutoInstall = auto && s.prepared != nil && len(s.revisits) == 0 && !imminent(cfg, now)
+	if s.active != nil || s.foreground > 0 {
+		return
+	}
+	var p model.Profile
+	var visit *rest.Revisit
+	name := due
+	switch {
+	case len(s.waiting) > 0:
+		p, s.waiting = s.waiting[0], s.waiting[1:]
+		name = "scheduled"
+	case len(s.revisits) > 0 && !now.Before(s.revisits[0].Plan.At):
+		visit, s.revisits = s.revisits[0], s.revisits[1:]
+		var ok bool
+		if p, ok = visit.Job(cfg, now); !ok {
+			return
+		}
+		name = "rest"
+	case name == "" && auto && s.prepared == nil && s.release.Downloadable() && !s.editing:
+		name = "download-client"
+	case name == "":
+		return
+	}
+	op := s.beginLocked(s.ctx, name, name != "scheduled" && name != "rest")
+	s.maintenance.started(name, now)
+	go s.background(op, cfg, p, visit)
+}
+
+func (s *service) background(op *operation, cfg *model.Settings, p model.Profile, visit *rest.Revisit) {
+	var err error
+	defer func() { s.finish(op, err) }()
+	log := s.journal.record
+	log("开始 · " + labels[op.name])
+	switch op.name {
+	case "scheduled":
+		err = s.performRun(op.ctx, p, "Scheduled", nil, log)
+	case "rest":
+		err = s.performRun(op.ctx, p, "Rest", visit, log)
+	case "auto-client", "download-client":
+		err = s.clientAction(op.ctx, op.name, "auto", log)
+	default:
+		err = s.update(op.ctx, s.editor.home, op.name, cfg.CoreChannel, log)
+	}
+}
+
+func imminent(cfg *model.Settings, now time.Time) bool {
+	at, _, ok := schedule.Next(cfg, now)
+	return ok && !at.After(now.Add(time.Minute))
+}

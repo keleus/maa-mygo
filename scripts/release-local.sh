@@ -7,13 +7,12 @@ cd "$(dirname "$0")/.."
     exit 2
 }
 test "$(uname -sm)" = "Darwin arm64"
-if ! command -v cargo >/dev/null; then source "$HOME/.cargo/env"; fi
 export MACOSX_DEPLOYMENT_TARGET=14.0
-repo=keleus/maa-mac
-version=$(sed -n 's/^version = "\([^"]*\)".*/\1/p' Cargo.toml | head -1)
+repo=keleus/maa-mygo
+version=$(python3 -B -c 'import json; print(json.load(open("mygo.json"))["version"])')
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
 tag="v$version"
-file="MaaMac-$tag-macos-aarch64.dmg"
+file="MaaMyGO-$tag-macos-aarch64.dmg"
 commit=$(git rev-parse HEAD)
 check_source() {
     test -z "$(git status --porcelain)" || { echo 'Use a clean release worktree.' >&2; exit 1; }
@@ -30,20 +29,19 @@ if [[ $# == 2 ]]; then
         exit 1
     fi
 fi
-test "$("${DMGBUILD:-dmgbuild}" --version)" = "dmgbuild 2.0.0"
 scripts/package.sh --prepare
-test "$(lipo -archs dist/MaaMac.app/Contents/MacOS/maa-mac)" = arm64
+test "$(lipo -archs dist/MaaMyGO.app/Contents/MacOS/MaaMyGO)" = arm64
 scripts/sign-release.sh --local
 scripts/dmg.sh
 (cd dist && shasum -a 256 -c "$file.sha256")
-python3 -B scripts/test-update.py
+python3 -B scripts/test-mygo.py
 check_source
 if [[ $# == 0 ]]; then exit 0; fi
 digest="sha256:$(shasum -a 256 "dist/$file" | cut -d' ' -f1)"
-git tag -a "$tag" "$commit" -m "MaaMac $tag"
+git tag -a "$tag" "$commit" -m "MaaMyGO $tag"
 git push origin "refs/tags/$tag"
 gh release create "$tag" "dist/$file" --repo "$repo" --verify-tag --draft \
-    --title "MaaMac $tag" --notes-file "$2"
+    --title "MaaMyGO $tag" --notes-file "$2"
 id=$(gh release view "$tag" --repo "$repo" --json databaseId --jq .databaseId)
 test "$(gh api "repos/$repo/releases/$id" --jq '.assets | if length == 1 then .[0].digest else "" end')" = "$digest"
 gh release edit "$tag" --repo "$repo" --draft=false --latest

@@ -1,0 +1,167 @@
+package workbench
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/keleus/maa-mygo/internal/model"
+	"github.com/keleus/maa-mygo/internal/rest"
+	"github.com/keleus/maa-mygo/internal/worker"
+)
+
+func clockFixture(t *testing.T) (*service, time.Time) {
+	t.Helper()
+	t.Setenv("MAA_MAC_TEST", "1")
+	home, file, cfg := prepare(t)
+	now := time.Date(2026, 12, 21, 13, 0, 30, 0, time.Local)
+	cfg.Profiles[0].Timers = cfg.Profiles[0].Timers[:1]
+	cfg.Profiles[0].Timers[0].Time = "13:00"
+	cfg.Profiles[0].Timers[0].Days = [7]bool{true, true, true, true, true, true, true}
+	cfg.Profiles[0].Timers[0].Once = true
+	cfg.Profiles[0].Tasks[0].Params["stage"] = "1-7"
+	cfg.AutoCore, cfg.AutoResource, cfg.AutoClient = false, false, false
+	cfg.Onboarding = "complete"
+	if err := file.Save(cfg); err != nil {
+		t.Fatal(err)
+	}
+	s := newService(home, file, cfg, worker.Runner{})
+	t.Cleanup(s.close)
+	return s, now
+}
+func waitOperation(t *testing.T, s *service) {
+	t.Helper()
+	s.mu.Lock()
+	op := s.active
+	s.mu.Unlock()
+	if op != nil {
+		select {
+		case <-op.done:
+		case <-time.After(4 * time.Second):
+			t.Fatal("operation did not finish")
+		}
+	}
+}
+func TestTickClaimsOnceAndSavesBeforeRunning(t *testing.T) {
+	s, now := clockFixture(t)
+	var calls int
+	s.performRun = func(ctx context.Context, p model.Profile, mode string, r *rest.Revisit, log func(string)) error {
+		calls++
+		if mode != "Scheduled" || len(p.Tasks) != 1 || len(p.Timers) != 0 || r != nil {
+			t.Error("unexpected scheduled task")
+		}
+		if timer := s.editor.settings().Profiles[0].Timers[0]; timer.Enabled || timer.Last == nil || *timer.Last != "2026-12-21" {
+			t.Error("claim not committed")
+		}
+		return nil
+	}
+	s.tick(now)
+	waitOperation(t, s)
+	s.tick(now.Add(time.Second))
+	waitOperation(t, s)
+	if calls != 1 {
+		t.Fatal(calls)
+	}
+}
+func TestFailedTimerSaveNeverLaunches(t *testing.T) {
+	s, now := clockFixture(t)
+	if err := os.WriteFile(filepath.Join(s.editor.home, "settings.json"), []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s.performRun = func(context.Context, model.Profile, string, *rest.Revisit, func(string)) error {
+		t.Error("uncommitted timer ran")
+		return nil
+	}
+	s.tick(now)
+	waitOperation(t, s)
+	if s.editor.settings().Profiles[0].Timers[0].Last != nil {
+		t.Fatal("timer consumed")
+	}
+}
+func TestScheduledBusyPolicy(t *testing.T) {
+	s, now := clockFixture(t)
+	p := s.editor.settings().Profiles[0]
+	s.mu.Lock()
+	op := s.beginLocked(t.Context(), "run", false)
+	s.mu.Unlock()
+	defer s.finish(op, nil)
+	p.ScheduledStart = "skip"
+	s.enqueue([]model.Profile{p}, nil, now)
+	p.ScheduledStart = "interrupt"
+	empty := p.Clone()
+	empty.Tasks = nil
+	s.enqueue([]model.Profile{empty}, []string{t.TempDir()}, now)
+	if len(s.waiting) != 0 || op.ctx.Err() != nil {
+		t.Fatal("skipped or empty timer interrupted")
+	}
+	first := p.Clone()
+	first.ScheduledStart = "queue"
+	first.Name = "prior"
+	s.enqueue([]model.Profile{first, p}, []string{t.TempDir()}, now)
+	if len(s.waiting) != 2 || s.waiting[0].Name != p.Name || !errors.Is(op.ctx.Err(), context.Canceled) {
+		t.Fatal("priority or cancellation")
+	}
+}
+func TestMaintenanceUsesConfiguredChannelEvenWithAlpha(t *testing.T) {
+	s, now := clockFixture(t)
+	home := s.editor.home
+	root := filepath.Join(home, "runtime", "v1.2.3")
+	if err := os.MkdirAll(filepath.Join(root, "resource"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for path, data := range map[string]string{filepath.Join(root, "libMaaCore.dylib"): "", filepath.Join(home, "installation.json"): `{"active":{"core":"v1.2.3","ci_run":42}}`} {
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.editor.saved.Profiles[0].Timers = nil
+	s.editor.saved.AutoCore = true
+	s.editor.saved.AutoResource = true
+	s.editor.saved.CoreChannel = "stable"
+	var calls []string
+	s.update = func(ctx context.Context, h, name, channel string, log func(string)) error {
+		if h != home || channel != "stable" {
+			t.Error("did not follow current settings")
+		}
+		calls = append(calls, name)
+		return errors.New("offline")
+	}
+	for range 3 {
+		s.tick(now)
+		waitOperation(t, s)
+	}
+	if len(calls) != 2 || calls[0] != "auto-core" || calls[1] != "auto-resources" {
+		t.Fatal(calls)
+	}
+	s.editor.saved.AutoCore = false
+	s.tick(now.Add(8 * time.Hour))
+	waitOperation(t, s)
+	if len(calls) != 3 || calls[2] != "auto-resources" {
+		t.Fatal(calls)
+	}
+}
+func TestPreflightAndPowerRevalidation(t *testing.T) {
+	s, now := clockFixture(t)
+	cfg := s.editor.saved
+	cfg.AutoCore = true
+	cfg.UpdateLeadMinutes = 5
+	s.maintenance.started("install", now.Add(-10*time.Minute))
+	if s.maintenance.due(cfg, now.Add(-8*time.Minute), true) != "" || s.maintenance.due(cfg, now.Add(-3*time.Minute), true) != "auto-core" {
+		t.Fatal("preflight window")
+	}
+	cfg.Profiles[0].AfterQueue = model.Actions{"sleep"}
+	p := cfg.Profiles[0].Clone()
+	if s.permitted(p, "Scheduled", "sleep", now.Add(-4*time.Minute)) || s.permitted(p, "Queue", "sleep", now) {
+		t.Fatal("unsafe power action")
+	}
+	if !s.permitted(p, "Queue", "sleep", now.Add(-4*time.Minute)) {
+		t.Fatal("explicit queue permission missing")
+	}
+	cfg.Profiles[0].Device["address"] = "other"
+	if s.permitted(p, "Queue", "sleep", now.Add(-4*time.Minute)) {
+		t.Fatal("device changed")
+	}
+}

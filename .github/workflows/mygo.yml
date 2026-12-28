@@ -1,0 +1,55 @@
+name: Build MaaMyGO for Apple Silicon
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CGO_ENABLED: '0'
+      GOTOOLCHAIN: local
+      LANG: C.UTF-8
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417 # v6.3.0
+        with:
+          go-version-file: go.mod
+      - name: Install headless rendering and signing tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libpangocairo-1.0-0 libcairo2 fontconfig fonts-wqy-microhei
+          fc-match 'sans:lang=zh-cn'
+          scripts/ci-signing-tool.sh >> "$GITHUB_PATH"
+          echo "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
+      - name: Verify dependencies and run headless tests
+        run: |
+          go mod download
+          go mod verify
+          go mod tidy -diff
+          python3 -B scripts/test-mygo.py
+      - name: Cross-compile the standalone client and build a DMG
+        run: |
+          scripts/package.sh
+          scripts/dmg.sh
+          git diff --exit-code -- go.mod go.sum
+          cd dist
+          sha256sum --check MaaMyGO-*.dmg.sha256
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: MaaMyGO-macOS-arm64
+          path: |
+            dist/MaaMyGO-*.dmg
+            dist/MaaMyGO-*.dmg.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14

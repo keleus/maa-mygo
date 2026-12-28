@@ -1,0 +1,21 @@
+{
+  "name": "MaaMyGO",
+  "slug": "maa-mygo",
+  "identifier": "local.maamac.desktop",
+  "version": "0.4.0",
+  "license": "AGPL-3.0-only",
+  "icon": "assets/mygo/icon.png",
+  "resources": ["LICENSE", "assets/mygo/THIRD-PARTY.txt"],
+  "resourcesExclude": ["**"],
+  "main": "./cmd/maa-mygo",
+  "out": "build/maa-mygo",
+  "macos": {
+    "minimumSystemVersion": "14.0",
+    "infoPlist": {
+      "CFBundleDevelopmentRegion": "zh_CN",
+      "NSLocalNetworkUsageDescription": "连接你指定的模拟器或游戏设备。",
+      "NSScreenCaptureUsageDescription": "使用 PlayCover 的系统截图模式识别游戏窗口。",
+      "NSAppleEventsUsageDescription": "仅在你选择完成后关机时，请求系统事件执行关机。"
+    }
+  }
+}

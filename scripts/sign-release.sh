@@ -4,7 +4,7 @@ set -euo pipefail
 umask 077
 cd "$(dirname "$0")/.."
 [[ $# -eq 0 || ( $# -eq 1 && $1 == --local ) ]] || { echo "Usage: $0 [--local]" >&2; exit 2; }
-app=dist/MaaMac.app
+app=dist/MaaMyGO.app
 dir=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/maamac-sign.XXXXXXXX")
 chain="$dir/signing.keychain-db"
 cleanup() {

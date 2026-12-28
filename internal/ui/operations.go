@@ -1,0 +1,221 @@
+package ui
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+	"github.com/keleus/maa-mygo/internal/workbench"
+)
+
+var actionNames = map[string]string{
+	"copilot-add": "载入作业", "copilot-run": "自动战斗", "copilot-verify": "验证作业",
+	"copilot-fetch": "补齐作业", "copilot-queue": "加入任务队列", "recognize": "单次识别",
+	"import-roster": "导入干员名册", "video": "识别录像", "import-daily": "导入日报", "clear-history": "清空运行记录",
+	"run": "运行队列", "run-one": "运行单项", "run-from": "从此项运行",
+	"connect": "测试连接", "detect-adb": "检测 ADB", "launch-game": "启动游戏",
+	"check": "检查核心与资源更新", "setup": "安装核心并同步资源", "install": "安装核心",
+	"resources": "同步资源", "rollback": "回退核心", "check-client": "检查客户端更新",
+	"download-client": "下载客户端", "install-client": "安装客户端",
+	"import": "导入配置", "export": "导出配置", "daily": "统计运行情况", "test-push": "发送测试推送", "request-notifications": "申请通知权限",
+}
+
+func (a *desktop) verify(taskID string) {
+	doc := a.doc.Peek()
+	if a.busy() || !doc.base.CoreReady || a.actions.Verify == nil || a.composing != nil {
+		return
+	}
+	draft, err := doc.snapshot(&taskID)
+	if err != nil {
+		a.fail(err)
+		return
+	}
+	scope := "已启用的队列"
+	if taskID != "" {
+		q := doc.queue()
+		q.selected.Set(taskID)
+		draft.TaskID = taskID
+		scope = q.current().title()
+	}
+	verify := a.actions.Verify
+	a.start("verify", "正在离线验证 · "+scope, "离线验证通过 · "+scope,
+		func(ctx context.Context, log func(string)) error { return verify(ctx, draft, taskID, log) })
+}
+
+func (a *desktop) perform(action, argument string) {
+	manual := action == "run" || action == "run-one" || action == "run-from"
+	if a.actions.Perform == nil || a.composing != nil || a.busy() && (!manual || a.queueBlocked()) {
+		return
+	}
+	doc := a.doc.Peek()
+	switch action {
+	case "run", "run-one", "run-from":
+		if !doc.base.CoreReady || doc.queue() == nil {
+			return
+		}
+		if action != "run" {
+			doc.queue().selected.Set(argument)
+			if doc.queue().current() == nil {
+				a.fail(errors.New("未找到任务"))
+				return
+			}
+		}
+	}
+	if !a.savePending() {
+		return
+	}
+	if manual || action == "daily" || action == "copilot-run" {
+		a.historyQuery.Set("")
+		a.page.Set(historyPage)
+	}
+	perform := a.actions.Perform
+	name := actionNames[action]
+	a.start(action, "正在"+name+"…", name+"完成", func(ctx context.Context, log func(string)) error {
+		return perform(ctx, action, argument, log)
+	})
+}
+
+// One operation owns its context and progress callbacks. A queued log message
+// cannot overwrite the result of a later operation or survive window disposal.
+func (a *desktop) start(action, starting, success string, run func(context.Context, func(string)) error) {
+	ctx, cancel := context.WithCancel(context.Background())
+	job := &operation{action: action, cancel: cancel}
+	a.job.Set(job)
+	a.status.Set(message{text: starting})
+	post, refresh := ui.Current().Post, a.actions.Refresh
+	go func() {
+		err := run(ctx, func(line string) {
+			if line = strings.TrimSpace(line); line != "" && ctx.Err() == nil {
+				post(func() {
+					if a.job.Peek() == job && !a.stopping.Peek() {
+						a.status.Set(message{text: line})
+					}
+				})
+			}
+		})
+		var snapshot *workbench.Snapshot
+		if action != "verify" && refresh != nil {
+			current := refresh()
+			snapshot = &current
+		}
+		post(func() {
+			defer cancel()
+			if a.job.Peek() != job {
+				return
+			}
+			a.job.Set(nil)
+			a.stopping.Set(false)
+			if snapshot != nil && !a.doc.Peek().changed() {
+				a.doc.Set(load(*snapshot))
+				a.syncTray()
+			}
+			if a.actions.Status != nil {
+				a.live.Set(a.actions.Status())
+			}
+			name := actionNames[action]
+			if action == "verify" {
+				name = "验证"
+			}
+			switch {
+			case ctx.Err() != nil || errors.Is(err, context.Canceled):
+				a.status.Set(message{text: "已取消" + name})
+			case err != nil:
+				a.fail(fmt.Errorf("%s失败 · %w", name, err))
+			default:
+				if action == "copilot-add" {
+					a.jobSource.Set("")
+				}
+				if action == "copilot-queue" {
+					a.page.Set(queuePage)
+				}
+				a.status.Set(message{text: success})
+			}
+			a.afterStatus()
+		})
+	}()
+}
+
+func (a *desktop) stop() {
+	if !a.busy() || a.stopping.Peek() {
+		return
+	}
+	a.stopping.Set(true)
+	a.status.Set(message{text: "正在停止…"})
+	if job := a.job.Peek(); job != nil {
+		job.cancel()
+		if job.action == "verify" {
+			return
+		}
+	}
+	if a.actions.Stop != nil {
+		a.actions.Stop()
+	}
+}
+
+// The service continues to run when the window is hidden. The UI timer only
+// samples the service's in-memory status, and is scoped to this view.
+func (a *desktop) observeStatus(c *ui.Context) {
+	if a.actions.Status == nil && a.actions.Editing == nil {
+		return
+	}
+	var tick func()
+	var cancel func()
+	tick = func() {
+		if a.actions.Editing != nil {
+			a.actions.Editing(a.editing() || c.FocusInOverlay() || c.PopoverMenuOpen())
+		}
+		if a.actions.Status != nil {
+			before := a.live.Peek()
+			now := a.actions.Status()
+			a.live.Set(now)
+			if a.job.Peek() == nil && !now.Busy && (before.Busy || before.Next != now.Next) {
+				a.refreshing = true
+			}
+			a.afterStatus()
+		}
+		cancel = c.After(500*time.Millisecond, tick)
+	}
+	cancel = c.After(500*time.Millisecond, tick)
+	ui.OnCleanup(func() { cancel() })
+}
+
+func (a *desktop) afterStatus() {
+	status := a.live.Peek()
+	if a.busy() {
+		return
+	}
+	// Busy temporarily suppresses CanAutoInstall, even for the same offer.
+	// Re-arm only after the service has cleared it while idle.
+	if !status.CanAutoInstall {
+		a.autoRequested = false
+	}
+	if a.stopping.Peek() {
+		a.status.Set(message{text: "已停止"})
+	}
+	a.stopping.Set(false)
+	if a.closeAfterStop {
+		a.closeAfterStop = false
+		a.finishClose()
+		return
+	}
+	if a.editing() || ui.Current().FocusInOverlay() || ui.Current().PopoverMenuOpen() {
+		return
+	}
+	if status.Restart && a.win != nil {
+		mygo.App.Quit()
+		return
+	}
+	if a.refreshing && a.actions.Refresh != nil {
+		a.refreshing = false
+		a.doc.Set(load(a.actions.Refresh()))
+		a.syncTray()
+	}
+	if status.CanAutoInstall && !a.autoRequested && a.actions.Perform != nil {
+		a.autoRequested = true
+		a.perform("install-client", "auto")
+	}
+}

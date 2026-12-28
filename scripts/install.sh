@@ -7,8 +7,8 @@ if [[ $# -gt 1 || ( $# -eq 1 && ${1:-} != --keep-open ) ]]; then
     echo "Usage: $0 [--keep-open]" >&2
     exit 2
 fi
-app="$PWD/dist/MaaMac.app"
-target="/Applications/MaaMac.app"
+app="$PWD/dist/MaaMyGO.app"
+target="/Applications/MaaMyGO.app"
 pin="$HOME/Library/Application Support/MaaMacSigning/identity.sha1"
 [[ -f "$pin" ]] || { echo "Run scripts/sign-local.sh and scripts/package.sh first." >&2; exit 1; }
 cert=$(cat "$pin")
@@ -24,22 +24,22 @@ check_bundle "$app"
 if [[ -L "$target" ]]; then echo "Destination is a symbolic link. Installation stopped." >&2; exit 1; fi
 if [[ -e "$target" ]]; then
     check_bundle "$target"
-    if /usr/bin/pgrep -f '^/Applications/MaaMac[.]app/Contents/MacOS/maa-mac( |$)' >/dev/null; then
+    if /usr/bin/pgrep -f '^/Applications/MaaMyGO[.]app/Contents/MacOS/MaaMyGO( |$)' >/dev/null; then
         if [[ "${1:-}" != --keep-open ]]; then
-            echo "Please quit the installed MaaMac before replacing it." >&2
+            echo "Please quit the installed MaaMyGO before replacing it." >&2
             exit 1
         fi
-        if /usr/bin/pgrep -f '^/Applications/MaaMac[.]app/Contents/MacOS/maa-mac ' >/dev/null; then
-            echo "A MaaMac worker or command is active. Please wait until it finishes." >&2
+        if /usr/bin/pgrep -f '^/Applications/MaaMyGO[.]app/Contents/MacOS/MaaMyGO ' >/dev/null; then
+            echo "A MaaMyGO worker or command is active. Please wait until it finishes." >&2
             exit 1
         fi
         # No in-place writes, quit events or deferred installers. The running
         # process keeps its original executable and resources on the same volume.
-        retained=$(mktemp -d "$PWD/target/.MaaMac-retained.XXXXXXXX")
-        replacement="$retained/MaaMac.app"
+        retained=$(mktemp -d "$PWD/dist/.MaaMyGO-retained.XXXXXXXX")
+        replacement="$retained/MaaMyGO.app"
         /usr/bin/ditto "$app" "$replacement"
         check_bundle "$replacement"
-        cmp "$app/Contents/MacOS/maa-mac" "$replacement/Contents/MacOS/maa-mac"
+        cmp "$app/Contents/MacOS/MaaMyGO" "$replacement/Contents/MacOS/MaaMyGO"
         swap_bundles() {
             /usr/bin/python3 - "$target" "$replacement" <<'SWAP'
 import ctypes
@@ -58,7 +58,7 @@ SWAP
         }
         check_bundle "$target"
         swap_bundles
-        if ! check_bundle "$target" || ! cmp "$app/Contents/MacOS/maa-mac" "$target/Contents/MacOS/maa-mac"; then
+        if ! check_bundle "$target" || ! cmp "$app/Contents/MacOS/MaaMyGO" "$target/Contents/MacOS/MaaMyGO"; then
             swap_bundles
             exit 1
         fi
@@ -66,7 +66,7 @@ SWAP
         exit 0
     fi
 fi
-stage=$(mktemp -d "/Applications/.MaaMac-install.XXXXXXXX")
+stage=$(mktemp -d "/Applications/.MaaMyGO-install.XXXXXXXX")
 cleanup() {
     if [[ -e "$stage/previous.app" ]]; then
         if [[ ! -e "$target" ]]; then
@@ -79,11 +79,11 @@ cleanup() {
     rm -rf "$stage"
 }
 trap cleanup EXIT
-/usr/bin/ditto "$app" "$stage/MaaMac.app"
-check_bundle "$stage/MaaMac.app"
-cmp "$app/Contents/MacOS/maa-mac" "$stage/MaaMac.app/Contents/MacOS/maa-mac"
+/usr/bin/ditto "$app" "$stage/MaaMyGO.app"
+check_bundle "$stage/MaaMyGO.app"
+cmp "$app/Contents/MacOS/MaaMyGO" "$stage/MaaMyGO.app/Contents/MacOS/MaaMyGO"
 if [[ -e "$target" ]]; then mv "$target" "$stage/previous.app"; fi
-mv "$stage/MaaMac.app" "$target"
+mv "$stage/MaaMyGO.app" "$target"
 if ! check_bundle "$target"; then
     mv "$target" "$stage/rejected.app"
     exit 1

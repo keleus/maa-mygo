@@ -1,0 +1,327 @@
+package execution
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/keleus/maa-mygo/internal/daily"
+	"github.com/keleus/maa-mygo/internal/maacore"
+	"github.com/keleus/maa-mygo/internal/model"
+	"github.com/keleus/maa-mygo/internal/plan"
+	"github.com/keleus/maa-mygo/internal/worker"
+)
+
+type appended struct {
+	id     int32
+	kind   string
+	params map[string]any
+}
+
+type fakeCore struct {
+	nextID        int32
+	pending       []appended
+	all           []appended
+	events        []maacore.Event
+	running       bool
+	hang          bool
+	failKind      string
+	starts, stops int
+	back          int
+	extra         func(appended) []maacore.Event
+}
+
+func (c *fakeCore) Connect() error { return nil }
+
+func (c *fakeCore) Append(kind string, params map[string]any) (int32, error) {
+	c.nextID++
+	row := appended{id: c.nextID, kind: kind, params: params}
+	c.pending = append(c.pending, row)
+	c.all = append(c.all, row)
+	return row.id, nil
+}
+
+func (c *fakeCore) Start() error {
+	c.starts++
+	c.running = true
+	if c.hang {
+		c.pending = nil
+		return nil
+	}
+	for _, task := range c.pending {
+		data := map[string]any{"taskid": json.Number(strconv.FormatInt(int64(task.id), 10)), "taskchain": task.kind}
+		c.events = append(c.events, maacore.Event{Code: 10001, Data: data})
+		if c.extra != nil {
+			c.events = append(c.events, c.extra(task)...)
+		}
+		code := int32(10002)
+		if task.kind == c.failKind {
+			code = 10000
+		}
+		c.events = append(c.events, maacore.Event{Code: code, Data: data})
+	}
+	c.events = append(c.events, maacore.Event{Code: 3, Data: map[string]any{}})
+	c.pending = nil
+	return nil
+}
+
+func (c *fakeCore) Next(ctx context.Context) (maacore.Event, error) {
+	if len(c.events) == 0 {
+		<-ctx.Done()
+		return maacore.Event{}, ctx.Err()
+	}
+	e := c.events[0]
+	c.events = c.events[1:]
+	if e.Code == 3 {
+		c.running = false
+	}
+	return e, nil
+}
+
+func (c *fakeCore) Stop() error                               { c.stops++; c.running = false; return nil }
+func (c *fakeCore) Running() bool                             { return c.running }
+func (c *fakeCore) BackToHome() error                         { c.back++; return nil }
+func (c *fakeCore) CachedFrame(string) ([]byte, error)        { return nil, errors.New("no frame") }
+func (c *fakeCore) Click(context.Context, int32, int32) error { return nil }
+
+func executionProfile(kind string) model.Profile {
+	p := model.BlankProfile("执行")
+	p.ID = "00000000-0000-4000-8000-000000000002"
+	p.Tasks = []model.Task{model.NewTask(kind)}
+	return p
+}
+
+func TestQueueSuccessRunsCloseGameOnlyAfterCompletion(t *testing.T) {
+	p := executionProfile("Award")
+	p.AfterQueue = model.Actions{"close_game"}
+	verification := plan.Verification{Tasks: []model.Task{nativeTask(p, p.Tasks[0])}}
+	core := &fakeCore{}
+	var logs []string
+	err := executePrepared(t.Context(), t.TempDir(), nil, p, Queue, verification, core, time.Now(), func(s string) { logs = append(logs, s) }, nil)
+	if err != nil || core.starts != 2 || len(core.all) != 2 || core.all[0].kind != "Award" || core.all[1].kind != "CloseDown" || core.stops != 0 {
+		t.Fatalf("core=%+v err=%v logs=%v", core, err, logs)
+	}
+	if !strings.Contains(strings.Join(logs, "\n"), "队列完成 · 关闭明日方舟") {
+		t.Fatal(logs)
+	}
+
+	failed := &fakeCore{failKind: "Award"}
+	err = executePrepared(t.Context(), t.TempDir(), nil, p, Queue, verification, failed, time.Now(), nil, nil)
+	if err == nil || len(failed.all) != 1 || failed.all[0].kind != "Award" {
+		t.Fatal("failed queue ran completion action", failed.all, err)
+	}
+}
+
+func TestCancellationStopsExactlyOnceAndCannotSucceed(t *testing.T) {
+	core := &fakeCore{hang: true}
+	task := nativeTask(executionProfile("Award"), model.NewTask("Award"))
+	ctx, cancel := context.WithCancel(t.Context())
+	time.AfterFunc(20*time.Millisecond, cancel)
+	err := runBatch(ctx, core, []model.Task{task}, nil, nil)
+	if !errors.Is(err, context.Canceled) || core.stops != 1 || core.running {
+		t.Fatalf("err=%v stops=%d running=%v", err, core.stops, core.running)
+	}
+}
+
+func TestNoSubmittedDeviceTaskReturnsSkipped(t *testing.T) {
+	p := executionProfile("Award")
+	core := &fakeCore{}
+	err := executePrepared(t.Context(), t.TempDir(), nil, p, Queue, plan.Verification{}, core, time.Now(), nil, nil)
+	if !errors.Is(err, worker.ErrSkipped) || core.starts != 0 || len(core.all) != 0 {
+		t.Fatal(err, core)
+	}
+}
+
+func TestResultSnapshotsAndInventoryDelta(t *testing.T) {
+	home := t.TempDir()
+	p := executionProfile("Fight")
+	r := newResults(home, p)
+	depot := maacore.Event{Code: 20003, Data: map[string]any{
+		"taskchain": "Depot", "what": "DepotInfo",
+		"details": map[string]any{"done": true, "data": `{"30012":5}`},
+	}}
+	if err := r.Observe(depot); err != nil {
+		t.Fatal(err)
+	}
+	drops := maacore.Event{Code: 20003, Data: map[string]any{
+		"taskchain": "Fight", "what": "StageDrops",
+		"details": map[string]any{"drops": []any{map[string]any{"itemId": "30012", "quantity": json.Number("2")}}, "stats": []any{}},
+	}}
+	if err := r.Observe(drops); err != nil {
+		t.Fatal(err)
+	}
+	stock, err := plan.LoadInventory(home, p.ID)
+	if err != nil || stock["30012"] != json.Number("7") {
+		t.Fatal(stock, err)
+	}
+	path := filepath.Join(home, "results", p.ID, "RecruitResult.json")
+	if err := os.Symlink(filepath.Join(home, "outside"), path); err != nil {
+		t.Fatal(err)
+	}
+	bad := maacore.Event{Code: 20003, Data: map[string]any{"what": "RecruitResult", "details": map[string]any{"ok": true}}}
+	if err := r.Observe(bad); err == nil {
+		t.Fatal("overwrote result symlink")
+	}
+}
+
+func TestAutomatedModeRequiresExactFakeADB(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("MAA_MAC_TEST", "1")
+	p := executionProfile("Award")
+	fake := filepath.Join(home, "fake-adb")
+	if err := os.WriteFile(fake, []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	p.Device["touch"], p.Device["address"], p.Device["adb"] = "adb", "fixture", fake
+	if err := GuardDevice(home, p); err != nil {
+		t.Fatal(err)
+	}
+	p.Device["touch"] = "MacPlayTools"
+	if err := GuardDevice(home, p); err == nil {
+		t.Fatal("accepted a real-device path in test mode")
+	}
+}
+
+func TestRunLimitDistinguishesProfileDeadlineFromParentCancellation(t *testing.T) {
+	var logs []string
+	err := withRunLimit(t.Context(), 10*time.Millisecond, func(line string) { logs = append(logs, line) }, func(ctx context.Context) error {
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	if err == nil || err.Error() != "已达到此配置的执行时限" || len(logs) != 1 || !strings.Contains(logs[0], "执行时限") {
+		t.Fatalf("err=%v logs=%v", err, logs)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	err = withRunLimit(ctx, time.Hour, nil, func(ctx context.Context) error { return ctx.Err() })
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("parent cancellation became %v", err)
+	}
+}
+
+func newQueueForTest(t *testing.T, home string, p model.Profile, mode string, core *fakeCore, groups map[string][]model.Task) *queueRun {
+	t.Helper()
+	return &queueRun{
+		ctx: t.Context(), home: home, profile: p, mode: mode, core: core,
+		groups: groups, results: newResults(home, p), daily: daily.NewCollector(home, p), now: time.Now(),
+	}
+}
+
+func shiftSource(path string) model.Profile {
+	p := executionProfile("Infrast")
+	p.Tasks[0].Params["mode"] = 10000
+	p.Tasks[0].Params["filename"] = "builtin://rotation.json"
+	p.Tasks[0].Params["plan_index"] = 1
+	p.Tasks[0].Params["cycle_plan"] = true
+	p.Tasks[0].Params["plan_by_time"] = false
+	return p
+}
+
+func resolvedShiftTask(p model.Profile, path string) model.Task {
+	task := nativeTask(p, p.Tasks[0])
+	task.Params["filename"] = path
+	return task
+}
+
+func TestShiftStateAdvancesOnlyAfterSuccessfulCoreRun(t *testing.T) {
+	makeCase := func(t *testing.T, fail bool) (string, model.Profile, *fakeCore, error) {
+		t.Helper()
+		home := t.TempDir()
+		path := filepath.Join(home, "rotation.json")
+		if err := os.WriteFile(path, []byte(`{"plans":[{},{},{}]}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		p := shiftSource(path)
+		core := &fakeCore{}
+		if fail {
+			core.failKind = "Infrast"
+		}
+		groups := map[string][]model.Task{p.Tasks[0].ID: {resolvedShiftTask(p, path)}}
+		q := newQueueForTest(t, home, p, Queue, core, groups)
+		return home, p, core, q.runInfrast(p.Tasks[0])
+	}
+
+	home, p, core, err := makeCase(t, false)
+	if err != nil || len(core.all) != 1 || intParam(core.all[0].params["plan_index"]) != 1 {
+		t.Fatalf("successful shift: err=%v tasks=%+v", err, core.all)
+	}
+	data, err := os.ReadFile(filepath.Join(home, "results", p.ID, "Shifts.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var state map[string]json.Number
+	if err := json.Unmarshal(data, &state); err != nil || state["builtin://rotation.json#1"] != "2" {
+		t.Fatalf("state=%s err=%v", data, err)
+	}
+
+	home, p, core, err = makeCase(t, true)
+	if err == nil || len(core.all) != 1 {
+		t.Fatalf("failed shift: err=%v tasks=%+v", err, core.all)
+	}
+	if _, statErr := os.Stat(filepath.Join(home, "results", p.ID, "Shifts.json")); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("failed shift advanced state: %v", statErr)
+	}
+}
+
+func TestTimeSelectedShiftNeverAdvancesCycleState(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, "rotation.json")
+	data := `{"plans":[{"period":[["00:00","11:59"]]},{"period":[["12:00","24:00"]]}]}`
+	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	p := shiftSource(path)
+	p.Tasks[0].Params["plan_by_time"] = true
+	core := &fakeCore{}
+	groups := map[string][]model.Task{p.Tasks[0].ID: {resolvedShiftTask(p, path)}}
+	q := newQueueForTest(t, home, p, Queue, core, groups)
+	q.now = time.Date(2026, 12, 29, 13, 0, 0, 0, time.Local)
+	if err := q.runInfrast(p.Tasks[0]); err != nil || len(core.all) != 1 || intParam(core.all[0].params["plan_index"]) != 1 {
+		t.Fatalf("err=%v tasks=%+v", err, core.all)
+	}
+	if _, err := os.Stat(filepath.Join(home, "results", p.ID, "Shifts.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("time-selected shift wrote cycle state: %v", err)
+	}
+}
+
+func TestSmartRestInspectionIsSuppressedByQueueShutdown(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		completion bool
+		closeTask  bool
+	}{
+		{name: "completion action", completion: true},
+		{name: "explicit close task", closeTask: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			p := executionProfile("Infrast")
+			p.Tasks[0].Params["facility"] = []any{"Dorm"}
+			p.Tasks[0].Params["smart_rest"] = true
+			if tc.completion {
+				p.AfterQueue = model.Actions{"close_game"}
+			}
+			if tc.closeTask {
+				p.Tasks = append(p.Tasks, model.NewTask("CloseDown"))
+			}
+			core := &fakeCore{}
+			groups := map[string][]model.Task{p.Tasks[0].ID: {nativeTask(p, p.Tasks[0])}}
+			var logs []string
+			q := newQueueForTest(t, home, p, Queue, core, groups)
+			q.log = func(line string) { logs = append(logs, line) }
+			if err := q.runInfrast(p.Tasks[0]); err != nil || len(core.all) != 1 {
+				t.Fatalf("err=%v tasks=%+v", err, core.all)
+			}
+			if !strings.Contains(strings.Join(logs, "\n"), "跳过后续轮换") {
+				t.Fatalf("missing suppression log: %v", logs)
+			}
+		})
+	}
+}
