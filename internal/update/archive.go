@@ -14,6 +14,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"unicode/utf8"
 )
@@ -47,6 +48,33 @@ func safeArchiveName(name string) bool {
 	return true
 }
 
+var libraryVersion = regexp.MustCompile(`^[0-9]+(\.[0-9]+)*$`)
+
+// Official macOS runtimes include unversioned aliases. The loader uses the
+// versioned libraries directly, so never create or follow the links.
+func libraryAliasTarget(item *zip.File, name string) (string, error) {
+	const maxName = 255
+	if (name != "libopencv_world4.dylib" && name != "libonnxruntime.dylib") || item.UncompressedSize64 > maxName {
+		return "", fmt.Errorf("运行库包含不允许的符号链接: %q", item.Name)
+	}
+	r, err := item.Open()
+	if err != nil {
+		return "", err
+	}
+	defer r.Close()
+	data, err := io.ReadAll(io.LimitReader(r, maxName+1))
+	if err != nil {
+		return "", err
+	}
+	target := string(data)
+	version, prefixOK := strings.CutPrefix(target, strings.TrimSuffix(name, ".dylib")+".")
+	version, suffixOK := strings.CutSuffix(version, ".dylib")
+	if uint64(len(data)) != item.UncompressedSize64 || !prefixOK || !suffixOK || !libraryVersion.MatchString(version) {
+		return "", fmt.Errorf("运行库别名目标无效: %q", item.Name)
+	}
+	return target, nil
+}
+
 func unpackArchive(ctx context.Context, archivePath, destination string, kind packageKind) error {
 	archive, err := zip.OpenReader(archivePath)
 	if err != nil {
@@ -60,7 +88,9 @@ func unpackArchive(ctx context.Context, archivePath, destination string, kind pa
 		return err
 	}
 	remaining := maxExpanded
-	seen := make(map[string]struct{})
+	seen := make(map[string]*zip.File)
+	var aliasTargets []string
+	var coreRoot string
 	for _, item := range archive.File {
 		if err := contextError(ctx); err != nil {
 			return err
@@ -68,28 +98,38 @@ func unpackArchive(ctx context.Context, archivePath, destination string, kind pa
 		if !safeArchiveName(item.Name) {
 			return fmt.Errorf("归档路径无效: %q", item.Name)
 		}
-		mode := item.FileInfo().Mode()
-		if mode&os.ModeSymlink != 0 || (!item.FileInfo().IsDir() && mode&os.ModeType != 0) {
+		root, relative, nested := strings.Cut(item.Name, "/")
+		mode := item.Mode().Type()
+		alias := mode == os.ModeSymlink && kind == corePackage && nested
+		if mode != 0 && mode != os.ModeDir && !alias {
 			return errors.New("归档包含不允许的符号链接或特殊文件")
 		}
 		if item.UncompressedSize64 > uint64(maxExpanded) || int64(item.UncompressedSize64) > remaining {
 			return errors.New("归档解压后超过 2 GiB")
 		}
 		remaining -= int64(item.UncompressedSize64)
-		if item.FileInfo().IsDir() {
+		if mode == os.ModeDir || !nested {
 			continue
 		}
-		parts := strings.Split(item.Name, "/")
-		if len(parts) < 2 {
-			continue
+		if alias {
+			target, err := libraryAliasTarget(item, relative)
+			if err != nil {
+				return err
+			}
+			aliasTargets = append(aliasTargets, target)
 		}
-		relative := strings.Join(parts[1:], "/")
 		selected := false
 		switch kind {
 		case resourcePackage:
 			selected = strings.HasPrefix(relative, "resource/")
 		case corePackage:
 			selected = strings.HasPrefix(relative, "resource/") || (!strings.Contains(relative, "/") && path.Ext(relative) == ".dylib")
+			if selected {
+				if coreRoot != "" && root != coreRoot {
+					return errors.New("运行库文件来自多个根目录")
+				}
+				coreRoot = root
+			}
 		}
 		if !selected {
 			continue
@@ -97,7 +137,10 @@ func unpackArchive(ctx context.Context, archivePath, destination string, kind pa
 		if _, exists := seen[relative]; exists {
 			return errors.New("归档包含重复文件路径")
 		}
-		seen[relative] = struct{}{}
+		seen[relative] = item
+		if alias {
+			continue
+		}
 		out := filepath.Join(destination, filepath.FromSlash(relative))
 		if rel, err := filepath.Rel(destination, out); err != nil || !filepath.IsLocal(rel) {
 			return errors.New("归档路径越过暂存目录")
@@ -131,6 +174,12 @@ func unpackArchive(ctx context.Context, archivePath, destination string, kind pa
 		}
 		if err := os.Chmod(out, 0644); err != nil {
 			return err
+		}
+	}
+	// ZIP entries may precede or follow their aliases.
+	for _, target := range aliasTargets {
+		if item := seen[target]; item == nil || !item.Mode().IsRegular() {
+			return fmt.Errorf("运行库缺少别名对应的普通文件: %q", target)
 		}
 	}
 	return nil

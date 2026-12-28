@@ -448,6 +448,44 @@ func TestUnpackRejectsTraversalSymlinkAndDuplicatePaths(t *testing.T) {
 	}
 }
 
+func TestUnpackRejectsInvalidLibraryAliases(t *testing.T) {
+	const name = "bundle/libonnxruntime.dylib"
+	const target = "libonnxruntime.1.29.0.dylib"
+	link := func(path, value string) zipTestEntry {
+		return zipTestEntry{path, os.ModeSymlink, []byte(value)}
+	}
+	alias := link(name, target)
+	library := zipTestEntry{"bundle/" + target, 0, []byte("onnx")}
+	for _, test := range []struct {
+		name    string
+		kind    packageKind
+		entries []zipTestEntry
+	}{
+		{"resource-package", resourcePackage, []zipTestEntry{alias, library}},
+		{"nested", corePackage, []zipTestEntry{link("bundle/resource/libonnxruntime.dylib", target), library}},
+		{"unknown", corePackage, []zipTestEntry{link("bundle/other.dylib", target), library}},
+		{"wrong-library", corePackage, []zipTestEntry{link("bundle/libopencv_world4.dylib", target), library}},
+		{"absolute", corePackage, []zipTestEntry{link(name, "/"+target), library}},
+		{"traversal", corePackage, []zipTestEntry{link(name, "../"+target), library}},
+		{"oversize", corePackage, []zipTestEntry{link(name, "libonnxruntime."+strings.Repeat("1", 256)+".dylib")}},
+		{"invalid-version", corePackage, []zipTestEntry{link(name, "libonnxruntime.1..2.dylib"), {"bundle/libonnxruntime.1..2.dylib", 0, nil}}},
+		{"missing", corePackage, []zipTestEntry{alias}},
+		{"wrong-root", corePackage, []zipTestEntry{alias, {"other/" + target, 0, nil}}},
+		{"chain", corePackage, []zipTestEntry{alias, link("bundle/"+target, "other.dylib")}},
+		{"duplicate", corePackage, []zipTestEntry{alias, library, {name, 0, nil}}},
+		{"special", corePackage, []zipTestEntry{alias, {"bundle/" + target, os.ModeNamedPipe, nil}}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root := t.TempDir()
+			archive := filepath.Join(root, "bad.zip")
+			writeZipEntries(t, archive, test.entries)
+			if err := unpackArchive(context.Background(), archive, filepath.Join(root, "out"), test.kind); err == nil {
+				t.Fatal("unsafe archive was accepted")
+			}
+		})
+	}
+}
+
 type zipTestEntry struct {
 	name string
 	mode os.FileMode

@@ -24,6 +24,11 @@ MaaMyGO 沿用 `local.maamac.desktop` 和 `~/Library/Application Support/MaaMac/
 
 运行库更新先下载到暂存区，验证内容和核心加载能力后再切换安装清单。手动队列可以抢占后台维护，定时任务优先于维护。某项检查失败可在「运行记录」中查看。
 
+## MaaCore 下载来源
+
+- **Alpha（内测版）** 从 [MaaAssistantArknights 官方 CI](https://github.com/MaaAssistantArknights/MaaAssistantArknights/actions/workflows/ci.yml) 查询 `dev-v2` 上成功的推送构建，通过 `nightly.link` 下载完整的 macOS 运行库，核对附件大小、SHA-256 和提交。自动更新无法实时查询时会跳过本次更新。
+- **Stable 和 Beta** 以官方发布信息为准。从完整的非 Alpha 安装升级到更高版本时，优先尝试 [keleus/maa-core-delta](https://github.com/keleus/maa-core-delta) 的增量补丁。无法使用增量时先尝试该仓库的完整包镜像，再回退到官方完整包。最终运行库压缩包须与官方大小和 SHA-256 一致。
+
 ## 发行版本
 
 客户端仅查询 [keleus/maa-mygo 的稳定发行版](https://github.com/keleus/maa-mygo/releases)，检查版本、附件名称、大小、SHA-256、应用标识、架构与签名身份。自动安装需要单独开启，且会等待无待执行任务、无休息回访、无未保存编辑的空闲时机。替换或重新启动准备失败时会尝试恢复旧应用。

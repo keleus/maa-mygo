@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -62,10 +63,19 @@ func TestBetaResolutionBindsOfficialFeedTagAndReleaseAsset(t *testing.T) {
 func TestAlphaResolutionAndArtifactExtractionRequireTrustedWorkflow(t *testing.T) {
 	commit := "abcdef0123456789abcdef0123456789abcdef01"
 	version := "v2.0.0-5-g" + commit[:10]
-	inner := zipFixture(t, map[string][]byte{
-		"bundle/libMaaCore.dylib":      []byte("alpha"),
-		"bundle/resource/version.json": []byte(`{"last_updated":"2026-02-01 00:00:00"}`),
+	innerPath := filepath.Join(t.TempDir(), "runtime.zip")
+	writeZipEntries(t, innerPath, []zipTestEntry{
+		{"bundle/libMaaCore.dylib", 0, []byte("alpha")},
+		{"bundle/libopencv_world4.dylib", os.ModeSymlink, []byte("libopencv_world4.4.12.0.dylib")},
+		{"bundle/libopencv_world4.4.12.0.dylib", 0, []byte("opencv")},
+		{"bundle/libonnxruntime.1.29.0.dylib", 0, []byte("onnx")},
+		{"bundle/libonnxruntime.dylib", os.ModeSymlink, []byte("libonnxruntime.1.29.0.dylib")},
+		{"bundle/resource/version.json", 0, []byte(`{"last_updated":"2026-02-01 00:00:00.000"}`)},
 	})
+	inner, err := os.ReadFile(innerPath)
+	if err != nil {
+		t.Fatal(err)
+	}
 	outer := alphaOuter(t, "MAA-"+version+"-macos-runtime-universal.zip", inner)
 	digest := sha256.Sum256(outer)
 	var base string
@@ -98,14 +108,9 @@ func TestAlphaResolutionAndArtifactExtractionRequireTrustedWorkflow(t *testing.T
 	server := httptest.NewServer(handler)
 	defer server.Close()
 	base = server.URL
-	cfg := configForRun
-	cfg.githubAPI = base
-	cfg.releaseBase = base
-	cfg.nightlyBase = base
-	cfg.allowHTTP = true
-	cfg.client = server.Client()
-	cfg.now = func() time.Time { return time.Date(2026, 12, 29, 0, 0, 0, 0, time.UTC) }
-	u := updater{ctx: context.Background(), home: t.TempDir(), channel: "alpha", cfg: cfg, log: func(string) {}}
+	useFixtureConfig(t, server)
+	configForRun.now = func() time.Time { return time.Date(2026, 12, 29, 0, 0, 0, 0, time.UTC) }
+	u := updater{ctx: context.Background(), home: t.TempDir(), channel: "alpha", cfg: configForRun, log: func(string) {}}
 	candidate, err := u.resolveCandidate()
 	if err != nil {
 		t.Fatal(err)
@@ -127,6 +132,33 @@ func TestAlphaResolutionAndArtifactExtractionRequireTrustedWorkflow(t *testing.T
 	}
 	if !bytes.Equal(got, inner) {
 		t.Fatal("alpha outer archive did not yield the authenticated runtime ZIP")
+	}
+
+	oldRun := uint64(76)
+	old := store.Runtime{Core: "v2.0.0-4-g1234567890", CIRun: &oldRun, Base: "2026-01-01 00:00:00"}
+	seedRuntime(t, u.home, old, []byte("old"))
+	writeInstallation(t, u.home, store.Installation{Active: old})
+	if err := Run(u.ctx, u.home, actionAutoCore, "alpha", nil); err != nil {
+		t.Fatal(err)
+	}
+	state, err := store.ReadInstallation(u.home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.Active.Core != version || state.Active.Base != "2026-02-01 00:00:00" ||
+		state.Active.CIRun == nil || *state.Active.CIRun != 77 || state.Previous == nil || state.Previous.Core != old.Core {
+		t.Fatalf("unexpected activation: %#v", state)
+	}
+	root := filepath.Join(u.home, "runtime", version)
+	for _, name := range []string{"libopencv_world4.4.12.0.dylib", "libonnxruntime.1.29.0.dylib"} {
+		if !regularFile(filepath.Join(root, name)) {
+			t.Errorf("missing library %s", name)
+		}
+	}
+	for _, name := range []string{"libopencv_world4.dylib", "libonnxruntime.dylib"} {
+		if _, err := os.Lstat(filepath.Join(root, name)); !os.IsNotExist(err) {
+			t.Errorf("alias %s should not be installed: %v", name, err)
+		}
 	}
 }
 
