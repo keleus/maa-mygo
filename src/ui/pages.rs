@@ -37,11 +37,44 @@ impl Desktop {
             Results => body.child(self.result_page(window, cx)),
             Timers => {
                 let body = self.timer_list(body, &profile, window, cx);
+                let after = profile.scheduled_after();
                 let strategy = panel(p)
                     .flex_none()
                     .px_4()
                     .py_3()
                     .gap_2()
+                    .child(
+                        row()
+                            .gap_3()
+                            .child(strong("定时完成后", 14., p.ink))
+                            .child(
+                                strong(
+                                    after.label(),
+                                    13.,
+                                    if after.power() { p.danger } else { p.accent },
+                                )
+                                .flex_1()
+                                .min_w_0()
+                                .truncate(),
+                            )
+                            .child(button(
+                                "edit-after",
+                                "前往任务队列设置",
+                                Act::Page(Queue),
+                                p,
+                                cx,
+                            )),
+                    )
+                    .when_some(profile.after_queue.power_action(), |r, action| {
+                        r.child(flag(
+                            "scheduled-power",
+                            format!("允许定时任务完成后执行「{}」", action.label()),
+                            profile.scheduled_power,
+                            p,
+                            cx,
+                        ))
+                    })
+                    .child(divider(p))
                     .child(
                         row()
                             .gap_3()

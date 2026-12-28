@@ -21,13 +21,14 @@ mod shift;
 mod smoke;
 mod stages;
 mod status;
+mod temporary;
 mod timer_tasks;
 mod timers;
 mod tools;
 mod widgets;
 use crate::{
     catalog,
-    completion::AfterQueue,
+    completion::{AfterAction, AfterQueue},
     editor::Edit,
     engine::Mode,
     model::{self, Onboarding as Step, Profile, Settings, Task, home},
@@ -108,6 +109,7 @@ enum Act {
     Timer,
     SortTimers,
     MoveTimer(usize, usize),
+    Temporary(temporary::Action),
     TimerTasks(usize),
     TimerTask(uuid::Uuid),
     AllTasks,
@@ -117,7 +119,7 @@ enum Act {
     Enable(usize),
     Once(usize),
     Run(Mode),
-    AfterQueue(AfterQueue),
+    AfterQueue(AfterAction),
     Single,
     FromHere,
     Stop,
@@ -179,6 +181,7 @@ struct Desktop {
     inspector_tab: usize,
     shift_editor: Option<shift::Editor>,
     profile_draft: Option<profile::Draft>,
+    temporary: Option<temporary::Draft>,
     timer_tasks: Option<timer_tasks::Selection>,
     timers_scroll: ScrollHandle,
     dropdown: dropdown::Dropdown,
@@ -223,6 +226,7 @@ impl Desktop {
             inspector_tab: 0,
             shift_editor: None,
             profile_draft: None,
+            temporary: None,
             timer_tasks: None,
             timers_scroll: ScrollHandle::new(),
             dropdown: Default::default(),
@@ -280,6 +284,7 @@ impl Desktop {
         ensure!(self.confirm.is_none(), "请先完成或取消当前操作");
         ensure!(self.shift_editor.is_none(), "请先保存或取消排班时段编辑");
         ensure!(self.profile_draft.is_none(), "请先完成或取消新建配置");
+        ensure!(self.temporary.is_none(), "请先完成或取消临时启动");
         ensure!(self.timer_tasks.is_none(), "请先保存或取消定时任务选择");
         let mut next = self.settings.clone();
         let mut changed = false;
@@ -575,6 +580,9 @@ impl Desktop {
             )
         {
             anyhow::bail!("请先完成或跳过初始化向导");
+        }
+        if self.temporary.is_some() || matches!(act, Act::Temporary(_)) {
+            return self.temporary_action(act, confirmed, window, cx);
         }
         if matches!(act, Act::Shift(_)) || self.shift_editor.is_some() {
             return self.shift_action(act, window, cx);
@@ -937,6 +945,13 @@ impl Desktop {
             }
             Act::Flag(k, on) => match k {
                 "notify" => p.notify = on,
+                "scheduled-power" => {
+                    ensure!(
+                        !on || confirmed && p.after_queue.power(),
+                        "请先确认定时电源操作"
+                    );
+                    p.scheduled_power = on;
+                }
                 "back" => p.back_home = on,
                 "sleep" => next.prevent_sleep = on,
                 "launch-hidden" => p.device.launch_hidden = on,
@@ -1060,8 +1075,11 @@ impl Desktop {
             Act::Once(i) => p.timers[i].once = !p.timers[i].once,
             Act::Day(i, d) => p.timers[i].days[d] = !p.timers[i].days[d],
             Act::AfterQueue(action) => {
-                action.check(&p.device)?;
-                p.after_queue = action;
+                let previous = p.after_queue.power_action();
+                p.after_queue.toggle_checked(action, &p.device)?;
+                if previous != p.after_queue.power_action() {
+                    p.scheduled_power = false;
+                }
             }
             Act::Run(_) | Act::Single | Act::FromHere => {
                 if self.settings.onboarding != Step::Complete {

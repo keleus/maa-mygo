@@ -17,7 +17,7 @@ pub const GRACE_SECONDS: u64 = 30;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum AfterQueue {
+pub enum AfterAction {
     #[default]
     None,
     CloseGame,
@@ -26,7 +26,149 @@ pub enum AfterQueue {
     Shutdown,
 }
 
+// Keep the original string for single choices and store combinations in
+// execution order. A profile can never request two different power actions.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "Selection", into = "Selection")]
+pub struct AfterQueue {
+    pub close_game: bool,
+    pub close_emulator: bool,
+    power: Option<AfterAction>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum Selection {
+    One(AfterAction),
+    Many(Vec<AfterAction>),
+}
+
+impl From<AfterAction> for AfterQueue {
+    fn from(action: AfterAction) -> Self {
+        Self::NONE.toggled(action)
+    }
+}
+
+impl TryFrom<Selection> for AfterQueue {
+    type Error = &'static str;
+    fn try_from(selection: Selection) -> Result<Self, Self::Error> {
+        let actions = match selection {
+            Selection::One(action) => return Ok(action.into()),
+            Selection::Many(actions) => actions,
+        };
+        let mut result = Self::NONE;
+        for action in actions {
+            if action == AfterAction::None
+                || (action.power() && result.power() && !result.contains(action))
+            {
+                return Err("完成后动作冲突");
+            }
+            if !result.contains(action) {
+                result = result.toggled(action);
+            }
+        }
+        Ok(result)
+    }
+}
+
+impl From<AfterQueue> for Selection {
+    fn from(after: AfterQueue) -> Self {
+        let actions = after.actions().collect::<Vec<_>>();
+        match actions.as_slice() {
+            [] => Self::One(AfterAction::None),
+            [action] => Self::One(*action),
+            _ => Self::Many(actions),
+        }
+    }
+}
+
 impl AfterQueue {
+    pub const NONE: Self = Self {
+        close_game: false,
+        close_emulator: false,
+        power: None,
+    };
+
+    pub fn toggled(mut self, action: AfterAction) -> Self {
+        match action {
+            AfterAction::None => return Self::NONE,
+            AfterAction::CloseGame => self.close_game = !self.close_game,
+            AfterAction::CloseEmulator => self.close_emulator = !self.close_emulator,
+            AfterAction::Sleep | AfterAction::Shutdown => {
+                self.power = (self.power != Some(action)).then_some(action);
+            }
+        }
+        self
+    }
+
+    pub fn toggle_checked(&mut self, action: AfterAction, device: &Device) -> Result<()> {
+        let next = self.toggled(action);
+        if next.close_emulator && !self.close_emulator {
+            next.check(device)?;
+        }
+        *self = next;
+        Ok(())
+    }
+
+    pub fn contains(self, action: AfterAction) -> bool {
+        match action {
+            AfterAction::None => self == Self::NONE,
+            AfterAction::CloseGame => self.close_game,
+            AfterAction::CloseEmulator => self.close_emulator,
+            AfterAction::Sleep | AfterAction::Shutdown => self.power == Some(action),
+        }
+    }
+
+    pub fn power(self) -> bool {
+        self.power.is_some()
+    }
+
+    pub fn host_action(self) -> Option<AfterAction> {
+        if self.close_emulator {
+            Some(AfterAction::CloseEmulator)
+        } else {
+            self.power
+        }
+    }
+
+    pub fn power_action(self) -> Option<AfterAction> {
+        self.power
+    }
+
+    pub fn check(self, device: &Device) -> Result<()> {
+        if self.close_emulator {
+            target(device)?;
+        }
+        Ok(())
+    }
+
+    pub fn actions(self) -> impl Iterator<Item = AfterAction> {
+        AfterAction::CHOICES
+            .into_iter()
+            .skip(1)
+            .filter(move |&a| self.contains(a))
+    }
+
+    pub fn label(self) -> String {
+        if self == Self::NONE {
+            return AfterAction::None.label().into();
+        }
+        self.actions()
+            .map(AfterAction::label)
+            .collect::<Vec<_>>()
+            .join(" → ")
+    }
+}
+
+impl AfterAction {
+    pub const CHOICES: [Self; 5] = [
+        Self::None,
+        Self::CloseGame,
+        Self::CloseEmulator,
+        Self::Sleep,
+        Self::Shutdown,
+    ];
+
     pub fn label(self) -> &'static str {
         match self {
             Self::None => "不操作",
@@ -49,20 +191,14 @@ impl AfterQueue {
         }
     }
 
-    pub fn on_host(self) -> bool {
-        self.power() || self == Self::CloseEmulator
-    }
-
-    pub fn check(self, device: &Device) -> Result<()> {
-        if self == Self::CloseEmulator {
-            target(device)?;
-        }
-        Ok(())
-    }
-
-    pub fn perform(self, device: &Device, stop: &AtomicBool) -> Result<String> {
-        ensure!(self.on_host(), "无系统操作");
-        self.check(device)?;
+    pub fn perform(
+        self,
+        device: &Device,
+        stop: &AtomicBool,
+        wait_for_exit: bool,
+    ) -> Result<String> {
+        ensure!(self.power() || self == Self::CloseEmulator, "无系统操作");
+        AfterQueue::from(self).check(device)?;
         let stopped = || stop.load(Ordering::Relaxed);
         ensure!(!stopped(), "操作已取消");
         // Never request automation permission, touch a running app or send
@@ -70,13 +206,9 @@ impl AfterQueue {
         if model::background_test() {
             return Ok(format!("测试已拦截 · {}", self.label()));
         }
+        let deadline = Instant::now() + Duration::from_secs(60);
         let run = |program: &str, args: &[&str]| -> Result<String> {
-            let reply = adb::interruptible(
-                program,
-                args,
-                Instant::now() + Duration::from_secs(60),
-                stopped,
-            )?;
+            let reply = adb::interruptible(program, args, deadline, stopped)?;
             ensure!(reply.success, "{}", reply.text.trim());
             Ok(reply.text)
         };
@@ -85,6 +217,18 @@ impl AfterQueue {
                 Target::Avd => {
                     let response = run(&device.adb, &["-s", &device.address, "emu", "kill"])?;
                     ensure!(!response.contains("KO:"), "{}", response.trim());
+                    if wait_for_exit {
+                        wait_for_emulator(deadline, stopped, || {
+                            let list = run(&device.adb, &["devices"])?;
+                            ensure!(
+                                list.contains("List of devices attached"),
+                                "无法确认模拟器已断开"
+                            );
+                            Ok(!list.lines().any(|line| {
+                                line.split_whitespace().next() == Some(device.address.as_str())
+                            }))
+                        })?;
+                    }
                 }
                 Target::Local(port) => {
                     // Resolve only the process listening on the selected ADB
@@ -99,6 +243,9 @@ impl AfterQueue {
                         let app = emulator_app(device, pid)?;
                         ensure!(!stopped(), "操作已取消");
                         ensure!(app.terminate(), "模拟器未接受退出请求");
+                        if wait_for_exit {
+                            wait_for_emulator(deadline, stopped, || Ok(app.isTerminated()))?;
+                        }
                         Ok(())
                     })?;
                 }
@@ -115,7 +262,25 @@ impl AfterQueue {
             }
             Self::None | Self::CloseGame => unreachable!(),
         }
+        if self == Self::CloseEmulator && wait_for_exit {
+            return Ok("模拟器已退出".into());
+        }
         Ok(format!("已请求{}", self.label()))
+    }
+}
+
+fn wait_for_emulator(
+    deadline: Instant,
+    stopped: impl Fn() -> bool,
+    mut exited: impl FnMut() -> Result<bool>,
+) -> Result<()> {
+    loop {
+        ensure!(!stopped(), "操作已取消");
+        ensure!(Instant::now() < deadline, "等待模拟器退出超时，未确认退出");
+        if exited()? {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(250));
     }
 }
 
@@ -247,24 +412,85 @@ mod tests {
             .unwrap()
             .remove("after_queue");
         let loaded: Settings = serde_json::from_value(legacy).unwrap();
-        assert_eq!(loaded.current().after_queue, AfterQueue::None);
+        assert_eq!(loaded.current().after_queue, AfterQueue::NONE);
         for action in [
-            AfterQueue::CloseGame,
-            AfterQueue::CloseEmulator,
-            AfterQueue::Sleep,
-            AfterQueue::Shutdown,
+            AfterAction::CloseGame,
+            AfterAction::CloseEmulator,
+            AfterAction::Sleep,
+            AfterAction::Shutdown,
         ] {
-            settings.current_mut().after_queue = action;
+            settings.current_mut().after_queue = action.into();
             settings.save(&model::home()).unwrap();
             assert_eq!(
                 Settings::load(&model::home())
                     .unwrap()
                     .current()
                     .after_queue,
-                action
+                action.into()
             );
-            assert_eq!(Profile::blank("另一套").after_queue, AfterQueue::None);
+            assert_eq!(Profile::blank("另一套").after_queue, AfterQueue::NONE);
         }
+    }
+
+    #[test]
+    fn legacy_choices_and_combinations_have_stable_order() {
+        use AfterAction::*;
+        use serde_json::{from_value, json, to_value};
+        for (action, value) in AfterAction::CHOICES.into_iter().zip([
+            "none",
+            "close_game",
+            "close_emulator",
+            "sleep",
+            "shutdown",
+        ]) {
+            let after = from_value::<AfterQueue>(json!(value)).unwrap();
+            assert_eq!(after, AfterQueue::from(action));
+            assert_eq!(to_value(after).unwrap(), value);
+        }
+        let after = from_value::<AfterQueue>(json!([
+            "shutdown",
+            "close_emulator",
+            "close_game",
+            "close_game"
+        ]))
+        .unwrap();
+        assert_eq!(after.label(), "关闭明日方舟 → 关闭模拟器 → Mac 关机");
+        assert_eq!(
+            to_value(after).unwrap(),
+            json!(["close_game", "close_emulator", "shutdown"])
+        );
+        assert_eq!(
+            after.toggled(Sleep).label(),
+            "关闭明日方舟 → 关闭模拟器 → Mac 睡眠"
+        );
+        assert_eq!(after.toggled(Shutdown).label(), "关闭明日方舟 → 关闭模拟器");
+        assert_eq!(after.toggled(None), AfterQueue::NONE);
+        for bad in [
+            json!(["sleep", "shutdown"]),
+            json!(["none", "close_game"]),
+            json!(["other"]),
+        ] {
+            assert!(from_value::<AfterQueue>(bad).is_err());
+        }
+    }
+
+    #[test]
+    fn emulator_exit_must_be_confirmed_before_power() {
+        let later = Instant::now() + Duration::from_secs(3);
+        assert!(wait_for_emulator(later, || true, || panic!("cancelled")).is_err());
+        assert!(wait_for_emulator(Instant::now(), || false, || panic!("timed out")).is_err());
+        assert!(wait_for_emulator(later, || false, || bail!("unavailable")).is_err());
+        let mut attempts = 0;
+        wait_for_emulator(
+            later,
+            || false,
+            || {
+                attempts += 1;
+                Ok(attempts == 2)
+            },
+        )
+        .unwrap();
+        assert_eq!(attempts, 2);
     }
 
     #[test]
@@ -310,13 +536,13 @@ mod tests {
     fn test_runs_never_issue_a_host_action() {
         let d = Device::default();
         for action in [
-            AfterQueue::CloseEmulator,
-            AfterQueue::Shutdown,
-            AfterQueue::Sleep,
+            AfterAction::CloseEmulator,
+            AfterAction::Shutdown,
+            AfterAction::Sleep,
         ] {
-            let skipped = action.perform(&d, &AtomicBool::new(false)).unwrap();
+            let skipped = action.perform(&d, &AtomicBool::new(false), false).unwrap();
             assert!(skipped.contains("测试已拦截"));
-            assert!(action.perform(&d, &AtomicBool::new(true)).is_err());
+            assert!(action.perform(&d, &AtomicBool::new(true), false).is_err());
         }
     }
 }

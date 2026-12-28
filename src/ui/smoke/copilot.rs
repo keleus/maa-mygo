@@ -72,7 +72,7 @@ impl WindowTest<'_> {
                     && !p.notify
                     && !p.back_home
                     && p.device.launch.is_empty()
-                    && p.after_queue == AfterQueue::None
+                    && p.after_queue == AfterQueue::NONE
                     && p.push.is_empty()
             );
             Ok(p.tasks.into_iter().next().unwrap())
@@ -96,7 +96,7 @@ pub(super) async fn run(
             ui.dispatch(Act::SkipGuide, w, cx);
         }
         let profile = ui.settings.current_mut();
-        profile.after_queue = AfterQueue::Shutdown;
+        profile.after_queue = AfterAction::Shutdown.into();
         profile.notify = true;
         profile.back_home = true;
         profile.device.launch = "/Applications/ShouldNotLaunch.app".into();

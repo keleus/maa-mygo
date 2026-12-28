@@ -195,6 +195,20 @@ impl Desktop {
                     .border_color(rgb(p.line))
                     .h(px(36.)),
             );
+            if !busy && self.service.installed.active.ready() && !profile.tasks.is_empty() {
+                actions = actions.child(
+                    button(
+                        "temporary",
+                        "临时启动",
+                        Act::Temporary(temporary::Action::Open),
+                        p,
+                        cx,
+                    )
+                    .bg(rgb(p.soft))
+                    .text_color(rgb(p.accent))
+                    .h(px(36.)),
+                );
+            }
             actions = actions.child(
                 if busy {
                     primary("stop", "■   停止", Act::Stop, p, cx).bg(rgb(p.danger))
@@ -207,6 +221,8 @@ impl Desktop {
                 .px_4(),
             );
         }
+        #[cfg(feature = "ui-smoke")]
+        let actions = smoke::observe_row("header-actions", actions);
         row()
             .justify_between()
             .flex_none()
@@ -671,6 +687,7 @@ impl Render for Desktop {
         let notice = self.notice.as_ref().filter(|_| {
             self.shift_editor.is_none()
                 && self.profile_draft.is_none()
+                && self.temporary.is_none()
                 && self.timer_tasks.is_none()
                 && self.confirm.is_none()
         });
@@ -757,6 +774,9 @@ impl Render for Desktop {
             })
             .when_some(self.queue_menu.as_ref(), |root, menu| {
                 root.child(menu.render())
+            })
+            .when_some(self.temporary.as_ref(), |root, draft| {
+                root.child(draft.render(self, window, cx))
             })
             .when_some(self.confirm.as_ref(), |root, dialog| {
                 root.child(dialog.render(self, window, cx))

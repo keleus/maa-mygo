@@ -80,6 +80,26 @@ impl Dialog {
         }
     }
 
+    pub(super) fn power(action: Act, profile: &Profile, cx: &App) -> Self {
+        let (title, accept) = if profile.after_queue.contains(AfterAction::Shutdown) {
+            ("队列完成后关闭 Mac？", "运行并关机")
+        } else {
+            ("队列完成后让 Mac 睡眠？", "运行并睡眠")
+        };
+        Self::new(
+            action,
+            title,
+            format!(
+                "「{}」成功后依次执行{}。电源操作前有 {} 秒倒计时，可取消。请先保存工作。任务出错、停止或仍有其他任务等待时会跳过电源操作。",
+                short_name(&profile.name),
+                profile.after_queue.label(),
+                crate::completion::GRACE_SECONDS
+            ),
+            accept,
+            cx,
+        )
+    }
+
     pub(super) fn quit(cx: &App) -> Self {
         Self::new(
             Act::Quit,
@@ -178,7 +198,7 @@ impl Dialog {
 impl Desktop {
     pub(super) fn countdown_dialog(
         &self,
-        action: AfterQueue,
+        action: AfterAction,
         seconds: u64,
         w: &mut Window,
         cx: &Context<Self>,
@@ -186,7 +206,7 @@ impl Desktop {
         let p = self.palette;
         self.countdown_focus.focus(w);
         let name = match &self.service.active {
-            Some(Job::Run(profile, Mode::Queue)) => short_name(&profile.name),
+            Some(Job::Run(profile, mode)) if mode.uses_completion() => short_name(&profile.name),
             _ => short_name(&self.profile().name),
         };
         div()
@@ -246,20 +266,10 @@ impl Desktop {
                 if profile.after_queue.power() && self.service.installed.active.ready() =>
             {
                 profile.check_run()?;
-                let (title, accept) = if profile.after_queue == AfterQueue::Shutdown {
-                    ("队列完成后关闭 Mac？", "运行并关机")
-                } else {
-                    ("队列完成后让 Mac 睡眠？", "运行并睡眠")
-                };
-                (
-                    title,
-                    format!(
-                        "「{}」成功运行后将倒计时 {} 秒，期间可以取消。请先保存其他应用中的工作。任务出错、停止或仍有其他任务等待时会跳过此操作。",
-                        short_name(&profile.name),
-                        crate::completion::GRACE_SECONDS
-                    ),
-                    accept,
-                )
+                self.confirm = Some(Dialog::power(act.clone(), profile, cx));
+                self.close_dropdown();
+                self.close_picker();
+                return Ok(true);
             }
             Act::Battle(battle::Action::FromQueue)
                 if self.task().is_some_and(crate::copilot::is_batch)
@@ -359,6 +369,26 @@ impl Desktop {
                 "所有配置都将切换到上一次安装的核心与游戏资源。".into(),
                 "回退版本",
             ),
+            Act::Flag("scheduled-power", true) => {
+                let power = profile
+                    .after_queue
+                    .power_action()
+                    .context("请先选择睡眠或关机")?;
+                (
+                    if power == AfterAction::Shutdown {
+                        "允许定时任务完成后关机？"
+                    } else {
+                        "允许定时任务完成后睡眠？"
+                    },
+                    format!(
+                        "「{}」的所有定时任务成功后将执行{}。每次运行前不再询问，电源操作前有 {} 秒可取消。请先保存工作。",
+                        short_name(&profile.name),
+                        profile.after_queue.label(),
+                        crate::completion::GRACE_SECONDS
+                    ),
+                    "允许定时执行",
+                )
+            }
             Act::Choice("policy", "interrupt") => (
                 "启用优先执行？",
                 "定时到点时会停止正在执行的游戏任务，优先运行此配置。".into(),

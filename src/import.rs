@@ -869,7 +869,9 @@ mod tests {
         };
         let p = foreign.current_mut();
         p.timers[0].enabled = true;
-        p.after_queue = crate::completion::AfterQueue::Shutdown;
+        p.after_queue =
+            crate::completion::AfterQueue::from(crate::completion::AfterAction::Shutdown)
+                .toggled(crate::completion::AfterAction::CloseEmulator);
         p.device.launch = "/example.app".into();
         p.device.adb = "/from/elsewhere/adb".into();
         p.tasks[1].params["report_to_penguin"] = json!(true);
@@ -891,7 +893,7 @@ mod tests {
             assert_ne!(p.id, foreign.current().id);
             assert_eq!(p.device.adb, Device::default().adb);
             assert!(p.device.launch.is_empty());
-            assert_eq!(p.after_queue, crate::completion::AfterQueue::None);
+            assert_eq!(p.after_queue, crate::completion::AfterQueue::NONE);
             assert!(!p.timers[0].enabled);
             assert!(p.push.is_empty());
             assert!(p.tasks[1].params.get("report_to_penguin").is_none());

@@ -83,7 +83,7 @@ impl Tool {
         run.device.launch.clear();
         run.notify = false;
         run.back_home = false;
-        run.after_queue = AfterQueue::None;
+        run.after_queue = AfterQueue::NONE;
         run.reminder_minutes = 0;
         run.name = format!("{} · {}", source.name, self.title());
         Ok(Job::Run(Box::new(run), Mode::Run))
@@ -561,7 +561,7 @@ mod tests {
     fn standalone_jobs_ignore_queue_schedule_launch_and_notifications() {
         let mut profile = Profile::new("日常");
         profile.back_home = true;
-        profile.after_queue = crate::completion::AfterQueue::Shutdown;
+        profile.after_queue = crate::completion::AfterAction::Shutdown.into();
         profile.notify = true;
         let bark = crate::push::Channel::Bark;
         profile.set_push_target(bark, "testKey").unwrap();
@@ -585,7 +585,7 @@ mod tests {
                     && !job.notify
                     && job.push.is_empty()
                     && !job.back_home
-                    && job.after_queue == crate::completion::AfterQueue::None
+                    && job.after_queue == crate::completion::AfterQueue::NONE
                     && job.timers.is_empty()
             );
             if tool == Tool::Recruit {

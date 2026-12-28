@@ -32,6 +32,30 @@ impl Desktop {
         let p = self.palette;
         let current = self.profile().after_queue;
         let color = if current.power() { p.danger } else { p.accent };
+        let label = current.label();
+        let scheduled = self.profile().scheduled_after().label();
+        let summary = match current.actions().count() {
+            0 | 1 => label.clone(),
+            3 => format!(
+                "3 项 · {}",
+                if current.contains(AfterAction::Shutdown) {
+                    "关机"
+                } else {
+                    "睡眠"
+                }
+            ),
+            _ => current
+                .actions()
+                .map(|a| match a {
+                    AfterAction::CloseGame => "关游戏",
+                    AfterAction::CloseEmulator => "关模拟器",
+                    AfterAction::Sleep => "睡眠",
+                    AfterAction::Shutdown => "关机",
+                    AfterAction::None => unreachable!(),
+                })
+                .collect::<Vec<_>>()
+                .join("→"),
+        };
         row()
             .id("after-queue")
             .gap_1p5()
@@ -42,46 +66,54 @@ impl Desktop {
             .bg(rgb(p.tint))
             .hover(move |s| s.bg(rgb(p.soft)))
             .child(txt("完成后", 12., p.muted))
-            .child(strong(current.label(), 12.5, color))
+            .child(strong(summary, 12.5, color))
             .child(icon(I::ChevronsUpDown, 13.).text_color(rgb(p.muted)))
-            .tooltip(|w, cx| {
-                gpui_component::tooltip::Tooltip::new("仅手动运行完整队列并成功后执行").build(w, cx)
+            .tooltip(move |w, cx| {
+                gpui_component::tooltip::Tooltip::new(format!(
+                    "手动运行 · {label}\n定时运行 · {scheduled}"
+                ))
+                .build(w, cx)
             })
             .on_click(cx.listener(|ui, _, w, cx| {
                 cx.stop_propagation();
-                let profile = ui.profile().id;
-                let current = ui.profile().after_queue;
-                let weak = cx.weak_entity();
-                let popup = PopupMenu::build(w, cx, |mut menu, _, _| {
-                    menu = menu.min_w(px(186.));
-                    for action in [
-                        AfterQueue::None,
-                        AfterQueue::CloseGame,
-                        AfterQueue::CloseEmulator,
-                        AfterQueue::Sleep,
-                        AfterQueue::Shutdown,
-                    ] {
-                        if action == AfterQueue::Sleep {
-                            menu = menu.separator();
-                        }
-                        let weak = weak.clone();
-                        menu = menu.item(
-                            PopupMenuItem::new(action.label())
-                                .checked(action == current)
-                                .on_click(move |_, w, cx| {
-                                    let _ = weak.update(cx, |ui, cx| {
-                                        if ui.page == Queue && ui.profile().id == profile {
-                                            ui.dispatch(Act::AfterQueue(action), w, cx);
-                                        }
-                                    });
-                                }),
-                        );
-                    }
-                    menu
-                });
-                let position = ui.queue_scroll.bounds().bottom_right() - point(px(16.), px(2.));
-                ui.open_queue_menu(None, position, popup, w, cx);
+                ui.show_completion_menu(w, cx);
             }))
+    }
+
+    fn show_completion_menu(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let profile = self.profile().id;
+        let current = self.profile().after_queue;
+        let weak = cx.weak_entity();
+        let popup = PopupMenu::build(w, cx, |mut menu, _, _| {
+            menu = menu.min_w(px(206.));
+            for action in AfterAction::CHOICES {
+                if action == AfterAction::CloseGame {
+                    menu = menu.separator().label("手动和定时运行 · 可多选");
+                } else if action == AfterAction::Sleep {
+                    menu = menu.separator().label("电源操作 · 定时需单独开启");
+                }
+                let weak = weak.clone();
+                menu = menu.item(
+                    PopupMenuItem::new(action.label())
+                        .checked(current.contains(action))
+                        .on_click(move |_, w, cx| {
+                            let _ = weak.update(cx, |ui, cx| {
+                                if ui.page == Queue && ui.profile().id == profile {
+                                    ui.dispatch(Act::AfterQueue(action), w, cx);
+                                    // PopupMenu dismisses itself on every selection. Refresh
+                                    // the checks in place so another choice needs one click.
+                                    if action != AfterAction::None && ui.notice.is_none() {
+                                        ui.show_completion_menu(w, cx);
+                                    }
+                                }
+                            });
+                        }),
+                );
+            }
+            menu
+        });
+        let position = self.queue_scroll.bounds().bottom_right() - point(px(16.), px(2.));
+        self.open_queue_menu(None, position, popup, w, cx);
     }
 
     pub(super) fn show_task_menu(

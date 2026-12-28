@@ -463,7 +463,7 @@ fn per_profile_book_is_persistent_and_one_off_runs_are_isolated() {
     p.copilot.options = json!({"formation":false,"use_sanity_potion":true,"loop_times":2,
         "user_additional":[{"name":"芬"}],"add_trust":true,"support_unit_name":"山","ignore_requirements":true});
     p.device.launch = "/Applications/example.app".into();
-    p.after_queue = crate::completion::AfterQueue::Shutdown;
+    p.after_queue = crate::completion::AfterAction::Shutdown.into();
     p.notify = true;
     p.back_home = true;
     p.set_push_target(
@@ -482,7 +482,7 @@ fn per_profile_book_is_persistent_and_one_off_runs_are_isolated() {
             && !one.back_home
             && one.device.launch.is_empty()
     );
-    assert_eq!(one.after_queue, crate::completion::AfterQueue::None);
+    assert_eq!(one.after_queue, crate::completion::AfterQueue::NONE);
     let payload = one.params(&one.tasks[0]);
     assert_eq!(payload["use_sanity_potion"], false);
     assert_eq!(payload["loop_times"], 2);

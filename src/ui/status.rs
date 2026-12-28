@@ -223,9 +223,9 @@ impl Desktop {
                     );
                     let mut title = format!("运行「{name}」");
                     let after = profile.after_queue;
-                    if after != crate::completion::AfterQueue::None {
+                    if after != crate::completion::AfterQueue::NONE {
                         title.push_str(" · 完成后");
-                        title.push_str(after.label());
+                        title.push_str(&after.label());
                         if after.power() {
                             title.push('…');
                         }

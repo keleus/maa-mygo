@@ -154,10 +154,16 @@ pub(super) async fn run(
         weak.update(cx, |ui, _| ui.page == Queue && !ui.index.items.is_empty())?,
         "重建后快捷键未生效或未按需加载游戏索引"
     );
+    temporary_launch(weak, reopened, cx)?;
     // Inspect every job synchronously, before a service tick can start it.
     reopened.update(cx, |_, w, cx| {
         weak.update(cx, |ui, cx| -> Result<()> {
-            ui.dispatch(Act::AfterQueue(AfterQueue::Shutdown), w, cx);
+            ui.dispatch(Act::AfterQueue(AfterAction::Shutdown), w, cx);
+            ui.dispatch(Act::AfterQueue(AfterAction::CloseEmulator), w, cx);
+            ensure!(ui.profile().after_queue.label() == "关闭模拟器 → Mac 关机");
+            ui.dispatch(Act::Run(Mode::Queue), w, cx);
+            ensure!(ui.confirm.is_some() && ui.service.waiting.is_empty());
+            ui.dispatch(Act::Dismiss, w, cx);
             ui.dispatch(Act::Select(1), w, cx);
             let tasks = ui.profile().tasks.clone();
             for (act, mode) in [
@@ -171,14 +177,14 @@ pub(super) async fn run(
                     anyhow::bail!("未捕获 {act:?} · {:?}", ui.notice);
                 };
                 ensure!(ui.service.waiting.is_empty() && ui.confirm.is_none());
-                ensure!(actual == mode && job.after_queue == AfterQueue::None);
+                ensure!(actual == mode && job.after_queue == AfterQueue::NONE);
                 match act {
                     Act::Single => ensure!(job.tasks.len() == 1 && job.tasks[0].id == tasks[1].id),
                     Act::FromHere => ensure!(json!(job.tasks) == json!(&tasks[1..])),
                     _ => ensure!(json!(job.tasks) == json!(tasks)),
                 }
             }
-            ensure!(ui.profile().after_queue == AfterQueue::Shutdown);
+            ensure!(ui.profile().after_queue.label() == "关闭模拟器 → Mac 关机");
             Ok(())
         })?
     })??;
@@ -201,7 +207,7 @@ pub(super) async fn run(
         profile.device.adb = fixture.to_string_lossy().into_owned();
         profile.device.address = "fixture".into();
         profile.device.touch = "adb".into();
-        profile.after_queue = AfterQueue::Shutdown;
+        profile.after_queue = AfterAction::Shutdown.into();
         let mut task = Task::new("Custom");
         task.params = json!({"task_names": ["Stop"]});
         profile.tasks.push(task);
@@ -263,7 +269,7 @@ pub(super) async fn run(
             ensure!(!ui.showing_log, "选择任务未返回编辑器");
             let job = ui.service.waiting.front().context("确认后未创建完整队列")?;
             ensure!(
-                matches!(job, Job::Run(p, Mode::Queue) if p.after_queue == AfterQueue::Shutdown
+                matches!(job, Job::Run(p, Mode::Queue) if p.after_queue == AfterAction::Shutdown.into()
                 && p.device.adb == fixture.to_string_lossy() && p.device.address == "fixture"
                 && json!(p.tasks) == json!(ui.profile().tasks))
             );
@@ -294,7 +300,7 @@ pub(super) async fn run(
         weak.update(cx, |ui, _| -> Result<()> {
             ensure!(matches!(
                 ui.service.countdown(),
-                Some((AfterQueue::Shutdown, 1..=30))
+                Some((AfterAction::Shutdown, 1..=30))
             ));
             Ok(())
         })??;
@@ -315,8 +321,8 @@ pub(super) async fn run(
                 ui.service.status
             );
             ui.use_profiles(saved);
-            ui.dispatch(Act::AfterQueue(AfterQueue::None), w, cx);
-            ensure!(ui.profile().after_queue == AfterQueue::None);
+            ui.dispatch(Act::AfterQueue(AfterAction::None), w, cx);
+            ensure!(ui.profile().after_queue == AfterQueue::NONE);
             Ok(())
         })?
     })??;
@@ -415,4 +421,124 @@ pub(super) async fn run(
             Ok(())
         })?
     })?
+}
+
+// Use the actual toolbar button, then inspect and remove every queued job
+// inside the same synchronous UI update, before a worker can be started.
+fn temporary_launch(
+    weak: &WeakEntity<Desktop>,
+    handle: AnyWindowHandle,
+    cx: &mut AsyncApp,
+) -> Result<()> {
+    use temporary::Action::*;
+    let mut test = planning::WindowTest {
+        ui: weak,
+        handle,
+        cx,
+    };
+    let before = test.frame(|ui, _, _| Ok(ui.settings.clone()))?;
+    let disk = std::fs::read(home().join("settings.json"))?;
+    test.click_at(|| {
+        let buttons = row_cells("header-actions")?;
+        ensure!(buttons.len() == 3);
+        Ok(buttons[1].center())
+    })?;
+    test.frame(|ui, w, cx| {
+        let draft = ui.temporary.as_ref().context("工具栏未打开临时启动")?;
+        draft.check_layout()?;
+        draft.set_fight("2", "8", w, cx);
+        ui.dispatch(Act::Temporary(Start), w, cx);
+        ensure!(
+            ui.notice.as_deref().is_some_and(|n| n.contains("临期天数"))
+                && ui.service.waiting.is_empty()
+        );
+        ui.dispatch(Act::Temporary(Clear), w, cx);
+        ui.dispatch(Act::Temporary(Start), w, cx);
+        ensure!(ui.notice.is_some() && ui.service.waiting.is_empty());
+        ui.dispatch(Act::Temporary(Today), w, cx);
+        ui.temporary.as_ref().unwrap().set_fight("2", "1", w, cx);
+        ui.dispatch(Act::Temporary(Extend(1)), w, cx);
+        ui.dispatch(Act::Temporary(StepAt(0)), w, cx);
+        ui.dispatch(Act::Temporary(StepAt(4)), w, cx);
+        ui.dispatch(Act::Temporary(After(AfterAction::CloseEmulator)), w, cx);
+        ui.dispatch(Act::Temporary(After(AfterAction::Shutdown)), w, cx);
+        ui.dispatch(Act::Temporary(Start), w, cx);
+        ensure!(
+            ui.confirm.is_some() && ui.service.waiting.is_empty(),
+            "缺少临时关机确认 · {:?}",
+            ui.notice
+        );
+        Ok(())
+    })?;
+    handle.update(test.cx, |_, w, cx| {
+        w.refresh();
+        w.draw(cx).clear();
+        w.dispatch_keystroke(Keystroke::parse("escape").unwrap(), cx);
+    })?;
+    test.frame(|ui, w, cx| {
+        ensure!(ui.confirm.is_none() && ui.temporary.is_some());
+        ui.dispatch(Act::Temporary(Start), w, cx);
+        ui.dispatch(Act::Confirm, w, cx);
+        let Some(Job::Run(job, Mode::Temporary(saved))) = ui.service.waiting.pop_front() else {
+            anyhow::bail!("未拦截临时队列 · {:?}", ui.notice);
+        };
+        ensure!(saved == AfterQueue::NONE && job.after_queue.label() == "关闭模拟器 → Mac 关机");
+        ensure!(
+            job.timers.is_empty()
+                && job.tasks.len() == 5
+                && job.tasks[0].kind == "Fight"
+                && job.tasks[3].kind == "Mall"
+                && job.tasks.iter().all(|t| t.enabled && t.days == [true; 7])
+        );
+        let fight = &job.tasks[0].params;
+        ensure!(
+            fight["medicine"] == 2
+                && fight["medicine_expire_days"] == 1
+                && fight["times"] == 3
+                && fight["extend_medicine"] == true
+        );
+        ensure!(ui.showing_log && ui.temporary.is_none() && json!(ui.settings) == json!(before));
+        ui.dispatch(Act::RunLog(false), w, cx);
+        ui.dispatch(Act::Temporary(Open), w, cx);
+        ui.dispatch(Act::Temporary(After(AfterAction::Sleep)), w, cx);
+        Ok(())
+    })?;
+    handle.update(test.cx, |_, w, cx| {
+        w.refresh();
+        w.draw(cx).clear();
+        w.dispatch_keystroke(Keystroke::parse("escape").unwrap(), cx);
+    })?;
+    test.frame(|ui, w, cx| {
+        ensure!(
+            ui.temporary.is_none()
+                && ui.service.waiting.is_empty()
+                && json!(ui.settings) == json!(before)
+        );
+        let p = ui.settings.current_mut();
+        p.after_queue = AfterAction::Shutdown.into();
+        let mut stock = Task::new("Stock");
+        stock.enabled = true;
+        stock.params = json!({"medicine":4, "extend_medicine":true, "medicine_expire_days":5,
+            "plans":[{"stage":"1-7","item":"30012","target":3,"medicine":2,"stone":1}]});
+        p.tasks.push(stock);
+        ui.dispatch(Act::Temporary(Open), w, cx);
+        ui.dispatch(Act::Temporary(NoMedicine), w, cx);
+        ui.dispatch(Act::Temporary(After(AfterAction::None)), w, cx);
+        ui.dispatch(Act::Temporary(Start), w, cx);
+        let Some(Job::Run(job, Mode::Temporary(saved))) = ui.service.waiting.pop_front() else {
+            anyhow::bail!("未拦截禁药队列 · {:?}", ui.notice);
+        };
+        ensure!(saved.power() && job.after_queue == AfterQueue::NONE && ui.confirm.is_none());
+        let plan = &job.tasks.last().unwrap().params;
+        ensure!(
+            plan["medicine"] == 0
+                && plan["medicine_expire_days"] == 0
+                && plan["extend_medicine"] == false
+                && plan["plans"][0]["medicine"] == 0
+                && plan["plans"][0]["stone"] == 1
+        );
+        ensure!(std::fs::read(home().join("settings.json"))? == disk);
+        ui.use_profiles(before);
+        Ok(())
+    })
 }

@@ -497,7 +497,18 @@ pub(super) async fn run(
     test.click(Act::Page(Queue))?;
     test.click(Act::ChooseTask)?;
     test.check_columns(960., 620.).await?;
-    let compact = test.frame(|ui, _, _| Ok(ui.queue_scroll.bounds()))?;
+    test.click(Act::Temporary(temporary::Action::Open))?;
+    test.frame(|ui, _, _| {
+        ui.temporary
+            .as_ref()
+            .context("临时启动未打开")?
+            .check_layout()
+    })?;
+    test.stroke("escape")?;
+    let compact = test.frame(|ui, _, _| {
+        ensure!(ui.temporary.is_none() && json!(ui.settings) == json!(initial));
+        Ok(ui.queue_scroll.bounds())
+    })?;
     test.click_at(|| Ok(compact.bottom_right() + point(px(-50.), px(26.))))?;
     test.frame(|ui, _, _| {
         ensure!(
@@ -508,15 +519,36 @@ pub(super) async fn run(
         );
         Ok(())
     })?;
-    test.stroke("down")?;
-    test.stroke("down")?;
-    test.stroke("enter")?;
-    test.frame(|ui, _, _| {
-        ensure!(ui.queue_scroll.bounds() == compact && ui.queue_menu.is_none());
-        ensure!(Settings::load(&home())?.current().after_queue == AfterQueue::CloseGame);
-        Ok(())
-    })?;
-    test.click(Act::AfterQueue(AfterQueue::None))?;
+    // Select several actions without reopening the menu. Power choices
+    // replace one another and clicking a checked action clears only that row.
+    let mut expected = AfterQueue::NONE;
+    for (moves, action) in [
+        (2, AfterAction::CloseGame),
+        (3, AfterAction::CloseEmulator),
+        (5, AfterAction::Shutdown),
+        (4, AfterAction::Sleep),
+        (2, AfterAction::CloseGame),
+        (1, AfterAction::None),
+    ] {
+        for _ in 0..moves {
+            test.stroke("down")?;
+        }
+        test.stroke("enter")?;
+        expected = expected.toggled(action);
+        test.frame(|ui, _, _| {
+            ensure!(ui.queue_scroll.bounds() == compact);
+            ensure!(
+                ui.queue_menu.is_some() == (action != AfterAction::None),
+                "完成后菜单状态不符 · {action:?}"
+            );
+            ensure!(
+                Settings::load(&home())?.current().after_queue == expected,
+                "未保存完成后选项 · {action:?} · {:?}",
+                ui.notice
+            );
+            Ok(())
+        })?;
+    }
     test.check_task_details().await?;
     test.check_columns(1160., 774.).await?;
     test.click(Act::ChooseTask)?;
@@ -727,6 +759,31 @@ pub(super) async fn run(
     test.click(Act::Edit(Edit::Toggle("facility", json!("Trade"))))?;
     test.click(Act::Toggle(1))?;
     test.click(Act::Toggle(0))?;
+    test.click(Act::AfterQueue(AfterAction::CloseEmulator))?;
+    test.click(Act::AfterQueue(AfterAction::Shutdown))?;
+    test.click(Act::Page(Timers))?;
+    test.click(Act::Flag("scheduled-power", true))?;
+    test.frame(|ui, _, _| {
+        ensure!(
+            ui.confirm.is_some()
+                && ui.profile().scheduled_after() == AfterAction::CloseEmulator.into()
+        );
+        Ok(())
+    })?;
+    test.stroke("escape")?;
+    ensure!(!Settings::load(&home())?.current().scheduled_power);
+    test.click(Act::Flag("scheduled-power", true))?;
+    test.click(Act::Confirm)?;
+    ensure!(
+        Settings::load(&home())?
+            .current()
+            .scheduled_after()
+            .contains(AfterAction::Shutdown)
+    );
+    test.click(Act::Page(Queue))?;
+    test.click(Act::AfterQueue(AfterAction::Sleep))?;
+    ensure!(!Settings::load(&home())?.current().scheduled_power);
+    test.click(Act::AfterQueue(AfterAction::None))?;
     test.click(Act::Page(Timers))?;
     for _ in 0..3 {
         test.click(Act::Timer)?;

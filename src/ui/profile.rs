@@ -98,6 +98,7 @@ impl Desktop {
 
     pub(super) fn use_profiles(&mut self, next: Settings) {
         self.confirm = None;
+        self.temporary = None;
         self.queue_menu = None;
         self.settings = next;
         self.battle = Default::default();

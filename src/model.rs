@@ -480,6 +480,9 @@ pub struct Profile {
     pub back_home: bool,
     #[serde(default)]
     pub after_queue: AfterQueue,
+    /// Existing power choices were confirmed per manual run only.
+    #[serde(default)]
+    pub scheduled_power: bool,
     #[serde(default)]
     pub run_limit_minutes: u32,
     #[serde(default)]
@@ -523,7 +526,8 @@ impl Profile {
             notify: false,
             push: BTreeMap::new(),
             back_home: false,
-            after_queue: AfterQueue::None,
+            after_queue: AfterQueue::NONE,
+            scheduled_power: false,
             run_limit_minutes: 0,
             scheduled_start: ScheduledStart::Queue,
             reminder_minutes: 0,
@@ -548,6 +552,7 @@ impl Profile {
         let mut copy = self.clone().without_push();
         copy.id = Uuid::new_v4();
         copy.name = name;
+        copy.scheduled_power = false;
         let mut ids = HashMap::new();
         for task in &mut copy.tasks {
             let old = task.id;
@@ -577,6 +582,16 @@ impl Profile {
             }
         }
     }
+    pub fn scheduled_after(&self) -> AfterQueue {
+        if !self.scheduled_power
+            && let Some(power) = self.after_queue.power_action()
+        {
+            self.after_queue.toggled(power)
+        } else {
+            self.after_queue
+        }
+    }
+
     pub fn has_tasks_for(&self, timer: &Timer) -> bool {
         self.tasks.iter().any(|task| timer.includes(task))
     }

@@ -42,9 +42,13 @@ static STOP: AtomicBool = AtomicBool::new(false);
 
 #[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq)]
 pub enum Mode {
-    /// An explicitly started, complete task list. Only this entry point may
-    /// use the profile's completion action.
+    /// Manual queue with the saved settings.
     Queue,
+    /// One or more timers claimed for the same profile and minute.
+    Scheduled,
+    /// Manual one-off queue. Keep the saved completion choice for the
+    /// service's change check, separate from the requested actions.
+    Temporary(AfterQueue),
     Rest(usize),
     /// An explicit run on the standalone Copilot screen.
     Battle,
@@ -57,8 +61,28 @@ pub enum Mode {
     Probe,
 }
 impl Mode {
+    pub fn uses_completion(self) -> bool {
+        matches!(self, Self::Queue | Self::Temporary(_) | Self::Scheduled)
+    }
+
+    pub fn completion(self, profile: &Profile) -> AfterQueue {
+        match self {
+            Self::Queue | Self::Temporary(_) => profile.after_queue,
+            Self::Scheduled => profile.scheduled_after(),
+            _ => AfterQueue::NONE,
+        }
+    }
+
+    pub fn reports_result(self) -> bool {
+        self.uses_completion() || self == Self::Run
+    }
+
+    pub fn runs_queue(self) -> bool {
+        self.reports_result() || matches!(self, Self::Rest(_))
+    }
+
     pub fn runs_tasks(self) -> bool {
-        matches!(self, Self::Run | Self::Queue | Self::Battle | Self::Rest(_))
+        self.runs_queue() || self == Self::Battle
     }
 }
 
@@ -578,11 +602,7 @@ pub fn process(req: Request) -> Result<()> {
         profile: mut p,
         mode,
     } = req;
-    let after = if mode == Mode::Queue {
-        p.after_queue
-    } else {
-        AfterQueue::None
-    };
+    let after = mode.completion(&p);
     let original_mode = mode;
     let track_copilot = mode == Mode::Battle && p.copilot.multi;
     let battle_verify = mode == Mode::BattleVerify;
@@ -703,7 +723,7 @@ pub fn process(req: Request) -> Result<()> {
             pending = false;
             core.append(&p, task)?;
             let result = core.execute(&p)?;
-            if after == AfterQueue::None && !tasks.iter().any(|t| t.kind == "CloseDown") {
+            if after == AfterQueue::NONE && !tasks.iter().any(|t| t.kind == "CloseDown") {
                 core.plan_rest(&runtime, &p, task, result.dorms, false)?;
             } else {
                 log("智能休息 · 队列设置了关闭或电源操作，跳过后续轮换");
@@ -838,22 +858,22 @@ pub fn process(req: Request) -> Result<()> {
         // Calendar, inventory and daily-limit filters can leave a successful
         // run with no device work. Never turn that into a host action.
         if let Some(last) = core.last_device_task.get() {
-            if after == AfterQueue::CloseGame && last != "CloseDown" {
+            if after.close_game && last != "CloseDown" {
                 log("队列完成 · 关闭明日方舟");
                 core.append(&p, &Task::new("CloseDown"))?;
                 core.execute(&p).context("队列已完成，关闭明日方舟失败")?;
             } else if p.back_home
                 && last != "CloseDown"
-                && after != AfterQueue::CloseEmulator
+                && !after.close_emulator
                 && unsafe { (core.api.AsstBackToHome)(core.handle) } == 0
             {
                 log("返回主页未成功");
             }
-            if after.on_host() {
+            if after.host_action().is_some() {
                 ensure!(!stopped(), "已停止");
                 println!("{QUEUE_COMPLETED}");
             }
-        } else if after != AfterQueue::None {
+        } else if after != AfterQueue::NONE {
             log("未执行设备任务，跳过完成后动作");
         }
     } else if battle_verify {

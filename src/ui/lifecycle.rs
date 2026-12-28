@@ -248,6 +248,7 @@ impl Desktop {
                     || ui.dragging.is_some()
                     || ui.shift_editor.is_some()
                     || ui.profile_draft.is_some()
+                    || ui.temporary.is_some()
                     || ui.timer_tasks.is_some();
                 let counting_down = ui.service.countdown().is_some();
                 let changed = ui.service.tick(&mut ui.settings, editing);

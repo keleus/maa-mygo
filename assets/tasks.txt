@@ -126,7 +126,7 @@ collectible_mode_core_char_list|准备局干员|array
 blackflow_start_utopia|凹第一层实托邦|bool
 blackflow_start_reward_priority|开局奖励顺序|strings
 find_playTime_target|常乐节点目标|int
-@CloseDown|关闭游戏|结束当前客户端|{}
+@CloseDown|关闭游戏|按队列顺序关闭，定时也生效|{}
 @SwitchTheme|更换主题|随机切换主界面主题|{"themes":["夜间"]}
 themes|主题列表|strings|如 夜间,银凇
 @Copilot|自动战斗|载入本地作业或作业列表|{"loop_times":1,"formation":false,"use_sanity_potion":false}

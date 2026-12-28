@@ -1,6 +1,6 @@
 //! A single queue arbitrates manual runs, schedules and runtime maintenance.
 use crate::{
-    completion::{AfterQueue, GRACE_SECONDS},
+    completion::{AfterAction, AfterQueue, GRACE_SECONDS},
     engine::{COPILOT_COMPLETED, COPILOT_CURRENT, Mode, QUEUE_COMPLETED, Request},
     model::{Profile, ScheduledStart, Settings, home},
     push, rest,
@@ -30,8 +30,17 @@ pub enum Job {
 impl Job {
     pub fn title(&self) -> String {
         match self {
-            Self::Run(p, Mode::Queue) if p.after_queue != AfterQueue::None => {
-                format!("{} · 执行队列 · 完成后{}", p.name, p.after_queue.label())
+            Self::Run(p, mode) if mode.uses_completion() => {
+                let title = match mode {
+                    Mode::Scheduled => "定时运行",
+                    Mode::Temporary(_) => "临时启动",
+                    _ => "执行队列",
+                };
+                let mut text = format!("{} · {title}", p.name);
+                if p.after_queue != AfterQueue::NONE {
+                    text.push_str(&format!(" · 完成后{}", p.after_queue.label()));
+                }
+                text
             }
             Self::Run(p, m) => format!(
                 "{} · {}",
@@ -61,6 +70,7 @@ impl Job {
 }
 enum Message {
     Info(String),
+    EmulatorClosed(String, AfterAction),
     Rest(rest::Plan),
     CopilotCompleted(usize),
     CopilotCurrent(Option<usize>),
@@ -132,7 +142,7 @@ pub struct Service {
     pub client: update::client::State,
     pub revisits: Vec<rest::Revisit>,
     planned: Option<rest::Revisit>,
-    pending: Option<(AfterQueue, Instant)>,
+    pending: Option<(AfterAction, Instant)>,
     stop: Arc<AtomicBool>,
     rx: Receiver<Message>,
     tx: Sender<Message>,
@@ -211,10 +221,7 @@ impl Service {
     }
     fn job_log(&mut self, text: impl Into<String>) {
         self.log(text);
-        if matches!(
-            self.active,
-            Some(Job::Run(_, Mode::Run | Mode::Queue | Mode::Rest(_)))
-        ) {
+        if matches!(self.active, Some(Job::Run(_, mode)) if mode.runs_queue()) {
             self.run_logs.push_front(self.logs[0].clone());
             self.run_logs.truncate(500);
         }
@@ -241,14 +248,11 @@ impl Service {
             if mode.runs_tasks() || matches!(mode, Mode::Verify | Mode::BattleVerify) {
                 p.check_run()?;
             }
-            if !mode.runs_tasks() || mode == Mode::Battle {
+            if !mode.reports_result() {
                 p.push.clear();
             }
-            if mode == Mode::Queue {
-                p.after_queue.check(&p.device)?;
-            } else {
-                p.after_queue = AfterQueue::None;
-            }
+            p.after_queue = mode.completion(p);
+            p.after_queue.check(&p.device)?;
             if mode == Mode::LaunchGame {
                 p.device.validate()?;
                 ensure!(p.device.bluestacks(), "请先开启蓝叠 Desktop 自动启动");
@@ -297,7 +301,7 @@ impl Service {
                     continue;
                 }
             }
-            if let Err(e) = self.enqueue(Job::Run(Box::new(p), Mode::Run)) {
+            if let Err(e) = self.enqueue(Job::Run(Box::new(p), Mode::Scheduled)) {
                 self.fail(format!("定时启动失败 · {e:#}"));
                 continue;
             }
@@ -342,7 +346,7 @@ impl Service {
         let runtime = self.installed.active.clone();
         self.stop = Arc::default();
         let stop = self.stop.clone();
-        if matches!(job, Job::Run(_, Mode::Run | Mode::Queue | Mode::Rest(_))) {
+        if matches!(job, Job::Run(_, mode) if mode.runs_queue()) {
             self.run_logs.clear();
             self.run_title = job.title();
             self.run_number += 1;
@@ -376,7 +380,7 @@ impl Service {
             let _ = tx.send(Message::End(result));
         });
     }
-    pub fn countdown(&self) -> Option<(AfterQueue, u64)> {
+    pub fn countdown(&self) -> Option<(AfterAction, u64)> {
         let (action, deadline) = self.pending?;
         (action.power() && !self.stop.load(Ordering::Relaxed)).then(|| {
             let remaining = deadline.saturating_duration_since(Instant::now());
@@ -384,28 +388,39 @@ impl Service {
         })
     }
 
+    fn prepare_action(&mut self, text: String, action: AfterAction) {
+        let grace = if action.power() { GRACE_SECONDS } else { 0 };
+        self.pending = Some((action, Instant::now() + Duration::from_secs(grace)));
+        self.job_log(format!("{text}，准备{}", action.label()));
+    }
+
     fn finish_queue(&mut self, settings: &Settings, editing: bool) {
         let Some((action, deadline)) = self.pending else {
             return;
         };
-        let Some(Job::Run(profile, Mode::Queue)) = self.active.as_ref() else {
+        let Some(Job::Run(profile, mode @ (Mode::Queue | Mode::Temporary(_) | Mode::Scheduled))) =
+            self.active.as_ref()
+        else {
             self.pending = None;
             return;
         };
-        let reason =
-            if self.stop.load(Ordering::Relaxed) {
-                Some("用户已取消")
-            } else if !self.waiting.is_empty() {
-                Some("还有任务等待运行")
-            } else if action.power() && editing {
-                Some("有未保存的编辑或待确认操作")
-            } else if !settings.profiles.iter().any(|p| {
-                p.id == profile.id && p.after_queue == action && p.device == profile.device
-            }) {
-                Some("配置已更改")
-            } else {
-                None
-            };
+        let saved_after = match mode {
+            Mode::Temporary(saved) => *saved,
+            _ => profile.after_queue,
+        };
+        let reason = if self.stop.load(Ordering::Relaxed) {
+            Some("用户已取消")
+        } else if !self.waiting.is_empty() {
+            Some("还有任务等待运行")
+        } else if action.power() && editing {
+            Some("有未保存的编辑或待确认操作")
+        } else if !settings.profiles.iter().any(|p| {
+            p.id == profile.id && mode.completion(p) == saved_after && p.device == profile.device
+        }) {
+            Some("配置已更改")
+        } else {
+            None
+        };
         if let Some(reason) = reason {
             self.pending = None;
             let text = format!(
@@ -421,13 +436,28 @@ impl Service {
         }
         self.pending = None;
         let (name, device) = (profile.name.clone(), profile.device.clone());
+        let next = if action == AfterAction::CloseEmulator {
+            profile.after_queue.power_action()
+        } else {
+            None
+        };
+        // For unattended runs the final log entry must distinguish an accepted
+        // quit request from a confirmed exit.
+        let wait_for_exit = next.is_some() || *mode == Mode::Scheduled;
         let (tx, stop) = (self.tx.clone(), self.stop.clone());
         thread::spawn(move || {
-            let result = std::panic::catch_unwind(|| action.perform(&device, &stop))
+            let result = std::panic::catch_unwind(|| action.perform(&device, &stop, wait_for_exit))
                 .unwrap_or_else(|_| Err(anyhow::anyhow!("完成后操作异常退出")))
-                .with_context(|| format!("{name} · 队列已完成，{}失败", action.label()))
-                .map(|message| Finished::Done(format!("{name} · {message}")));
-            let _ = tx.send(Message::End(result));
+                .with_context(|| format!("{name} · 队列已完成，{}失败", action.label()));
+            let message = match (result, next) {
+                (Ok(text), Some(power)) => {
+                    Message::EmulatorClosed(format!("{name} · {text}"), power)
+                }
+                (result, _) => {
+                    Message::End(result.map(|text| Finished::Done(format!("{name} · {text}"))))
+                }
+            };
+            let _ = tx.send(message);
         });
     }
 
@@ -479,10 +509,16 @@ impl Service {
                     self.record(text);
                 }
                 Message::Rest(plan) => {
-                    if let Some(Job::Run(p, Mode::Run | Mode::Queue | Mode::Rest(_))) = &self.active
+                    if let Some(Job::Run(p, mode)) = &self.active
+                        && mode.runs_queue()
                     {
                         self.planned = rest::Revisit::new(p, plan);
                     }
+                }
+                Message::EmulatorClosed(text, power) => {
+                    // Recheck the full profile, queued work and cancellation in
+                    // finish_queue before showing or completing the countdown.
+                    self.prepare_action(text, power);
                 }
                 Message::Info(m) => {
                     self.transfer = None;
@@ -503,14 +539,15 @@ impl Service {
                         && matches!(r, Ok(Finished::Done(_)))
                         && !self.stop.load(Ordering::Relaxed)
                         && let Some(Job::Run(p, _)) = &self.active
-                        && p.after_queue == AfterQueue::None
+                        && p.after_queue == AfterQueue::NONE
                         && !p.tasks.iter().any(|t| t.enabled && t.kind == "CloseDown")
                         && revisit.source(settings, chrono::Utc::now()).is_some()
                     {
                         self.revisits.push(revisit);
                         self.revisits.sort_by_key(|v| v.plan.at);
                     }
-                    if let Some(Job::Run(profile, Mode::Run | Mode::Queue)) = &mut self.active
+                    if let Some(Job::Run(profile, mode)) = &mut self.active
+                        && mode.reports_result()
                         && !profile.push.is_empty()
                     {
                         let tx = self.tx.clone();
@@ -529,17 +566,10 @@ impl Service {
                         profile.push.clear();
                     }
                     if matches!(r, Ok(Finished::HostAction))
-                        && let Some(Job::Run(profile, Mode::Queue)) = &self.active
-                        && profile.after_queue.on_host()
+                        && let Some(Job::Run(profile, mode)) = &self.active
+                        && let Some(action) = mode.completion(profile).host_action()
                     {
-                        let action = profile.after_queue;
-                        let grace = if action.power() { GRACE_SECONDS } else { 0 };
-                        self.pending = Some((action, Instant::now() + Duration::from_secs(grace)));
-                        self.job_log(format!(
-                            "{} · 队列已完成，准备{}",
-                            profile.name,
-                            action.label()
-                        ));
+                        self.prepare_action(format!("{} · 队列已完成", profile.name), action);
                         continue;
                     }
                     let failed = matches!(r, Err(_) | Ok(Finished::HostAction));
@@ -594,7 +624,8 @@ impl Service {
                             self.verification = Some(result);
                         }
                     }
-                    if let Some(Job::Run(p, Mode::Run | Mode::Queue)) = job
+                    if let Some(Job::Run(p, mode)) = job
+                        && mode.reports_result()
                         && p.notify
                     {
                         notify(&self.status);
@@ -766,7 +797,7 @@ fn execute(
     }
     ensure!(cancel.is_none(), "连接或验证超时");
     ensure!(status.success(), "{} · {} {}", req.profile.name, status, e);
-    if completed && req.mode == Mode::Queue && req.profile.after_queue.on_host() {
+    if completed && req.mode.completion(&req.profile).host_action().is_some() {
         return Ok(Finished::HostAction);
     }
     Ok(Finished::Done(format!(
@@ -790,7 +821,7 @@ pub fn check_conflicts() -> Result<()> {
     let scheduled = |name: &str, policy| {
         let mut p = Profile::new(name);
         p.scheduled_start = policy;
-        p.after_queue = AfterQueue::Shutdown;
+        p.after_queue = AfterAction::Shutdown.into();
         p
     };
     q.dispatch_scheduled(vec![
@@ -799,7 +830,7 @@ pub fn check_conflicts() -> Result<()> {
     ]);
     ensure!(q.waiting.len() == 1);
     ensure!(
-        matches!(q.waiting.front(), Some(Job::Run(p, Mode::Run)) if p.after_queue == AfterQueue::None)
+        matches!(q.waiting.front(), Some(Job::Run(p, Mode::Scheduled)) if p.after_queue == AfterQueue::NONE)
     );
     ensure!(!q.stop.load(Ordering::Relaxed));
     let mut invalid = scheduled("invalid", ScheduledStart::Interrupt);
@@ -813,7 +844,7 @@ pub fn check_conflicts() -> Result<()> {
     ensure!(q.stop.load(Ordering::Relaxed));
     ensure!(
         q.waiting.iter().map(Job::title).collect::<Vec<_>>()
-            == ["A · 执行任务", "B · 执行任务", "normal · 执行任务"]
+            == ["A · 定时运行", "B · 定时运行", "normal · 定时运行"]
     );
     let mut up = Service::new()?;
     up.active = Some(Job::Update(Action::Resource, Channel::Stable));
@@ -853,12 +884,100 @@ mod tests {
 mod completion_tests {
     use super::*;
 
-    fn fixture(mode: Mode, action: AfterQueue) -> (Service, Settings) {
+    fn fixture(mode: Mode, action: impl Into<AfterQueue>) -> (Service, Settings) {
         let mut settings = Settings::default();
-        settings.current_mut().after_queue = action;
+        settings.current_mut().after_queue = action.into();
         let mut queue = Service::new().unwrap();
         queue.active = Some(Job::Run(Box::new(settings.current().clone()), mode));
         (queue, settings)
+    }
+
+    #[test]
+    fn scheduled_subset_closes_emulator_once_without_inheriting_manual_shutdown() {
+        use chrono::TimeZone;
+        let mut settings = Settings::default();
+        let profile = settings.current_mut();
+        profile.after_queue =
+            AfterQueue::from(AfterAction::CloseEmulator).toggled(AfterAction::Shutdown);
+        let mut timer = crate::model::Timer::new("15:00");
+        timer.enabled = true;
+        timer.once = true;
+        timer.task_ids = Some([profile.tasks[0].id, profile.tasks[3].id].into());
+        profile.timers = vec![timer.clone(), timer];
+        let now = Local.with_ymd_and_hms(2026, 12, 28, 15, 0, 0).unwrap();
+        let mut q = Service::new().unwrap();
+        q.installed.active.core = "fixture".into();
+        let root = q.installed.active.root();
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("libMaaCore.dylib"), []).unwrap();
+        q.dispatch_scheduled(settings.claim(now, &home()).unwrap());
+        assert_eq!(q.waiting.len(), 1);
+        assert!(settings.current().after_queue.power());
+        assert!(settings.current().timers.iter().all(|t| !t.enabled));
+        assert!(q.status.contains("定时运行 · 完成后关闭模拟器") && !q.status.contains("关机"));
+        // Simulate worker success without launching any device tasks.
+        q.active = q.waiting.pop_front();
+        let Some(Job::Run(p, Mode::Scheduled)) = &q.active else {
+            panic!("定时未入队")
+        };
+        assert_eq!(
+            p.tasks.iter().map(|t| t.kind.as_str()).collect::<Vec<_>>(),
+            ["StartUp", "Infrast"]
+        );
+        assert_eq!(p.after_queue, AfterAction::CloseEmulator.into());
+        q.tx.send(Message::End(Ok(Finished::HostAction))).unwrap();
+        q.tick(&mut settings, false);
+        let done = q.rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert!(
+            matches!(&done, Message::End(Ok(Finished::Done(s))) if s.contains("测试已拦截 · 关闭模拟器"))
+        );
+        q.tx.send(done).unwrap();
+        q.tick(&mut settings, false);
+        assert!(q.active.is_none() && q.countdown().is_none() && q.rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn scheduled_power_requires_consent_and_rechecks_it_during_countdown() {
+        for power in [AfterAction::Sleep, AfterAction::Shutdown] {
+            let (mut q, mut s) = fixture(Mode::Scheduled, power);
+            assert_eq!(s.current().scheduled_after(), AfterQueue::NONE);
+            s.current_mut().scheduled_power = true;
+            assert!(!s.current().duplicate("副本".into()).scheduled_power);
+            q.active = Some(Job::Run(Box::new(s.current().clone()), Mode::Scheduled));
+            q.tx.send(Message::End(Ok(Finished::HostAction))).unwrap();
+            q.tick(&mut s, false);
+            assert!(matches!(q.countdown(), Some((a, 1..=GRACE_SECONDS)) if a == power));
+            s.current_mut().scheduled_power = false;
+            q.tick(&mut s, false);
+            q.tick(&mut s, false);
+            assert!(
+                q.active.is_none() && q.countdown().is_none() && q.status.contains("配置已更改")
+            );
+        }
+    }
+
+    #[test]
+    fn queued_work_or_profile_changes_skip_unattended_emulator_exit() {
+        for case in ["waiting", "device", "setting", "stopped"] {
+            let (mut q, mut s) = fixture(Mode::Scheduled, AfterAction::CloseEmulator);
+            match case {
+                "waiting" => q
+                    .waiting
+                    .push_back(Job::Run(Box::new(Profile::new("later")), Mode::Run)),
+                "device" => s.current_mut().device.address = "emulator-5554".into(),
+                "setting" => s.current_mut().after_queue = AfterQueue::NONE,
+                "stopped" => q.cancel(),
+                _ => unreachable!(),
+            }
+            q.tx.send(Message::End(Ok(Finished::HostAction))).unwrap();
+            q.tick(&mut s, false);
+            q.waiting.clear();
+            q.tick(&mut s, false);
+            assert!(
+                q.active.is_none() && q.status.contains("跳过关闭模拟器"),
+                "{case}"
+            );
+        }
     }
 
     #[test]
@@ -872,7 +991,7 @@ mod completion_tests {
             Mode::LaunchGame,
             Mode::Probe,
         ] {
-            let (mut q, mut s) = fixture(mode, AfterQueue::Shutdown);
+            let (mut q, mut s) = fixture(mode, AfterAction::Shutdown);
             q.tx.send(Message::End(Ok(Finished::HostAction))).unwrap();
             q.tick(&mut s, false);
             assert!(q.pending.is_none() && q.active.is_none());
@@ -881,12 +1000,12 @@ mod completion_tests {
             Err(anyhow::anyhow!("失败")),
             Ok(Finished::Done("无可执行任务".into())),
         ] {
-            let (mut q, mut s) = fixture(Mode::Queue, AfterQueue::Shutdown);
+            let (mut q, mut s) = fixture(Mode::Queue, AfterAction::Shutdown);
             q.tx.send(Message::End(result)).unwrap();
             q.tick(&mut s, false);
             assert!(q.pending.is_none() && q.active.is_none());
         }
-        for action in [AfterQueue::Shutdown, AfterQueue::Sleep] {
+        for action in [AfterAction::Shutdown, AfterAction::Sleep] {
             let (mut q, mut s) = fixture(Mode::Queue, action);
             q.tx.send(Message::End(Ok(Finished::HostAction))).unwrap();
             q.tick(&mut s, false);
@@ -903,13 +1022,13 @@ mod completion_tests {
     #[test]
     fn another_job_a_draft_or_a_changed_profile_cancels_power() {
         for case in ["waiting", "editing", "device", "setting", "stopped"] {
-            let (mut q, mut s) = fixture(Mode::Queue, AfterQueue::Shutdown);
+            let (mut q, mut s) = fixture(Mode::Queue, AfterAction::Shutdown);
             match case {
                 "waiting" => q
                     .waiting
                     .push_back(Job::Run(Box::new(Profile::new("later")), Mode::Run)),
                 "device" => s.current_mut().device.address = "emulator-5554".into(),
-                "setting" => s.current_mut().after_queue = AfterQueue::None,
+                "setting" => s.current_mut().after_queue = AfterQueue::NONE,
                 "stopped" => q.cancel(),
                 _ => (),
             }
@@ -928,11 +1047,83 @@ mod completion_tests {
     }
 
     #[test]
+    fn emulator_finishes_before_power_and_can_still_be_cancelled() {
+        for (power, changed) in [
+            (AfterAction::Shutdown, false),
+            (AfterAction::Sleep, false),
+            (AfterAction::Shutdown, true),
+        ] {
+            let actions = AfterQueue::from(power).toggled(AfterAction::CloseEmulator);
+            let (mut q, mut s) = fixture(Mode::Queue, actions);
+            q.tx.send(Message::End(Ok(Finished::HostAction))).unwrap();
+            q.tick(&mut s, false);
+            assert!(q.countdown().is_none());
+            let closed = q.rx.recv_timeout(Duration::from_secs(3)).unwrap();
+            assert!(matches!(&closed, Message::EmulatorClosed(text, a)
+                if text.contains("测试已拦截 · 关闭模拟器") && *a == power));
+            q.tx.send(closed).unwrap();
+            q.tick(&mut s, false);
+            assert!(matches!(q.countdown(), Some((action, 1..=GRACE_SECONDS)) if action == power));
+            if changed {
+                // Removing only the emulator action invalidates the original plan.
+                s.current_mut().after_queue = power.into();
+                q.tick(&mut s, false);
+                q.tick(&mut s, false);
+                assert!(q.status.contains("配置已更改"));
+            } else {
+                q.pending.as_mut().unwrap().1 = Instant::now();
+                q.tick(&mut s, false);
+                let done = q.rx.recv_timeout(Duration::from_secs(3)).unwrap();
+                q.tx.send(done).unwrap();
+                q.tick(&mut s, false);
+                assert!(
+                    q.status
+                        .contains(&format!("测试已拦截 · {}", power.label()))
+                );
+            }
+            assert!(q.countdown().is_none() && q.active.is_none() && !q.error);
+        }
+    }
+
+    #[test]
+    fn temporary_power_checks_the_saved_baseline_but_runs_the_override() {
+        let saved = AfterQueue::from(AfterAction::CloseGame);
+        let (mut q, mut s) = fixture(Mode::Temporary(saved), AfterAction::Sleep);
+        s.current_mut().after_queue = saved;
+        q.tx.send(Message::End(Ok(Finished::HostAction))).unwrap();
+        q.tick(&mut s, false);
+        assert!(matches!(
+            q.countdown(),
+            Some((AfterAction::Sleep, 1..=GRACE_SECONDS))
+        ));
+        assert!(q.active.as_ref().unwrap().title().contains("临时启动"));
+        s.current_mut().after_queue = AfterAction::Sleep.into();
+        q.tick(&mut s, false);
+        q.tick(&mut s, false);
+        assert!(q.status.contains("配置已更改") && q.active.is_none() && q.countdown().is_none());
+    }
+
+    #[test]
+    fn failed_emulator_close_never_starts_power() {
+        let actions = AfterQueue::from(AfterAction::Shutdown).toggled(AfterAction::CloseEmulator);
+        let (mut q, mut s) = fixture(Mode::Queue, actions);
+        s.current_mut().device.address = "remote".into();
+        q.active = Some(Job::Run(Box::new(s.current().clone()), Mode::Queue));
+        q.tx.send(Message::End(Ok(Finished::HostAction))).unwrap();
+        q.tick(&mut s, false);
+        let failed = q.rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert!(matches!(failed, Message::End(Err(_))));
+        q.tx.send(failed).unwrap();
+        q.tick(&mut s, false);
+        assert!(q.error && q.active.is_none() && q.countdown().is_none());
+    }
+
+    #[test]
     fn deadline_performs_the_selected_action_once_in_test_mode() {
         for action in [
-            AfterQueue::CloseEmulator,
-            AfterQueue::Shutdown,
-            AfterQueue::Sleep,
+            AfterAction::CloseEmulator,
+            AfterAction::Shutdown,
+            AfterAction::Sleep,
         ] {
             let (mut q, s) = fixture(Mode::Queue, action);
             q.pending = Some((action, Instant::now()));
@@ -999,6 +1190,7 @@ mod push_tests {
     fn reports_only_a_summary_for_success_failure_and_stop() {
         for (mode, status) in [
             (Mode::Queue, "success"),
+            (Mode::Scheduled, "success"),
             (Mode::Run, "failed"),
             (Mode::Run, "stopped"),
         ] {
@@ -1026,7 +1218,7 @@ mod push_tests {
     fn send_once_before_power_countdown_even_if_later_cancelled() {
         let (base, received) = endpoint(204, "");
         let (mut service, mut s) = fixture(Mode::Queue, &base);
-        s.current_mut().after_queue = AfterQueue::Sleep;
+        s.current_mut().after_queue = AfterAction::Sleep.into();
         service.active = Some(Job::Run(Box::new(s.current().clone()), Mode::Queue));
         service
             .tx
@@ -1278,7 +1470,7 @@ mod rest_tests {
             if matches!(outcome, Ok(Finished::Done(_)))
                 && let Some(Job::Run(p, _)) = &mut q.active
             {
-                p.after_queue = AfterQueue::CloseGame;
+                p.after_queue = AfterAction::CloseGame.into();
             }
             q.tx.send(Message::Rest(plan)).unwrap();
             q.tx.send(Message::End(outcome)).unwrap();
