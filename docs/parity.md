@@ -26,9 +26,9 @@
 
 - 设置招募上限后，客户端复用 MaaCore 进入公开招募页时的画面，用 macOS Vision 在本机识别四个招募位。只对不确定的位置调用核心复核。读图失败、未认出页面标题或识别超过 1 秒时，改由核心检查全部位置。复核后仍不确定的位置按占用计算。不限上限或仅识别标签时跳过这一步。
 - [公招计算器](images/calc.png)使用当前区服资源，本地枚举最多三个标签的组合。核心 v6.23.5 仍未执行独立的加急次数上限，常规界面只提供是否启用加急。
-- [基建设施](images/rooms.png)与[排班方案](images/schedule.png)使用独立设置页。内置排班表使用相对资源标识，换核心版本时重新解析。[编辑时段](../README.md#调整排班时段)支持逐项修改、锁定间隔和全表跨日偏移。选择本地 JSON 后会立即导入数据目录的 `custom_infrast/`，选班和编辑都使用副本。旧配置可点「导入当前表」。编辑内置表时，保存会切换到独立副本。开启顺序轮换后，以配置、排班文件和起始班次记录进度。
+- [基建设施](images/rooms.png)与[排班方案](images/schedule.png)使用独立设置页。内置排班表使用相对资源标识，换核心版本时重新解析。[编辑时段](guide.md#调整排班时段)支持逐项修改、锁定间隔和全表跨日偏移。选择本地 JSON 后会立即导入数据目录的 `custom_infrast/`，选班和编辑都使用副本。旧配置可点「导入当前表」。编辑内置表时，保存会切换到独立副本。开启顺序轮换后，以配置、排班文件和起始班次记录进度。
 - [集成战略](images/theme.png)按主题过滤模式、难度和分队。黑流快速飞三层只覆盖执行副本中的阵容，关闭后仍可使用原来的开局设置。
-- [队列中的作业卡](images/battle.png)和[干员养成](images/plan.png)支持列表编辑。独立作业页的用法见[自动战斗](../README.md#自动战斗)。
+- [队列中的作业卡](images/battle.png)和[干员养成](images/plan.png)支持列表编辑。独立作业页的用法见[自动战斗](guide.md#自动战斗)。
 
 ## Windows 自动战斗与保全派驻
 
@@ -51,7 +51,7 @@
 
 [Windows 日报采集](https://github.com/MaaAssistantArknights/MaaAssistantArknights/blob/v6.23.5/src/MaaWpfGui/Helper/DailyReportCollector.cs)只跟踪 `Fight`。MaaMac 区分本轮倍率 `cur_times`、开局预估的 `series` 和已含倍率的 `sanity_cost`。结算后保存当前关的累计掉落 `stats`，没有累计值时用本轮 `drops` 增量。切关或跨游戏日开始下一轮时分开记，跨日连刷会扣掉上一天的累计基数。药和源石计入后续结算，停止时保留未结算的已知消耗。没有结束时间的记录不推算时长。
 
-[作战日报](../README.md#作战日报)采用与 [Windows 日文件](https://github.com/MaaAssistantArknights/MaaAssistantArknights/blob/v6.23.5/src/MaaWpfGui/Helper/DailyReportStore.cs)兼容的 v1 字段，每套配置各存一份。可查看[单日明细](images/combat-daily.png)、[跨日图表和材料汇总](images/combat-month.png)与[全年热力图](images/combat-year.png)。热力图按当年非零值的四分位数分档，点日期可进入当天。截图使用模拟数据。所有历史默认保留，未迁移 Windows 的自动裁剪。
+[作战日报](guide.md#作战日报)采用与 [Windows 日文件](https://github.com/MaaAssistantArknights/MaaAssistantArknights/blob/v6.23.5/src/MaaWpfGui/Helper/DailyReportStore.cs)兼容的 v1 字段，每套配置各存一份。可查看[单日明细](images/combat-daily.png)、[跨日图表和材料汇总](images/combat-month.png)与[全年热力图](images/combat-year.png)。热力图按当年非零值的四分位数分档，点日期可进入当天。截图使用模拟数据。所有历史默认保留，未迁移 Windows 的自动裁剪。
 
 [关卡效率](images/combat-ranking.png)参照 [Windows 日报视图](https://github.com/MaaAssistantArknights/MaaAssistantArknights/blob/v6.23.5/src/MaaWpfGui/ViewModels/UI/DailyReportDialogViewModel.cs)与[掉落误差算法](https://github.com/MaaAssistantArknights/MaaAssistantArknights/blob/v6.23.5/src/MaaWpfGui/ViewModels/Items/DailyReportRankRowViewModel.cs)。仅对资源标记为 `MATERIAL` 的养成材料提供比较。对本期刷过的关卡，按全部历史记录汇总，包括零掉落场次。记录达到 5 条时用记录间的波动估计相对误差，否则采用泊松近似。少于 10 件或相对误差大于 30% 时标记样本不足。理智记录不全的关卡不列为最优。
 
@@ -65,7 +65,7 @@
 | 配置 | [全新或基于当前配置创建](images/new-profile.png)、切换、改名、删除、导入导出。设备、区服、队列、定时和结果独立，外观、菜单栏、防休眠、核心与更新共用，支持 `--config` | Windows 迁移只覆盖常用字段。没有同步官方 Mac 偏好或云配置 |
 | 定时 | [拖动定时行或按时间排序](images/timers.png)，[每个时间点选择全部已启用或指定任务](images/timer-tasks.png)，同分钟合并去重。支持星期、一次性、提前提醒、重启去重、排队、跳过、优先执行 | 排序只影响显示。需要应用运行、系统清醒。没有唤醒系统、退出后调度、错过补跑或强制重启游戏 |
 | 队列 | 队列内搜索添加、整卡拖动、同类型多任务、周计划、参数校验和执行时限。参考 [Windows 任务菜单](https://github.com/MaaAssistantArknights/MaaAssistantArknights/blob/v6.23.5/src/MaaWpfGui/Views/UI/TaskQueueView.xaml)，右键可单独运行、从此处开始、启停、改名、复制、移动、重置和删除 | 多设备同时并行和运行中实时修改核心队列尚未支持 |
-| 唤醒与收尾 | 启动指定应用、等待、切换已登录账号、回主页、通知、防空闲休眠。手动运行[完整队列](../README.md#队列完成后)成功后，可选关闭游戏、关闭本机模拟器、Mac 睡眠或关机 | 关闭模拟器需能确认本机实例。睡眠和关机要在启动前确认，倒计时 30 秒内可取消。未提供强制重启、Win32 窗口绑定和前后脚本 |
+| 唤醒与收尾 | 启动指定应用、等待、切换已登录账号、回主页、通知、防空闲休眠。手动运行[完整队列](guide.md#队列完成后)成功后，可选关闭游戏、关闭本机模拟器、Mac 睡眠或关机 | 关闭模拟器需能确认本机实例。睡眠和关机要在启动前确认，倒计时 30 秒内可取消。未提供强制重启、Win32 窗口绑定和前后脚本 |
 | [理智作战](https://docs.maa.plus/zh-cn/manual/introduction/combat.html) | 搜索、手动输入、活动掉落、开放日、首选与备用关卡统一排序和四种剿灭选项。默认自动倍率、不限次数。可设目标库存、单次掉落量、药石上限、临期药及活动结束前用药 | 每个任务只选择第一个开放的关卡，不按剩余理智动态重排。部分海外资源仅支持到 6 连战，超出时请以验证结果为准 |
 | [库存保持](https://docs.maa.plus/zh-cn/manual/introduction/depot-maintain.html) | 仓库重识别开关、活动快捷添加、单项药石预算、拖动排序、达成率排序、只补首项、双芯片换算、活动跳过和逐项重算缺口 | 缺少更多预设与全套理智耗尽推断。手动合成或消耗需要重新识别 |
 | 公招和信用 | 分星级确认及时长、保留与优先标签、许可、加急、按区服计算标签组合、两种独立的每日限制、优先购买与黑名单排序 | 计算器按资源池枚举组合，不预测掉标签。每日状态按信用任务整体成功更新，未验证中断或跨日时的游戏行为 |
@@ -79,7 +79,7 @@
 | 小工具 | 公招识别、活动商店、凭证商店、材料合成、提升潜能及自定义流程入口 | 抽卡工具、像素画编辑器和其他小游戏专用面板未完成 |
 | 设备 | BlueStacks Desktop、BlueStacks Air、MuMu Pro 和 AVD 各有快捷设置。只有 Desktop 支持读取实例端口、自动启动、按区服打开游戏和切换安卓全屏。支持连接手填地址、检测在线状态和未授权提示，MaaTouch、Minitouch、ADB、MaaFwAdb、PlayCover、三种截图选项和可选 WebGPU | 已验证蓝叠 Desktop 的 ADB 和 MaaCore 连接。其他模拟器、游戏内触控和 GPU 兼容性待实测 |
 | 更新 | 可选稳定版、公测版和 macOS 开发构建，支持 MaaResource、活动数据和 MaaMac 手动检查下载。固定本机签名后额外校验更新身份。可回退上一组资源 | [模拟器内游戏换包](game-update.md)和 [MaaMac 自动升级](client-update.md)均在评估。开发构建与 Windows 每夜版独立编号。尚无独立 GitHub Release 和 Mirror 酱 |
-| 桌面与服务 | 中英文参数标识、中文界面、亮暗主题、可选的 macOS 菜单栏后台运行、关闭窗口后释放界面资源、应用内快捷键、本地日志、按配置选择 [macOS、Bark 和 Webhook 完成通知](../README.md#完成通知) | 全局热键、多语言界面、远控、成就和自定义背景待补 |
+| 桌面与服务 | 中英文参数标识、中文界面、亮暗主题、可选的 macOS 菜单栏后台运行、关闭窗口后释放界面资源、应用内快捷键、本地日志、按配置选择 [macOS、Bark 和 Webhook 完成通知](guide.md#完成通知) | 全局热键、多语言界面、远控、成就和自定义背景待补 |
 
 ## 核心接口与参数
 
@@ -185,4 +185,4 @@ Windows 的 [ConfigFactory.cs](https://github.com/MaaAssistantArknights/MaaAssis
 | [update.rs](../src/update.rs)、[report.rs](../src/report.rs) | 版本管理、资源同步、上报端点许可与用户开关 |
 | [ui](../src/ui) | GPUI 窗口、队列、参数、定时、配置、数据、日志和菜单 |
 
-更多界面见 [深色队列](images/night.png)、[设备连接](images/device.png) 与 [更新中心](images/updates.png)。返回 [使用说明](../README.md)。
+更多界面见 [深色队列](images/night.png)、[设备连接](images/device.png) 与 [更新中心](images/updates.png)。返回 [使用说明](guide.md)。
