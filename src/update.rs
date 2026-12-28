@@ -406,7 +406,16 @@ fn unpack(zip: &Path, to: &Path, kind: Package) -> Result<()> {
     let mut left = 2_u64 << 30;
     for i in 0..archive.len() {
         let mut item = archive.by_index(i)?;
-        let path = item.enclosed_name().context("归档路径不安全")?;
+        let enclosed = item.enclosed_name().context("归档路径不安全")?;
+        // Official macOS MaaCore archives can omit the UTF-8 flag even for
+        // Chinese filenames. zip then falls back to the historical CP437.
+        let path = if kind == Package::App {
+            enclosed.as_path()
+        } else {
+            std::str::from_utf8(item.name_raw())
+                .map(Path::new)
+                .unwrap_or(&enclosed)
+        };
         ensure!(
             path.components().all(|c| matches!(c, Component::Normal(_))),
             "归档路径无效"
@@ -873,6 +882,23 @@ mod tests {
             assert!(!dest.join("bad.sh").exists());
             assert!(!dest.join("sub").exists());
         }
+    }
+    #[test]
+    fn copilot_filenames_survive_unflagged_utf8_archives() {
+        let tmp = tempfile::tempdir().unwrap();
+        let zip = tmp.path().join("legacy.zip");
+        let name = "resource/copilot/雷神工业/SSS_测试平台.json";
+        fixture(&zip, &[&format!("v1/{name}")]);
+        let mut data = fs::read(&zip).unwrap();
+        // Clear bit 11 in both the local header and central directory.
+        let directory = data.windows(4).position(|s| s == b"PK\x01\x02").unwrap();
+        for offset in [6, directory + 8] {
+            data[offset + 1] &= !8;
+        }
+        fs::write(&zip, data).unwrap();
+        let dest = tmp.path().join("runtime");
+        unpack(&zip, &dest, Package::Core).unwrap();
+        assert_eq!(fs::read(dest.join(name)).unwrap(), b"sample");
     }
     #[test]
     fn malicious_archive_paths_fail_closed() {
