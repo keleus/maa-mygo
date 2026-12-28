@@ -28,7 +28,32 @@
 - [公招计算器](images/calc.png)使用当前区服资源，本地枚举最多三个标签的组合。核心 v6.23.5 仍未执行独立的加急次数上限，常规界面只提供是否启用加急。
 - [基建设施](images/rooms.png)与[排班方案](images/schedule.png)使用独立设置页。内置排班表使用相对资源标识，换核心版本时重新解析。[编辑时段](../README.md#调整排班时段)支持逐项修改、锁定间隔和全表跨日偏移。选择本地 JSON 后会立即导入数据目录的 `custom_infrast/`，选班和编辑都使用副本。旧配置可点「导入当前表」。编辑内置表时，保存会切换到独立副本。开启顺序轮换后，以配置、排班文件和起始班次记录进度。
 - [集成战略](images/theme.png)按主题过滤模式、难度和分队。黑流快速飞三层只覆盖执行副本中的阵容，关闭后仍可使用原来的开局设置。
-- [作业列表](images/battle.png)和[干员养成](images/plan.png)支持列表编辑。保全派驻核心中的自动编队与助战逻辑未启用，界面只提供单份作业和循环次数。
+- [队列中的作业卡](images/battle.png)和[干员养成](images/plan.png)支持列表编辑。独立作业页的用法见[自动战斗](../README.md#自动战斗)。
+
+## Windows 自动战斗与保全派驻
+
+2026 年 12 月 28 日核对了 [v6.23.5 的作业页](https://github.com/MaaAssistantArknights/MaaAssistantArknights/blob/v6.23.5/src/MaaWpfGui/ViewModels/UI/CopilotViewModel.cs)、[开发分支对应提交](https://github.com/MaaAssistantArknights/MaaAssistantArknights/blob/73665109f4f1ea4f8e5d15e185c937e191aa04bf/src/MaaWpfGui/ViewModels/UI/CopilotViewModel.cs)和[使用手册](https://docs.maa.plus/zh-cn/manual/introduction/copilot.html)。两版 Windows 都从 [resource/copilot](https://github.com/MaaAssistantArknights/MaaAssistantArknights/tree/v6.23.5/resource/copilot) 递归读取作业，归档放在 `old/`。具体关卡和打法随资源发布。代码里保留了[职业名称别名和装备显示规则](https://github.com/MaaAssistantArknights/MaaAssistantArknights/blob/v6.23.5/src/MaaWpfGui/Models/Copilot/SSSCopilotModel.cs)以及核心的战斗逻辑。
+
+| 功能 | MaaMac 的处理 |
+| --- | --- |
+| [单个作业](images/copilot-single.png) | 输入数字、`prts://`、旧版 `maa://`、分享链接或本地 JSON。预览编队与替代组、技能、练度、模组、地图和参考视频。只在预览和执行副本上修正旧格式 |
+| [多个作业](images/copilot-list.png) | 作业集按作者顺序展开，`difficulty` 为 0 或 1 时加普通，为 2 时加突袭，为 3 时两种各加一次。重复关卡和自定导航名保留。全部载入成功后再修改列表 |
+| [战斗设置](images/copilot-settings.png) | 支持选择编队、补信赖、助战、忽略属性、额外干员及技能。可以用本机识别结果或[导入的完整名册](images/copilot-roster.png)做预检。Windows 的[额外干员模组字段](https://github.com/MaaAssistantArknights/MaaAssistantArknights/blob/v6.23.5/src/MaaWpfGui/Models/AsstTasks/AsstCopilotTask.cs)仍属预留，保留导入值，核心实际只读取姓名和技能 |
+| [保全派驻](images/copilot-sss.png) | 合并已安装的核心、资源包和热更新目录，按相对路径去重并兼容旧版中文文件名。可同时收藏多份，执行时仅勾选一份，可循环。[核心入口](https://github.com/MaaAssistantArknights/MaaAssistantArknights/blob/v6.23.5/src/MaaCore/Task/Interface/SSSCopilotTask.cpp)禁用自动编队和助战，需手动准备 |
+| 悖论模拟 | 根据地图和干员资源解析 `mem_` 关卡。单份和列表分别交给 [ParadoxCopilot](https://github.com/MaaAssistantArknights/MaaAssistantArknights/blob/v6.23.5/src/MaaCore/Task/Interface/ParadoxCopilotTask.cpp) 的 `filename` 和 `list` |
+| 进度 | 按[核心载入回调](https://github.com/MaaAssistantArknights/MaaAssistantArknights/blob/v6.23.5/src/MaaCore/Task/Miscellaneous/MultiCopilotTaskPlugin.cpp)标出原列表行。收到同一任务和任务链的三星或突袭成功回调后，才取消对应行的勾选。配置切换、列表改动和主动停止都会校验原任务 |
+
+独立页与日常任务共用设备和核心，分别构造任务。可以主动把勾选项加入队列，新卡默认关闭。站内搜索和下载使用[作业站的公开接口](https://github.com/ZOOT-Plus/zoot-plus-frontend/tree/20f4a77d8fceeb38f639b92273de55f9e688ca57/src/apis)。评价必须手动确认，没有通关后自动点赞、外部账号同步或自动执行 Windows 脚本。
+
+## 干员名册与作战日报
+
+[Windows 的名册判定](https://github.com/MaaAssistantArknights/MaaAssistantArknights/blob/v6.23.5/src/MaaWpfGui/Helper/OperBoxAssistHelper.cs)要求一图流来源且包含技能信息。[MaaCore](https://github.com/MaaAssistantArknights/MaaAssistantArknights/blob/v6.23.5/src/MaaCore/Config/Miscellaneous/OperBoxDataConfig.cpp)按 ID 匹配干员，检查精英化、等级、技能等级与专精之和，以及所需模组是否解锁。MaaMac 支持导入这类 Windows 文件，单个和多个作业共用预检。原有的本机识别名册仍可选，缺少技能详情时可能误报缺员。
+
+[Windows 日报采集](https://github.com/MaaAssistantArknights/MaaAssistantArknights/blob/v6.23.5/src/MaaWpfGui/Helper/DailyReportCollector.cs)只跟踪 `Fight`。MaaMac 区分本轮倍率 `cur_times`、开局预估的 `series` 和已含倍率的 `sanity_cost`。结算后保存当前关的累计掉落 `stats`，没有累计值时用本轮 `drops` 增量。切关或跨游戏日开始下一轮时分开记，跨日连刷会扣掉上一天的累计基数。药和源石计入后续结算，停止时保留未结算的已知消耗。没有结束时间的记录不推算时长。
+
+[作战日报](../README.md#作战日报)采用与 [Windows 日文件](https://github.com/MaaAssistantArknights/MaaAssistantArknights/blob/v6.23.5/src/MaaWpfGui/Helper/DailyReportStore.cs)兼容的 v1 字段，每套配置各存一份。可查看[单日明细](images/combat-daily.png)、[跨日图表和材料汇总](images/combat-month.png)与[全年热力图](images/combat-year.png)。热力图按当年非零值的四分位数分档，点日期可进入当天。截图使用模拟数据。所有历史默认保留，未迁移 Windows 的自动裁剪。
+
+[关卡效率](images/combat-ranking.png)参照 [Windows 日报视图](https://github.com/MaaAssistantArknights/MaaAssistantArknights/blob/v6.23.5/src/MaaWpfGui/ViewModels/UI/DailyReportDialogViewModel.cs)与[掉落误差算法](https://github.com/MaaAssistantArknights/MaaAssistantArknights/blob/v6.23.5/src/MaaWpfGui/ViewModels/Items/DailyReportRankRowViewModel.cs)。仅对资源标记为 `MATERIAL` 的养成材料提供比较。对本期刷过的关卡，按全部历史记录汇总，包括零掉落场次。记录达到 5 条时用记录间的波动估计相对误差，否则采用泊松近似。少于 10 件或相对误差大于 30% 时标记样本不足。理智记录不全的关卡不列为最优。
 
 ## 当前覆盖范围
 
@@ -38,22 +63,23 @@
 | --- | --- | --- |
 | 首次设置 | 记住进度，升级沿用旧配置，一键安装并同步，可分别验证设备和队列。按连接方式显示屏幕捕捉、ADB 调试、本地网络和可选通知 | 授权由用户决定。未主动发起系统弹窗或验证通知送达 |
 | 配置 | [全新或基于当前配置创建](images/new-profile.png)、切换、改名、删除、导入导出。设备、区服、队列、定时和结果独立，外观、菜单栏、防休眠、核心与更新共用，支持 `--config` | Windows 迁移只覆盖常用字段。没有同步官方 Mac 偏好或云配置 |
-| 定时 | [每个时间点选择全部已启用或指定任务](images/timer-tasks.png)，同分钟合并去重。支持星期、一次性、提前提醒、重启去重、排队、跳过、优先执行 | 需要应用运行、系统清醒。没有唤醒系统、退出后调度、错过补跑或强制重启游戏 |
-| 队列 | 队列内搜索添加、整卡拖动与相邻卡片滑动让位、悬浮选项菜单、同类型多任务、别名、周计划、单项运行、启停、参数校验、执行时限 | 多设备同时并行和运行中实时修改核心队列尚未支持 |
-| 唤醒与收尾 | 启动指定应用、等待、切换已登录账号、回主页、关闭游戏、通知、防空闲休眠 | Win32 窗口绑定、模拟器强制重启、关机、前后脚本尚未提供 |
+| 定时 | [拖动定时行或按时间排序](images/timers.png)，[每个时间点选择全部已启用或指定任务](images/timer-tasks.png)，同分钟合并去重。支持星期、一次性、提前提醒、重启去重、排队、跳过、优先执行 | 排序只影响显示。需要应用运行、系统清醒。没有唤醒系统、退出后调度、错过补跑或强制重启游戏 |
+| 队列 | 队列内搜索添加、整卡拖动、同类型多任务、周计划、参数校验和执行时限。参考 [Windows 任务菜单](https://github.com/MaaAssistantArknights/MaaAssistantArknights/blob/v6.23.5/src/MaaWpfGui/Views/UI/TaskQueueView.xaml)，右键可单独运行、从此处开始、启停、改名、复制、移动、重置和删除 | 多设备同时并行和运行中实时修改核心队列尚未支持 |
+| 唤醒与收尾 | 启动指定应用、等待、切换已登录账号、回主页、通知、防空闲休眠。手动运行[完整队列](../README.md#队列完成后)成功后，可选关闭游戏、关闭本机模拟器、Mac 睡眠或关机 | 关闭模拟器需能确认本机实例。睡眠和关机要在启动前确认，倒计时 30 秒内可取消。未提供强制重启、Win32 窗口绑定和前后脚本 |
 | [理智作战](https://docs.maa.plus/zh-cn/manual/introduction/combat.html) | 搜索、手动输入、活动掉落、开放日、首选与备用关卡统一排序和四种剿灭选项。默认自动倍率、不限次数。可设目标库存、单次掉落量、药石上限、临期药及活动结束前用药 | 每个任务只选择第一个开放的关卡，不按剩余理智动态重排。部分海外资源仅支持到 6 连战，超出时请以验证结果为准 |
 | [库存保持](https://docs.maa.plus/zh-cn/manual/introduction/depot-maintain.html) | 仓库重识别开关、活动快捷添加、单项药石预算、拖动排序、达成率排序、只补首项、双芯片换算、活动跳过和逐项重算缺口 | 缺少更多预设与全套理智耗尽推断。手动合成或消耗需要重新识别 |
 | 公招和信用 | 分星级确认及时长、保留与优先标签、许可、加急、按区服计算标签组合、两种独立的每日限制、优先购买与黑名单排序 | 计算器按资源池枚举组合，不预测掉标签。每日状态按信用任务整体成功更新，未验证中断或跨日时的游戏行为 |
 | 基建 | 设施选择和排序、无人机、心情、宿舍、线索、训练、干员组合和菲亚梅塔目标。可导入本地排班表、编辑内置表和副本的时段、按本机时间选班、完成后轮换 | 尚无逐房间编写排班文件的图形编辑器。智能模式的设施顺序由核心决定 |
 | 奖励、界面主题 | 日周常、邮件、签到、活动奖励、游戏主题列表 | 活动入口和支持条件需随核心资源核对 |
 | 集成战略、生息、卫戍 | 六主题与模式联动，分队、职业、开局和准备局干员、投资、密文板、坍缩、常乐、黑流动物与奖励、快速飞三层。生息、卫戍按模式切换参数 | 尚无完整成就统计和部分 Windows 实时状态展示。部分主题或模式仅在特定区服开放 |
-| 自动战斗 | 批量文件、作业码、作业集缓存、导航覆盖、突袭、额外干员、技能、名册预检、保全派驻、悖论、录像识别和单步动作 | 作业集使用本地缓存样本验证。站内浏览、评价、完整调试器及实战结果未覆盖。干员识别快照不含所有专精与模组信息 |
-| [更新数据](https://docs.maa.plus/zh-cn/manual/introduction/user-data-update.html) | 每次、每天、每周识别仓库与干员，按配置查材料、干员、掉落与公招。养成可按干员编辑精英化、技能和三项专精 | 识别正确性、外部同步和完整历史统计仍需验证或实现 |
+| [自动战斗](#windows-自动战斗与保全派驻) | 站内搜索、单份和多份粘贴、作业集、手动评价、编队与名册预检、保全、悖论、录像识别转作业、单步动作 | 真实通关、实际提交评价和完整调试器未覆盖。本机识别缺少专精和模组，未接入第三方账号同步 |
+| [更新数据](https://docs.maa.plus/zh-cn/manual/introduction/user-data-update.html) | 每次、每天、每周识别仓库与干员，按配置查材料、干员、掉落与公招。养成可按干员编辑精英化、技能和三项专精 | 未验证实机识别正确性，未接入外部账号同步 |
+| [作战日报](#干员名册与作战日报) | 按游戏日统计场次、结算、理智、用药、源石、耗时和材料来源，支持周月年汇总、全年热力图和关卡效率比较 | 只统计核心上报的理智作战，未识别的消耗不补算 |
 | [独立识别](images/tools.png) | 从侧栏「识别工具」识别仓库、干员、公招标签或本地作战录像。结果按配置存储，录像作业可复制路径。无需添加任务，保留原有排队或定时入口 | 已验证任务构造、结果样本、临时运行和配置不变，未进行真实游戏内识别 |
 | 小工具 | 公招识别、活动商店、凭证商店、材料合成、提升潜能及自定义流程入口 | 抽卡工具、像素画编辑器和其他小游戏专用面板未完成 |
 | 设备 | BlueStacks Desktop、BlueStacks Air、MuMu Pro 和 AVD 各有快捷设置。只有 Desktop 支持读取实例端口、自动启动、按区服打开游戏和切换安卓全屏。支持连接手填地址、检测在线状态和未授权提示，MaaTouch、Minitouch、ADB、MaaFwAdb、PlayCover、三种截图选项和可选 WebGPU | 已验证蓝叠 Desktop 的 ADB 和 MaaCore 连接。其他模拟器、游戏内触控和 GPU 兼容性待实测 |
-| 更新 | 可选稳定版、公测版和 macOS 开发构建，支持 MaaResource、活动数据和独立客户端检查。固定本机签名后额外校验客户端更新身份。可回退上一组资源 | 开发构建与 Windows 每夜版独立编号。尚无独立 GitHub Release 和 Mirror 酱 |
-| 桌面与服务 | 中英文参数标识、中文界面、亮暗主题、可选的 macOS 菜单栏后台运行、关闭窗口后释放界面资源、应用内快捷键、本地日志、完成通知 | 全局热键、多语言界面、远控、第三方推送、成就、日报和自定义背景待补 |
+| 更新 | 可选稳定版、公测版和 macOS 开发构建，支持 MaaResource、活动数据和 MaaMac 手动检查下载。固定本机签名后额外校验更新身份。可回退上一组资源 | [模拟器内游戏换包](game-update.md)和 [MaaMac 自动升级](client-update.md)均在评估。开发构建与 Windows 每夜版独立编号。尚无独立 GitHub Release 和 Mirror 酱 |
+| 桌面与服务 | 中英文参数标识、中文界面、亮暗主题、可选的 macOS 菜单栏后台运行、关闭窗口后释放界面资源、应用内快捷键、本地日志、按配置选择 [macOS、Bark 和 Webhook 完成通知](../README.md#完成通知) | 全局热键、多语言界面、远控、成就和自定义背景待补 |
 
 ## 核心接口与参数
 
@@ -62,7 +88,7 @@
 | 任务组 | 核心任务标识 |
 | --- | --- |
 | 日常 | `StartUp`、`Fight`、`Recruit`、`Infrast`、`Mall`、`Award`、`CloseDown`、`SwitchTheme` |
-| 自动战斗 | 批量文件、作业码、作业集缓存、导航覆盖、突袭、额外干员、技能、名册预检、保全派驻、悖论、录像识别和单步动作 | 作业集使用本地缓存样本验证。站内浏览、评价、完整调试器及实战结果未覆盖。干员识别快照不含所有专精与模组信息 |
+| 自动战斗 | `Copilot`、`SSSCopilot`、`ParadoxCopilot`、`VideoRecognition`、`SingleStep` |
 | 干员与仓库 | `Depot`、`OperBox`、`OperProgress` |
 | 其他玩法 | `Roguelike`、`Reclamation`、`StrongholdProtocol`、`Custom` |
 
@@ -83,7 +109,7 @@
 }
 ```
 
-在“自动战斗”的文件输入框可选择本机 JSON，或填写形如 `maa://123` 的单个作业码、`maa://s123` 的作业集编号。此处的数字仅示范格式。下载后缓存在数据目录 `copilot/`，清理缓存后会重新请求。保全派驻需单个作业。其他高级字段见 [任务表](../assets/tasks.txt)。
+保存的作业来源可为在线编号、内置相对路径 `builtin://` 或本机副本标识 `local://`。提交核心前解析为当前安装下的文件路径。在线缓存缺失时可重新下载，换机需另带 `copilot/local/`。其他高级字段见[任务表](../assets/tasks.txt)。
 
 ## 配置迁移
 
@@ -95,8 +121,10 @@ Windows 的 [ConfigFactory.cs](https://github.com/MaaAssistantArknights/MaaAssis
 | `Timers.List` | 自定义配置开启时按 `Config` 关联，否则关联原来的当前配置。保留时间，全部关闭，需手动启用 |
 | `Gui.RuntimeSettings`、`Gui.ConnectSettings` | 转换区服、连接地址、常用触控、部署暂停和执行时限。手动核对 macOS 上的地址和可执行文件 |
 | `TaskQueue` | 识别 `$type` 或字符串 `TaskType`，保留顺序、名称、启用状态和可转换的参数。复杂联动和未识别字段可能丢失 |
+| [`Configurations.*.Copilot`](https://github.com/MaaAssistantArknights/MaaAssistantArknights/blob/v6.23.5/src/MaaWpfGui/Configuration/Single/Settings/Copilot.cs) | 保留顺序、勾选、突袭、导航名、循环次数、助战偏好和额外干员。Windows 的 `UseFormation` 控制是否选用指定编队编号，导入后自动编队和理智药关闭。只读取相邻 `copilot/` 子目录的非链接文件，存为本机私有副本。只有编号时手动补齐，下载按编号去重，保留重复行和各自勾选。两者皆无时跳过并报告数量 |
+| `data/OperBoxData.json`、`data/DailyReport/*.json` | 单独选择文件，分别导入当前配置的干员名册和历史日报。不导入账号凭据。名册和本机识别结果分开保存，日报按开始时间和关卡去重，保留现有记录 |
 | 资源支出和外部集成 | Windows 源石预算、执行脚本、通知密钥不导入。源石作战、自定义排班文件、养成和部分需复核的任务会停用。所有导入格式均重置定时、启动路径、ADB 路径和上报开关 |
-| 本客户端 `settings.json` 或单配置 | 仅导入配置条目，保留当前应用的更新源和全局偏好。任务参数可能含理智药、源石或本地文件路径，请再核对 |
+| 本客户端 `settings.json` 或单配置 | 仅导入配置条目，保留当前应用的更新源和全局偏好。Bark 密钥、Webhook 地址及其开关不会导入。任务参数可能含理智药、源石或本地文件路径，请再核对 |
 
 该导入器使用按 v6.23.5 数据模型构造的[两配置样例](examples/gui.new.json)测试。已将样例导入解压后的客户端，并分别使用真实 MaaCore 验证两个队列。未验证各历史版本或真实用户导出的完整文件。保留原始 Windows 文件，迁移后先核对任务，再进行队列验证。
 
@@ -107,11 +135,18 @@ Windows 的 [ConfigFactory.cs](https://github.com/MaaAssistantArknights/MaaAssis
 
 | 检查 | 当前证据 |
 | --- | --- |
+| 本次作业迁移 | 2026 年 12 月 28 日，普通构建检查、Release 编译、格式和严格 Clippy 通过。170 项常规单元测试通过，另单独运行 2 项公开联网测试和 1 项现有发布包解压检查。隐藏窗口、测试目录隔离、77 组离线参数和模拟 ADB 控制通过。Release 二进制单独验证了作业和日报，没有替换分发包或安装应用 |
+| 作业站和内置保全 | [核心检查](../scripts/test-copilot.py)在 v6.23.5 上验证了 20 份非归档和 57 份往期保全 JSON，资源数量会随版本变化。联网验证了单份 112977、保全 93504、作业集 s62298 和断网缓存重放。另检查四种站内查询、s62298 的 8 份作业展开为 16 项，以及包含编队文件的保全集合 s48629 |
+| Windows 作业列表 | 导入按 Windows 格式构造的普通、保全和悖论作业列表，移除原始文件并禁用网络，三份本机副本均通过真实核心验证。隐藏窗口另行验证只有编号时批量载入、保留同编号的普通及突袭行、原有勾选和导航名 |
+| 独立战斗交互 | [隐藏窗口检查](../src/ui/smoke/copilot.rs)覆盖 960 × 620 窗口、键盘粘贴、搜索选择、批量添加、拖动、仅勾选一份、配置切换、失败回退、评价取消和队列隔离。真实核心连接模拟 ADB，在临时资源中模拟三星回调，确认只标记原列表的第 8 项。未实际操作游戏或提交评价 |
+| 干员与日报 | 真实核心离线预检覆盖设置、缺专精、缺模组和名册缺失。[日报单元测试](../src/daily/tests.rs)及[回调测试](../src/engine/combat.rs)检查换日、切关、重复累计、用药、倍率、中断、闰年和零掉落。[模拟 ADB](../scripts/test-daily.py)验证源石确认事件只记录消耗。[隐藏窗口](../src/ui/smoke/history.rs)验证热力图跳转、月度切换、材料历史比较与配置隔离 |
 | 应用构建 | 本机 Apple Silicon，macOS 27.4，Rust 1.101.0。格式、严格 Clippy、应用包结构、签名完整性和 ZIP 检查通过。依赖 `block 0.1.6`、`proc-macro-error2 2.0.1` 有后续 Rust 兼容性提示 |
 | 本地自动测试 | 本次队列改动通过 104 项检查（含现有发布包校验），覆盖 ADB 设备状态、核心渠道、备用构建有效期、日程、任务交互、Windows 迁移、跨日排班与时间联动、排班表独立副本、同名导入、原文保留与写入冲突、库存增量、养成与作业参数、主题专属设置、归档校验及拒绝身份不一致的客户端包 |
 | 固定签名 | 对同一身份签过的旧版测试副本和新版核对，程序哈希不同，证书和指定要求相同。安装到 /Applications 后校验文件、签名、窗口、默认队列和导入的两套 Windows 样例。自签名未公证，实际系统权限继承未实测 |
 | 分发与首次启动 | 只读挂载 DMG，核对应用签名、拖放位置和 Applications 链接。解压 ZIP 后在隔离目录启动真实窗口，核对欢迎、权限和完成状态，导入两套 Windows 示例并模拟升级 |
 | 菜单栏后台运行 | `scripts/test-ui.sh background` 在隐藏窗口验证无效输入与草稿保护、关窗保存、AppKit 窗口和 GPUI 根视图及输入框释放，并记录主进程物理内存。拦截运行与停止命令，在无窗口时完成 MaaCore 离线验证。另检查页面恢复、索引按需加载、⌘1 和 ⌘W、任务退出确认和关闭菜单栏模式后关窗退出 |
+| 任务菜单与确认 | `scripts/test-ui.sh planning` 在隐藏窗口中检查公开招募各标签页的底栏位置、从底栏和右键菜单编辑[别名与周计划](images/task-details.png)、空星期校验、取消、保存和删除确认。后台测试还覆盖菜单栏运行时的关机确认、快捷键启动和 Esc 取消倒计时 |
+| 完成后动作 | [隔离测试](../scripts/test-completion.py)用真实 MaaCore 和模拟 ADB 检查按区服关闭游戏、队尾去重及系统动作的触发条件。测试中拦截模拟器退出和 Mac 电源操作，实际退出、系统授权、睡眠与关机仍待实机验收 |
 | 队列与定时 | `scripts/test-ui.sh planning` 用隐藏窗口检查全新与复制、重名拦截、回车搜索添加、点击卡片、Esc 取消、整卡位移、改序及同名任务的定时关联。分别在 960 × 620 和 1160 × 774 核对卡片对齐。隔离模拟验证早晚全队、中午仅基建，同分钟按队列合并、删除最后一项后停用、旧配置与导入兼容。离线核心验证覆盖不预填关卡和次数的作战、单设施基建、空购物清单和无预选标签公招 |
 | 原生窗口 | 在临时目录中以隐藏窗口驱动 GPUI，验证打开下拉框前后布局与滚动位置不变、搜索与键盘选择、用原生视图事件向上及向下拖动、越界取消、识别任务不改变队列。另覆盖向导、阶段恢复、选择与键入关卡、备用与库存编辑、标签与时长、设施与班次、信用购物、肉鸽、作业列表、养成、设备和菜单栏。排班表覆盖内置表另存、文件选择回调、手动路径和高级 JSON 导入、旧配置导入、取消选择后复用、锁定与独立输入、无效时间拦截，以及 960 × 620 窗口下滚动和 Esc 取消。删除外部文件后，另起进程验证保存的队列 |
 | 官方在线更新 | 从空数据目录下载官方运行库，SHA-256 为 `30a5bd436f4312a1d26d9e5a58d916a8d35996658871c8213d81f0a3fac72760`。从 `2026-12-18 13:01:48` 更新到 `2026-12-26 15:16:35`，同步活动和各区服导航，回退再切回，两组均实际加载通过 |
@@ -140,8 +175,13 @@ Windows 的 [ConfigFactory.cs](https://github.com/MaaAssistantArknights/MaaAssis
 | [ui/guide.rs](../src/ui/guide.rs)、[permission.rs](../src/permission.rs) | 首次设置和 macOS 系统权限 |
 | [stages.rs](../src/stages.rs)、[ui/stages.rs](../src/ui/stages.rs) | 活动、常驻与主线关卡索引，输入和键盘选择 |
 | [choices/shift.rs](../src/choices/shift.rs)、[ui/shift.rs](../src/ui/shift.rs) | 排班表导入、时段编辑、跨日偏移和选班 |
-| [calendar.rs](../src/calendar.rs)、[data.rs](../src/data.rs)、[catalog.rs](../src/catalog.rs) | 区服日历、资源索引、作业缓存、表单和任务转换 |
+| [calendar.rs](../src/calendar.rs)、[data.rs](../src/data.rs)、[catalog.rs](../src/catalog.rs) | 区服日历、资源索引、表单和任务转换 |
+| [copilot.rs](../src/copilot.rs)、[copilot/](../src/copilot)、[ui/battle/](../src/ui/battle)、[engine/copilot.rs](../src/engine/copilot.rs) | 独立作业页、在线搜索与缓存、保全资源、Windows 作业迁移、核心回调与进度 |
+| [roster.rs](../src/roster.rs)、[ui/roster.rs](../src/ui/roster.rs) | Windows 名册字段筛选和导入、识别快照与预检来源切换 |
+| [engine/combat.rs](../src/engine/combat.rs)、[daily.rs](../src/daily.rs)、[ui/daily.rs](../src/ui/daily.rs) | 理智作战结算回调、日报存取、历史统计和图表 |
 | [engine.rs](../src/engine.rs)、[service.rs](../src/service.rs) | C 接口、核心回调、子进程生命周期、冲突处理和通知 |
+| [completion.rs](../src/completion.rs)、[queue_menu.rs](../src/ui/queue_menu.rs)、[dialog.rs](../src/ui/dialog.rs) | 完成后动作、本机模拟器识别、任务右键菜单和确认弹窗 |
+| [push.rs](../src/push.rs)、[notifications.rs](../src/ui/notifications.rs) | 外部完成通知、推送地址校验和测试发送 |
 | [update.rs](../src/update.rs)、[report.rs](../src/report.rs) | 版本管理、资源同步、上报端点许可与用户开关 |
 | [ui](../src/ui) | GPUI 窗口、队列、参数、定时、配置、数据、日志和菜单 |
 
