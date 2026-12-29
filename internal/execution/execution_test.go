@@ -327,6 +327,59 @@ func TestTimeSelectedShiftNeverAdvancesCycleState(t *testing.T) {
 	}
 }
 
+func TestShiftGapSkipsOnlyInfrast(t *testing.T) {
+	now := time.Date(2026, 12, 29, 18, 30, 0, 0, time.Local)
+	for _, mode := range []string{Queue, Scheduled} {
+		t.Run(mode, func(t *testing.T) {
+			home := t.TempDir()
+			path := filepath.Join(home, "rotation.json")
+			data := `{"plans":[{"period":[["08:00","12:00"]]},{"period":[["19:00","23:00"]]}]}`
+			if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+				t.Fatal(err)
+			}
+			p := shiftSource(path)
+			p.Tasks[0].Name = "晚班"
+			p.Tasks[0].Params["plan_by_time"] = true
+			fight := model.NewTask("Fight")
+			fight.Params["stage"] = "CE"
+			p.Tasks = append(p.Tasks, fight)
+			v := plan.Verification{Tasks: []model.Task{resolvedShiftTask(p, path), nativeTask(p, fight)}}
+			core := &fakeCore{}
+			var logs []string
+			err := executePrepared(t.Context(), home, nil, p, mode, v, core, now, func(s string) { logs = append(logs, s) }, nil)
+			if err != nil || len(core.all) != 1 || core.all[0].kind != "Fight" || core.all[0].params["stage"] != "CE" {
+				t.Fatalf("err=%v tasks=%+v logs=%v", err, core.all, logs)
+			}
+			if len(logs) == 0 || logs[0] != "跳过 · 晚班 · 当前时间不在排班表的任一时段内" {
+				t.Fatalf("missing shift skip log: %v", logs)
+			}
+		})
+	}
+}
+
+func TestShiftGapAloneSkipsCompletionButReadErrorFails(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, "rotation.json")
+	p := shiftSource(path)
+	p.Tasks[0].Params["plan_by_time"] = true
+	p.AfterQueue = model.Actions{"close_game"}
+	v := plan.Verification{Tasks: []model.Task{resolvedShiftTask(p, path)}}
+	core := &fakeCore{}
+	now := time.Date(2026, 12, 29, 18, 30, 0, 0, time.Local)
+	run := func() error {
+		return executePrepared(t.Context(), home, nil, p, Scheduled, v, core, now, nil, nil)
+	}
+	if err := run(); err == nil || errors.Is(err, worker.ErrSkipped) {
+		t.Fatalf("missing shift file should fail: %v", err)
+	}
+	if err := os.WriteFile(path, []byte(`{"plans":[{"period":[["08:00","12:00"]]}]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(); !errors.Is(err, worker.ErrSkipped) || len(core.all) != 0 {
+		t.Fatalf("err=%v tasks=%+v", err, core.all)
+	}
+}
+
 func TestSmartRestInspectionIsSuppressedByQueueShutdown(t *testing.T) {
 	for _, tc := range []struct {
 		name       string

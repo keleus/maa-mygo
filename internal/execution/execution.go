@@ -2,6 +2,7 @@ package execution
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -476,6 +477,13 @@ func (q *queueRun) runInfrast(source model.Task) error {
 	if source.Params["plan_by_time"] == true {
 		path, _ := resolved.Params["filename"].(string)
 		index, err := shift.Select(path, q.now)
+		if errors.Is(err, shift.ErrNoMatchingPlan) {
+			if q.log != nil {
+				spec, _ := catalog.Lookup(source.Kind)
+				q.log(fmt.Sprintf("跳过 · %s · %s", cmp.Or(source.Name, spec.Title, source.Kind), err))
+			}
+			return nil
+		}
 		if err != nil {
 			return err
 		}
