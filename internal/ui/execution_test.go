@@ -168,3 +168,54 @@ func TestExecutionCompletionBeforeManualCallback(t *testing.T) {
 		t.Fatal("early completion swallowed manual navigation")
 	}
 }
+
+func TestCopilotWorkspaceLayoutAndLiveReturn(t *testing.T) {
+	b := newService()
+	p := &b.settings.Profiles[0]
+	entry := model.Entry{Title: "速刷", Stage: "1-7", Kind: "Normal", Filename: "maa://12", Checked: true}
+	p.Copilot = model.Book{Single: &entry, Items: []model.Entry{entry}}
+	a, tt := mount(t, b.snapshot(), b.actions())
+	click(t, tt, "自动战斗")
+	if find(t, tt, "作战设置").X >= find(t, tt, "运行日志").X || tt.HasText("使用理智药") || !tt.HasText("循环次数") {
+		t.Fatal("incorrect single layout", tt.Texts())
+	}
+	click(t, tt, "多个作业")
+	for _, width := range []float32{900, 1160} {
+		tt.Resize(width, 670)
+		tt.Frame()
+		if find(t, tt, "作战设置").X >= find(t, tt, "作业列表").X || find(t, tt, "作业列表").X >= find(t, tt, "运行日志").X || !tt.HasText("已选 1 / 1") || !tt.HasText("使用理智药") {
+			t.Fatal("incorrect multi layout", tt.Texts())
+		}
+	}
+	task := model.NewTask("Copilot")
+	task.Name = entry.Title
+	run := &workbench.Execution{ID: model.NewID(), CopilotProfile: p.ID, State: model.Running, Nodes: []workbench.Node{{Task: task, State: model.Running, Summary: "1-7 · 突袭"}}, Lines: []string{"自动编队 · 芬"}}
+	b.status.Busy = true
+	b.status.Execution = run
+	a.statusChanged()
+	tt.Advance(time.Second)
+	if a.page.Peek() != executionPage || !tt.HasText("1-7 · 突袭") {
+		t.Fatal("no live pipeline", tt.Texts())
+	}
+	click(t, tt, "返回自动战斗")
+	next := *run
+	next.Lines = []string{"自动编队 · 芬", "部署 · 芬"}
+	b.status.Execution = &next
+	a.statusChanged()
+	tt.Advance(time.Second)
+	if a.page.Peek() != battlePage || !tt.HasText("部署 · 芬") {
+		t.Fatal("live battle log unavailable", tt.Texts())
+	}
+	click(t, tt, "复制全部")
+	if tt.Clipboard() != strings.Join(next.Lines, "\n") {
+		t.Fatal("wrong log content")
+	}
+	tt.Resize(360, 620)
+	tt.Frame()
+	for _, item := range tt.AccessAll() {
+		r := item.UnclippedBounds
+		if r.X < -1 || r.X+r.W > 361 {
+			t.Errorf("%s clipped at compact width %v", item.Name, r)
+		}
+	}
+}

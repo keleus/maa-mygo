@@ -58,8 +58,8 @@ func child(mode string) int {
 		switch mode {
 		case "progress":
 			id := req.Profile.Tasks[0].ID
-			for _, state := range []model.TaskState{model.Running, model.Completed} {
-				data, _ := json.Marshal(Progress{ID: id, State: state})
+			for _, progress := range []Progress{{ID: id, State: model.Running}, {ID: id, State: model.Running, CopilotRow: 3}, {ID: id, State: model.Completed}} {
+				data, _ := json.Marshal(progress)
 				fmt.Fprintln(os.Stdout, ProgressPrefix+string(data))
 			}
 			fmt.Fprintln(os.Stdout, ProgressPrefix+"invalid")
@@ -325,7 +325,7 @@ func TestQueueProgressIsSeparateFromDisplayLogs(t *testing.T) {
 	var lines []string
 	err := r.Execute(t.Context(), req.Runtime, req.Profile, "Scheduled", func(s string) { lines = append(lines, s) })
 	id := req.Profile.Tasks[0].ID
-	if err != nil || len(events) != 2 || events[0] != (Progress{ID: id, State: model.Running}) || events[1] != (Progress{ID: id, State: model.Completed}) || len(lines) != 1 || lines[0] != "received" {
+	if err != nil || len(events) != 3 || events[0] != (Progress{ID: id, State: model.Running}) || events[1] != (Progress{ID: id, State: model.Running, CopilotRow: 3}) || events[2] != (Progress{ID: id, State: model.Completed}) || len(lines) != 1 || lines[0] != "received" {
 		t.Fatal(err, events, lines)
 	}
 }

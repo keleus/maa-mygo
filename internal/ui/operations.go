@@ -67,7 +67,7 @@ func (a *desktop) perform(action, argument string) {
 	if !a.savePending() {
 		return
 	}
-	if action == "daily" || action == "copilot-run" {
+	if action == "daily" {
 		a.historyQuery.Set("")
 		a.page.Set(historyPage)
 	}
@@ -117,7 +117,7 @@ func (a *desktop) start(action, starting, success string, run func(context.Conte
 				a.live.Set(a.actions.Status())
 			}
 			a.syncTrayIcon()
-			if action == "run" || action == "run-one" || action == "run-from" {
+			if action == "run" || action == "run-one" || action == "run-from" || action == "copilot-run" {
 				a.followExecution(true)
 			}
 			name := actionNames[action]

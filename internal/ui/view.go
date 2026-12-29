@@ -49,7 +49,7 @@ func (a *desktop) header(doc *document, compact bool, dirty *ui.Memo[bool]) {
 				return "停止"
 			}).Style(control, s.TextColor(s.Palette.Danger)).Disabled(a.stopping).OnClick(a.stop)
 		}, func() {
-			ui.Show(func() bool { return a.page.Get() == battlePage && doc.settings != nil }, func() {
+			ui.Show(func() bool { return a.battleContext(doc) }, func() {
 				disabled := func() bool { return a.noAction() || !doc.base.CoreReady || !bookReady(doc) }
 				ui.Button("验证作业").Style(control).Disabled(disabled).OnClick(func() { a.activeRun(true) })
 				ui.PrimaryButton("开始战斗").Style(control).Disabled(disabled).OnClick(func() { a.activeRun(false) })

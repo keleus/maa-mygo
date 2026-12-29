@@ -362,6 +362,13 @@ func TestCopilotActionsAndOptions(t *testing.T) {
 		{Filename: "maa://234", Title: "周回", Stage: "2-5", Kind: "Normal", Checked: true},
 	}}
 	actions := b.actions()
+	perform := actions.Perform
+	actions.Perform = func(ctx context.Context, action, arg string, log func(string)) error {
+		if action == "copilot-run" {
+			b.status.Execution = &workbench.Execution{ID: model.NewID(), State: model.Completed, CopilotProfile: b.settings.Profiles[0].ID, Lines: []string{"作业步骤 · 部署 · 芬"}}
+		}
+		return perform(ctx, action, arg, log)
+	}
 	actions.Builtins = func(query string) []workbench.Result {
 		return []workbench.Result{{Name: "示例作业", Path: "builtin://file.json"}}
 	}
@@ -393,8 +400,16 @@ func TestCopilotActionsAndOptions(t *testing.T) {
 	click(t, tt, "开始战斗")
 	waitForCheck(t, a, tt)
 	b.expect(t, "copilot-run ")
-	if a.page.Peek() != historyPage {
-		t.Fatal("run history missing")
+	if a.page.Peek() != executionPage || !tt.HasText("执行流程") || !tt.HasText("作业步骤 · 部署 · 芬") || !tt.HasText("开始战斗") {
+		t.Fatal("direct battle did not open the execution page", tt.Texts())
+	}
+	click(t, tt, "返回自动战斗")
+	if !tt.HasText("作业步骤 · 部署 · 芬") || tt.HasText("昨天 · 基建完成") {
+		t.Fatal("battle page lost run log or mixed in history", tt.Texts())
+	}
+	click(t, tt, "查看流程")
+	if a.page.Peek() != executionPage {
+		t.Fatal("cannot reopen battle pipeline")
 	}
 }
 

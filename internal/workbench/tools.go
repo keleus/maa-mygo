@@ -161,7 +161,11 @@ func (s *service) tool(ctx context.Context, cfg *model.Settings, p model.Profile
 		if name == "copilot-verify" {
 			mode = "Verify"
 		}
-		return s.performRun(ctx, singleToolProfile(p, task), mode, nil, log)
+		job := singleToolProfile(p, task)
+		if name == "copilot-run" {
+			s.journal.beginRun(job, name)
+		}
+		return s.performRun(ctx, job, mode, nil, log)
 	case "recognize", "video":
 		var task model.Task
 		if name == "video" {

@@ -156,6 +156,11 @@ func TestReadableProgressOmitsUnrelatedFields(t *testing.T) {
 		{"FightTimes", map[string]any{"times": json.Number("3"), "series": json.Number("6"), "sanity_cost": json.Number("36")}, "开始作战 · 作战次数 3 · 6 连战 · 理智消耗 36"},
 		{"UseMedicine", map[string]any{"is_expiring": true, "count": json.Number("2")}, "使用临期理智药 × 2"},
 		{"RecruitResult", map[string]any{"tags": []any{"输出", "近战位"}, "result": []any{map[string]any{}}}, "公招标签 · 输出、近战位 · 公招组合 1 组"},
+		{"CopilotListLoadTaskFileSuccess", map[string]any{"id": json.Number("0"), "stage_name": "1-7", "file_name": "/private"}, "已载入作业 · 列表第 1 份 · 1-7"},
+		{"CopilotAction", map[string]any{"action": "Deploy", "target": "芬", "doc": "arbitrary content"}, "作业步骤 · 部署 · 芬"},
+		{"BattleFormation", map[string]any{"formation": []any{"芬", "桃金娘"}}, "自动编队 · 芬、桃金娘"},
+		{"BattleFormationSelected", map[string]any{"selected": "桃金娘"}, "编队选中 · 桃金娘"},
+		{"SSSStage", map[string]any{"stage": "LT-2"}, "保全派驻 · LT-2"},
 		{"VideoRecognition", map[string]any{"stage_name": "1-7", "opers": []any{"测试"}}, "录像识别 · 1-7 · 识别到 1 名干员"},
 	} {
 		test.fields["token"] = "private"

@@ -54,8 +54,10 @@ var modes = map[string]bool{
 const ProgressPrefix = "@maamac:node:"
 
 type Progress struct {
-	ID    string          `json:"id"`
-	State model.TaskState `json:"state"`
+	// One-based row in the submitted Copilot book. Zero means the whole task.
+	CopilotRow int             `json:"copilot_row,omitempty"`
+	ID         string          `json:"id"`
+	State      model.TaskState `json:"state"`
 }
 
 type Runner struct {

@@ -95,9 +95,24 @@ func bookReady(doc *document) bool {
 	return false
 }
 
+// Keep toolbar actions and keyboard shortcuts on the same target after a run.
+func (a *desktop) battleContext(doc *document) bool {
+	if doc.settings == nil {
+		return false
+	}
+	switch a.page.Get() {
+	case battlePage:
+		return true
+	case executionPage:
+		run := a.live.Get().Execution
+		return run != nil && run.CopilotProfile != "" && doc.queue() != nil && run.CopilotProfile == doc.queue().profile.ID
+	}
+	return false
+}
+
 func (a *desktop) activeRun(verify bool) {
 	doc := a.doc.Peek()
-	if a.page.Peek() == battlePage && doc.settings != nil {
+	if a.battleContext(doc) {
 		if !doc.base.CoreReady || !bookReady(doc) {
 			return
 		}
@@ -125,18 +140,101 @@ func (a *desktop) changeBook(profileID, success string, edit func(*model.Book) e
 	})
 }
 
-func (a *desktop) battle(doc *document, q *queue) {
+func (a *desktop) battle(doc *document, q *queue, compact bool) {
 	p := doc.base.Settings.Profiles[doc.current.Peek()]
 	b, f := p.Copilot, doc.settings.profiles[q.profile.ID]
-	settingsPanel("作业本", func() {
-		if a.actions.Builtins != nil {
-			ui.Button("内置作业").Style(smallButton).Disabled(a.noAction).OnClick(func() { a.builtins.Set(true) })
+	left := ui.Column().Style(s.Gap(12))
+	if compact {
+		left.Style(s.NoShrink(true))
+	} else if b.Multi {
+		left.Style(s.Width(s.Percent(65)), s.NoShrink(true))
+	} else {
+		left.Style(s.Width(s.Percent(50)), s.NoShrink(true))
+	}
+	left.Children(func() {
+		a.bookSource(doc, p, compact)
+		settings := func() {
+			battlePanel("作战设置", compact, nil, func() {
+				if !b.Multi && b.Single != nil {
+					a.bookEntry(p.ID, f, *b.Single, -1, 1)
+				}
+				a.battleOptions(b, f)
+			})
 		}
-		ui.Button("选择文件…").Style(smallButton).Disabled(a.noAction).OnClick(func() {
-			a.pickFile("选择作业", false, []string{"json"}, func(path string) { a.perform("copilot-add", path) })
+		if !b.Multi {
+			settings()
+			return
+		}
+		items := func() {
+			battlePanel("作业列表", compact, func() {
+				ui.Text(func() string {
+					n := 0
+					for i := range b.Items {
+						if f.flag[entryKey("checked", i)].Get() {
+							n++
+						}
+					}
+					return fmt.Sprintf("已选 %d / %d", n, len(b.Items))
+				}).Style(muted, s.TextColor(ink))
+			}, func() {
+				if len(b.Items) == 0 {
+					ui.Text("添加普通作业或导入作业集，再勾选要运行的作业。").Style(muted)
+				}
+				for i, entry := range b.Items {
+					a.bookEntry(p.ID, f, entry, i, len(b.Items))
+				}
+			})
+		}
+		if compact {
+			items()
+			settings()
+		} else {
+			ui.Row().Style(flex, s.Align(s.Stretch), s.Gap(12)).Children(func() {
+				settings()
+				items()
+			})
+		}
+	})
+	a.battleLog(p.ID, compact)
+}
+
+func battlePanel(label string, compact bool, controls, body func()) {
+	box := ui.Column().Style(panel)
+	if compact {
+		box.Style(s.NoShrink(true))
+	} else {
+		box.Style(flex, s.Basis(0))
+	}
+	box.Children(func() {
+		ui.Row().Style(panelHead, s.Height(44), s.Padding(0, 14)).Children(func() {
+			ui.Text(label).Style(title)
+			if controls != nil {
+				ui.Spacer()
+				controls()
+			}
 		})
-	}, func() {
-		ui.Row().Style(s.NoShrink(true), s.Gap(8)).Children(func() {
+		var content ui.Element
+		if compact {
+			content = ui.Column()
+		} else {
+			content = ui.ScrollView().Style(flex)
+		}
+		content.Style(s.Gap(10), s.Padding(12)).Children(body)
+	})
+}
+
+func (a *desktop) bookSource(doc *document, p model.Profile, compact bool) {
+	b := p.Copilot
+	ui.Column().Style(panel, s.NoShrink(true), s.Gap(10), s.Padding(12, 14)).Children(func() {
+		files := func() {
+			if a.actions.Builtins != nil {
+				ui.Button("内置作业").Style(smallButton).Disabled(a.noAction).OnClick(func() { a.builtins.Set(true) })
+			}
+			ui.Button("选择文件…").Style(smallButton).Disabled(a.noAction).OnClick(func() {
+				a.pickFile("选择作业", false, []string{"json"}, func(path string) { a.perform("copilot-add", path) })
+			})
+		}
+		ui.Row().Style(s.NoShrink(true), s.Gap(6)).Children(func() {
 			for _, multi := range []bool{false, true} {
 				label := "单个作业"
 				if multi {
@@ -149,9 +247,16 @@ func (a *desktop) battle(doc *document, q *queue) {
 					}
 				})
 			}
+
 			ui.Spacer()
+			if !compact {
+				files()
+			}
 			ui.Button("加入队列").Style(smallButton).Disabled(func() bool { return a.noAction() || !bookReady(doc) }).OnClick(func() { a.perform("copilot-queue", "") })
 		})
+		if compact {
+			ui.Row().Style(s.NoShrink(true), s.Gap(8)).Children(files)
+		}
 		add := func() {
 			if v := strings.TrimSpace(a.jobSource.Peek()); v != "" {
 				a.perform("copilot-add", v)
@@ -169,29 +274,73 @@ func (a *desktop) battle(doc *document, q *queue) {
 		if b.Single != nil && requiresFetch(*b.Single) || slices.ContainsFunc(b.Items, requiresFetch) {
 			a.action("补齐作业", "copilot-fetch")
 		}
-		if b.Multi {
-			if len(b.Items) == 0 {
-				ui.Text("列表为空。可以添加多份普通作业，或导入一个作业集。").Style(muted)
-			}
-			for i, entry := range b.Items {
-				a.bookEntry(p.ID, f, entry, i, len(b.Items))
-			}
-		} else if b.Single == nil {
-			ui.Text("选择本地 JSON 文件、内置作业，或输入作业码。单个作业和作业列表分开保存。").Style(muted)
-		} else {
-			a.bookEntry(p.ID, f, *b.Single, -1, 1)
-		}
 	})
-	special := !b.Multi && b.Single != nil && b.Single.Kind != "Normal"
-	settingsPanel("作战设置", nil, func() {
-		if !b.Multi && (b.Single == nil || b.Single.Kind != "Paradox") {
+}
+
+func (a *desktop) battleLog(profileID string, compact bool) {
+	ui.DynamicOn(func() string {
+		if run := a.live.Get().Execution; run != nil && run.CopilotProfile == profileID {
+			return run.ID
+		}
+		return ""
+	}, func(id string) {
+		if id == "" {
+			battlePanel("运行日志", compact, nil, func() {
+				ui.Text("等待开始战斗").Style(caption, s.TextColor(ink))
+				ui.Text("运行后可在这里查看编队、作战步骤和执行结果。").Style(muted)
+				ui.Button("查看运行记录").Style(smallButton).OnClick(func() { a.page.Set(historyPage) })
+			})
+			return
+		}
+		initial := a.live.Peek().Execution
+		run := func() *workbench.Execution {
+			if current := a.live.Get().Execution; current != nil && current.ID == id {
+				return current
+			}
+			return initial
+		}
+		box := ui.Column().Style(s.Gap(8))
+		if compact {
+			box.Style(s.Height(310), s.NoShrink(true))
+		} else {
+			box.Style(flex, s.Basis(0))
+		}
+		box.Children(func() {
+			ui.Row().Style(s.NoShrink(true), s.Gap(8)).Children(func() {
+				stateText(func() model.TaskState { return run().State })
+				ui.Text(initial.Started.Format("01-02 15:04")).Style(muted)
+				ui.Spacer()
+				ui.Button("查看流程").Style(smallButton).OnClick(func() { a.page.Set(executionPage) })
+			})
+			view := executionView{log: ui.NewScrollState(), copied: ui.NewSignal(-1)}
+			view.logs(run, true)
+		})
+	})
+}
+
+func (a *desktop) battleOptions(b model.Book, f *profileForm) {
+	ui.DynamicOn(func() string {
+		if b.Multi {
+			for i, entry := range b.Items {
+				if f.flag[entryKey("checked", i)].Get() {
+					return entry.Kind
+				}
+			}
+		} else if b.Single != nil {
+			return b.Single.Kind
+		}
+		return "Normal"
+	}, func(kind string) {
+		if kind == "Sss" || !b.Multi && kind == "Normal" {
 			a.numberOption(f.text["loop_times"], "循环次数", "1 至 9999 次")
 		}
-		if special {
+		if kind != "Normal" {
 			ui.Text("悖论模拟与保全派驻使用作业自带的编队。").Style(muted)
 			return
 		}
-		a.flag(f.flag["use_sanity_potion"], "使用理智药")
+		if b.Multi {
+			a.flag(f.flag["use_sanity_potion"], "使用理智药")
+		}
 		a.flag(f.flag["formation"], "自动编队")
 		ui.Show(f.flag["formation"], func() {
 			a.choices(f.text["formation_index"], "编队编号", choice{"0", "当前"}, choice{"1", "1"}, choice{"2", "2"}, choice{"3", "3"}, choice{"4", "4"})
@@ -220,8 +369,8 @@ func (a *desktop) bookEntry(profileID string, f *profileForm, entry model.Entry,
 		label = "未命名作业"
 	}
 	kind := map[string]string{"Normal": "普通作业", "Paradox": "悖论模拟", "Sss": "保全派驻"}[entry.Kind]
-	ui.Column().Style(s.NoShrink(true), s.Radius(10), s.Background(tint), s.Padding(13), s.Gap(9)).Children(func() {
-		ui.Row().Style(s.Gap(8)).Children(func() {
+	ui.Column().Style(s.NoShrink(true), s.Radius(10), s.Background(tint), s.Padding(9), s.Gap(6)).Children(func() {
+		ui.Row().Style(s.Gap(3)).Children(func() {
 			if i >= 0 {
 				ui.Checkbox(f.flag[entryKey("checked", i)], "").Label(fmt.Sprintf("勾选第 %d 份作业", i+1)).Disabled(a.busy)
 			}
@@ -264,7 +413,7 @@ func (a *desktop) bookEntry(profileID string, f *profileForm, entry model.Entry,
 		if i >= 0 && entry.Kind == "Normal" {
 			ui.Row().Style(s.Gap(10)).Children(func() {
 				ui.Checkbox(f.flag[entryKey("raid", i)], "突袭").Label(fmt.Sprintf("第 %d 份作业突袭", i+1)).Disabled(a.busy)
-				a.textField(f.text[entryKey("nav", i)]).Placeholder("导航关卡，留空自动识别").Label(fmt.Sprintf("第 %d 份作业导航关卡", i+1)).Style(input, flex)
+				a.textField(f.text[entryKey("nav", i)]).Placeholder("导航关卡（自动）").Label(fmt.Sprintf("第 %d 份作业导航关卡", i+1)).Style(input, flex)
 			})
 		}
 	})

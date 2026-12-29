@@ -155,6 +155,16 @@ func (b *Batch) process(e maacore.Event, out io.Writer) error {
 		if name, _ := e.Data["subtask"].(string); name != "" {
 			line = "子任务出错 · " + name
 		}
+	case 20001:
+		if chain == "Copilot" || chain == "SSSCopilot" || chain == "ParadoxCopilot" {
+			details, _ := e.Data["details"].(map[string]any)
+			switch details["task"] {
+			case "BattleStartAll":
+				line = "作业 · 开始行动"
+			case "StageDrops-Stars-3", "StageDrops-Stars-Adverse":
+				line = "作业 · 作战成功"
+			}
+		}
 	case 20003:
 		what, _ := e.Data["what"].(string)
 		details, _ := e.Data["details"].(map[string]any)

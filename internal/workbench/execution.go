@@ -1,8 +1,11 @@
 package workbench
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"fmt"
+	"maps"
 	"slices"
 	"time"
 
@@ -13,23 +16,26 @@ import (
 // Execution is an immutable view of one admitted queue. Task parameters are
 // detached at submission. Device settings and notification targets stay out.
 type Execution struct {
-	ID      string
-	Profile string
-	Action  string
-	Started time.Time
-	State   model.TaskState
-	Lines   []string
-	Nodes   []Node
+	CopilotProfile string // Set only for a direct run from the Copilot workspace.
+	ID             string
+	Profile        string
+	Action         string
+	Started        time.Time
+	State          model.TaskState
+	Lines          []string
+	Nodes          []Node
 }
 
 type Node struct {
-	Task  model.Task
-	State model.TaskState
+	CopilotRow int
+	Summary    string
+	Task       model.Task
+	State      model.TaskState
 }
 
 func queueAction(name string) bool {
 	switch name {
-	case "run", "run-one", "run-from", "scheduled":
+	case "run", "run-one", "run-from", "scheduled", "copilot-run":
 		return true
 	}
 	return false
@@ -40,15 +46,65 @@ func (h *history) beginRun(p model.Profile, action string) {
 		ID: model.NewID(), Profile: p.Name, Action: labels[action],
 		Started: time.Now(), State: model.Running,
 	}
-	for _, task := range p.Tasks {
-		if task.Enabled {
-			run.Nodes = append(run.Nodes, Node{Task: task.Clone(), State: model.Waiting})
+	if action == "copilot-run" {
+		run.CopilotProfile = p.ID
+		run.Nodes = copilotNodes(p.Tasks[0], p.Copilot)
+	} else {
+		for _, task := range p.Tasks {
+			if task.Enabled {
+				run.Nodes = append(run.Nodes, Node{Task: task.Clone(), State: model.Waiting})
+			}
 		}
 	}
 	h.mu.Lock()
 	h.run = run
 	h.mu.Unlock()
 	h.jobLine("开始 · " + run.Action)
+	if action == "copilot-run" {
+		for i, node := range run.Nodes {
+			h.jobLine(fmt.Sprintf("作业 [%d/%d] %s · %s", i+1, len(run.Nodes), node.Task.Name, node.Summary))
+		}
+	}
+}
+
+// A book is one native task. Keep the original row IDs across unchecked gaps
+// and project only that row's settings into its read-only node.
+func copilotNodes(task model.Task, book model.Book) []Node {
+	task = task.Clone()
+	delete(task.Params, "copilot_list")
+	delete(task.Params, "list")
+	var nodes []Node
+	add := func(e model.Entry, row int) {
+		t := task
+		t.Name = cmp.Or(e.Title, e.Stage, "未命名作业")
+		t.Params = maps.Clone(task.Params)
+		t.Params["filename"] = e.Filename
+		summary := cmp.Or(e.Stage, "自动识别关卡")
+		switch e.Kind {
+		case "Paradox":
+			summary += " · 悖论模拟"
+		case "Sss":
+			summary += " · 保全派驻"
+		case "Normal":
+			if row > 0 && e.IsRaid {
+				summary += " · 突袭"
+			}
+			if row > 0 && e.NavNameOverride != "" {
+				summary += " · 导航 " + e.NavNameOverride
+			}
+		}
+		nodes = append(nodes, Node{Task: t, State: model.Waiting, CopilotRow: row, Summary: summary})
+	}
+	if book.Multi {
+		for i, e := range book.Items {
+			if e.Checked {
+				add(e, i+1)
+			}
+		}
+	} else {
+		add(*book.Single, 0)
+	}
+	return nodes
 }
 
 func (h *history) progress(update worker.Progress) {
@@ -58,6 +114,17 @@ func (h *history) progress(update worker.Progress) {
 		return
 	}
 	run := *h.run
+	if run.CopilotProfile != "" && len(run.Nodes) > 1 {
+		if !run.advanceCopilot(update) {
+			return
+		}
+		h.run = &run
+		h.invalidate()
+		return
+	}
+	if update.CopilotRow != 0 {
+		return
+	}
 	for i, node := range run.Nodes {
 		if node.Task.ID != update.ID {
 			continue
@@ -71,6 +138,46 @@ func (h *history) progress(update worker.Progress) {
 		h.invalidate()
 		return
 	}
+}
+
+// MaaCore processes the list sequentially. Loading the next file is the
+// boundary between entries. A terminal error only applies to the current row.
+func (run *Execution) advanceCopilot(update worker.Progress) bool {
+	if update.ID != run.Nodes[0].Task.ID {
+		return false
+	}
+	current := slices.IndexFunc(run.Nodes, func(n Node) bool { return n.State == model.Running })
+	if current < 0 && run.Nodes[0].State != model.Waiting {
+		return false // Ignore late callbacks after a terminal task result.
+	}
+	if update.CopilotRow != 0 {
+		next := slices.IndexFunc(run.Nodes, func(n Node) bool { return n.CopilotRow == update.CopilotRow })
+		if update.State != model.Running || next < 0 || next <= current || run.Nodes[next].State != model.Waiting {
+			return false
+		}
+		run.Nodes = slices.Clone(run.Nodes)
+		for i := max(current, 0); i < next; i++ {
+			run.Nodes[i].State = model.Completed
+		}
+		run.Nodes[next].State = model.Running
+		return true
+	}
+	if current < 0 {
+		current = 0
+	}
+	if update.State == model.Running && run.Nodes[current].State != model.Waiting {
+		return false
+	}
+	run.Nodes = slices.Clone(run.Nodes)
+	if update.State == model.Completed || update.State == model.Skipped {
+		// Older cores may only report the final result for the whole list.
+		for i := current; i < len(run.Nodes); i++ {
+			run.Nodes[i].State = update.State
+		}
+	} else {
+		run.Nodes[current].State = update.State
+	}
+	return true
 }
 
 func (h *history) endRun(err error) {

@@ -103,3 +103,91 @@ func TestExecutionScheduledBeginsOnlyAfterAdmission(t *testing.T) {
 		t.Fatal("scheduled execution missing or skipped result lost")
 	}
 }
+
+func TestExecutionDirectCopilotTracksCheckedRowsWithoutSplittingTask(t *testing.T) {
+	s := toolService(t)
+	p := &s.editor.saved.Profiles[0]
+	p.Copilot = model.Book{Multi: true, Items: []model.Entry{
+		{Filename: "maa://1", Kind: "Normal", Title: "不执行"},
+		{Filename: "maa://2", Kind: "Normal", Title: "同名", Stage: "1-7", Checked: true},
+		{Filename: "maa://3", Kind: "Normal", Title: "同名", Stage: "2-5", Checked: true, IsRaid: true, NavNameOverride: "EX-3"},
+		{Filename: "maa://4", Kind: "Normal", Title: "下一份", Stage: "3-1", Checked: true},
+	}}
+	s.journal.record("旧日志")
+	s.performRun = func(_ context.Context, job model.Profile, mode string, _ *rest.Revisit, log func(string)) error {
+		if len(job.Tasks) != 1 || len(job.Tasks[0].Params["copilot_list"].([]any)) != 3 || mode != "Run" {
+			t.Fatal("native batch split or modified")
+		}
+		id := job.Tasks[0].ID
+		s.journal.progress(worker.Progress{ID: id, State: model.Running})
+		before := s.snapshot().Execution
+		if before == nil || before.CopilotProfile != p.ID || len(before.Nodes) != 3 || before.Nodes[0].State != model.Running || before.Nodes[0].CopilotRow != 2 || before.Nodes[1].Task.Params["filename"] != "maa://3" || before.Nodes[1].Task.Params["copilot_list"] != nil {
+			t.Fatalf("wrong snapshot: %+v", before)
+		}
+		for _, row := range []int{1, 2, 3, 2, 99} {
+			s.journal.progress(worker.Progress{ID: id, State: model.Running, CopilotRow: row})
+		}
+		s.journal.progress(worker.Progress{ID: "foreign", State: model.Running, CopilotRow: 4})
+		active := s.snapshot().Execution
+		if before.Nodes[0].State != model.Running || active.Nodes[0].State != model.Completed || active.Nodes[1].State != model.Running || active.Nodes[2].State != model.Waiting {
+			t.Fatal("stale or foreign row advanced a node", active.Nodes)
+		}
+		log("部署 · 芬")
+		return context.Canceled
+	}
+	if err := s.perform(t.Context(), "copilot-run", "", nil); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	run := s.snapshot().Execution
+	lines := strings.Join(run.Lines, "\n")
+	if run.State != model.Stopped || run.Nodes[1].State != model.Stopped || run.Nodes[2].State != model.Unstarted || strings.Contains(lines, "旧日志") || strings.Contains(lines, "不执行") || !strings.Contains(lines, "2-5 · 突袭 · 导航 EX-3") || !strings.Contains(lines, "部署 · 芬") || !strings.Contains(lines, "总耗时") {
+		t.Fatal("wrong run result", run)
+	}
+	for i := range p.Copilot.Items {
+		p.Copilot.Items[i].Checked = false
+	}
+	if err := s.perform(t.Context(), "copilot-run", "", nil); err == nil || s.snapshot().Execution != run {
+		t.Fatal("invalid selection replaced previous run")
+	}
+}
+
+func TestExecutionSingleCopilotAndVerification(t *testing.T) {
+	s := toolService(t)
+	if err := s.perform(t.Context(), "copilot-add", toolOperation, nil); err != nil {
+		t.Fatal(err)
+	}
+	s.performRun = func(_ context.Context, job model.Profile, mode string, _ *rest.Revisit, log func(string)) error {
+		if mode == "Verify" {
+			log("验证通过")
+			return nil
+		}
+		s.journal.progress(worker.Progress{ID: job.Tasks[0].ID, State: model.Running})
+		return errors.New("模拟作业错误")
+	}
+	if err := s.perform(t.Context(), "copilot-run", "", nil); err == nil {
+		t.Fatal("missing failure")
+	}
+	run := s.snapshot().Execution
+	if run == nil || run.State != model.Failed || len(run.Nodes) != 1 || run.Nodes[0].State != model.Failed || run.Nodes[0].Task.Name != "主线作业" || !strings.Contains(strings.Join(run.Lines, "\n"), "模拟作业错误") {
+		t.Fatal("single operation missing", run)
+	}
+	if err := s.perform(t.Context(), "copilot-verify", "", nil); err != nil || s.snapshot().Execution != run {
+		t.Fatal("verification replaced execution", err)
+	}
+}
+
+func TestExecutionCopilotBatchResultWithoutRowCallbacks(t *testing.T) {
+	for _, state := range []model.TaskState{model.Completed, model.Skipped, model.Failed} {
+		task := model.NewTask("ParadoxCopilot")
+		run := Execution{Nodes: []Node{{Task: task, CopilotRow: 2, State: model.Waiting}, {Task: task, CopilotRow: 4, State: model.Waiting}}}
+		run.advanceCopilot(worker.Progress{ID: task.ID, State: model.Running})
+		run.advanceCopilot(worker.Progress{ID: task.ID, State: state})
+		wantSecond := state
+		if state == model.Failed {
+			wantSecond = model.Waiting
+		}
+		if run.Nodes[0].State != state || run.Nodes[1].State != wantSecond || run.advanceCopilot(worker.Progress{ID: task.ID, State: model.Running, CopilotRow: 4}) {
+			t.Fatal("terminal state lost", state, run.Nodes)
+		}
+	}
+}

@@ -98,6 +98,18 @@ func taskSummary(task model.Task) string {
 		if n := intParam(task.Params["series"]); n > 0 {
 			title += fmt.Sprintf(" · %d 连战", n)
 		}
+	case "Copilot", "ParadoxCopilot", "SSSCopilot":
+		for _, key := range []string{"copilot_list", "list"} {
+			if list, ok := task.Params[key].([]any); ok {
+				title += fmt.Sprintf(" · %d 份作业", len(list))
+			}
+		}
+		if n := intParam(task.Params["loop_times"]); n > 0 {
+			title += fmt.Sprintf(" · 循环 %d 次", n)
+		}
+		if task.Params["formation"] == true {
+			title += " · 自动编队"
+		}
 	case "Recruit":
 		if n := intParam(task.Params["times"]); n > 0 {
 			title += fmt.Sprintf(" · 最多招募 %d 次", n)
@@ -235,6 +247,7 @@ type queueRun struct {
 	lastDevice   string
 	layers       []string
 	emitRest     func(rest.Plan) error
+	progress     func(worker.Progress)
 	now          time.Time
 }
 
@@ -574,7 +587,18 @@ func (q *queueRun) runEntry(source model.Task, now time.Time) error {
 	if len(tasks) == 0 {
 		return nil
 	}
-	return q.batch(tasks, source.Kind, nil)
+	var observe observer
+	if q.progress != nil && (source.Kind == "Copilot" || source.Kind == "ParadoxCopilot") {
+		observe = func(e maacore.Event) error {
+			if e.Code == 20003 && e.Data["what"] == "CopilotListLoadTaskFileSuccess" {
+				if row := coreevents.CopilotRow(eventDetails(e)); row > 0 {
+					q.progress(worker.Progress{ID: source.ID, State: model.Running, CopilotRow: row})
+				}
+			}
+			return nil
+		}
+	}
+	return q.batch(tasks, source.Kind, observe)
 }
 
 func (q *queueRun) finish() error {
@@ -633,7 +657,7 @@ func (e *Events) filtered(before, after []model.Task) {
 
 func executePrepared(ctx context.Context, home string, layers []string, p model.Profile, mode string, v plan.Verification, c controller, now time.Time, log func(string), events Events) (err error) {
 	collector := daily.NewCollector(home, p)
-	q := &queueRun{ctx: ctx, home: home, profile: p, mode: mode, core: c, groups: groupTasks(v), results: newResults(home, p), daily: collector, log: log, layers: layers, emitRest: events.Rest, now: now}
+	q := &queueRun{ctx: ctx, home: home, profile: p, mode: mode, core: c, groups: groupTasks(v), results: newResults(home, p), daily: collector, log: log, layers: layers, emitRest: events.Rest, progress: events.Progress, now: now}
 	defer func() {
 		if closeErr := collector.Close(); closeErr != nil && log != nil {
 			log("作战日报保存失败 · " + closeErr.Error())

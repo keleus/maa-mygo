@@ -71,13 +71,19 @@ func (a *desktop) executionPage(compact bool) {
 		}
 		return ""
 	}, func(id string) {
-		back := func() { ui.Button("返回任务队列").Style(smallButton).OnClick(func() { a.page.Set(queuePage) }) }
+		back := func() {
+			if run := a.live.Peek().Execution; run != nil && run.CopilotProfile != "" {
+				ui.Button("返回自动战斗").Style(smallButton).OnClick(func() { a.page.Set(battlePage) })
+				return
+			}
+			ui.Button("返回任务队列").Style(smallButton).OnClick(func() { a.page.Set(queuePage) })
+		}
 		if id == "" {
 			a.runView = nil
 			ui.Column().Style(panel, flex, s.Align(s.Center), s.Justify(s.Center), s.Gap(12)).Children(func() {
 				ui.Icon(stack).Style(s.Width(30), s.Height(30), s.TextColor(ink))
 				ui.Text("暂无执行记录").Style(title)
-				ui.Text("手动或定时队列开始后，可在这里查看进度。").Style(muted)
+				ui.Text("运行队列或自动战斗后，可在这里查看进度。").Style(muted)
 				back()
 			})
 			return
@@ -134,7 +140,7 @@ func (v *executionView) pipeline(initial *workbench.Execution, run func() *workb
 		})
 		ui.ScrollView().TrackScroll(v.flow).Style(flex, s.Padding(6, 10)).Children(func() {
 			for i, node := range initial.Nodes {
-				v.node(i, node.Task, i == len(initial.Nodes)-1, func() model.TaskState { return run().Nodes[i].State })
+				v.node(i, node, i == len(initial.Nodes)-1, func() model.TaskState { return run().Nodes[i].State })
 			}
 			if len(initial.Nodes) == 0 {
 				ui.Text("没有启用的任务").Style(muted)
@@ -149,7 +155,8 @@ func (v *executionView) pipeline(initial *workbench.Execution, run func() *workb
 
 const nodeHeight = 62
 
-func (v *executionView) node(i int, task model.Task, last bool, state func() model.TaskState) {
+func (v *executionView) node(i int, node workbench.Node, last bool, state func() model.TaskState) {
+	task := node.Task
 	spec, _ := catalog.Lookup(task.Kind)
 	name := cmp.Or(task.Name, spec.Title, task.Kind)
 	summary := cmp.Or(spec.Hint, task.Kind)
@@ -163,6 +170,7 @@ func (v *executionView) node(i int, task model.Task, last bool, state func() mod
 			summary = fmt.Sprintf("%s · %v 次", stageLabel(stage), n)
 		}
 	}
+	summary = cmp.Or(node.Summary, summary)
 	expanded := func() bool { return v.expanded.Get() == i }
 	toggle := func() {
 		if v.expanded.Peek() == i {
@@ -228,12 +236,13 @@ func (v *executionView) node(i int, task model.Task, last bool, state func() mod
 					}).Style(muted, s.FontSize(16))
 				})
 			})
-			ui.Show(expanded, func() { nodeConfiguration(task, spec) })
+			ui.Show(expanded, func() { nodeConfiguration(node, spec) })
 		})
 	})
 }
 
-func nodeConfiguration(task model.Task, spec catalog.Spec) {
+func nodeConfiguration(node workbench.Node, spec catalog.Spec) {
+	task := node.Task
 	ui.Column().Style(s.NoShrink(true), s.Padding(10, 10, 15, 10), s.Gap(9)).Children(func() {
 		ui.Text(spec.Title+" · 本次配置（只读）").Style(caption, s.TextColor(ink))
 		field := func(name, value string) {
@@ -242,7 +251,11 @@ func nodeConfiguration(task model.Task, spec catalog.Spec) {
 				ui.Text(cmp.Or(value, "—")).Selectable().Style(s.FontSize(12), flex, s.Basis(0))
 			})
 		}
-		field("周计划", daySummary(task.Days))
+		if node.Summary != "" {
+			field("关卡", node.Summary)
+		} else {
+			field("周计划", daySummary(task.Days))
+		}
 		other := maps.Clone(task.Params)
 		for _, f := range spec.Fields {
 			value, ok := task.Params[f.Key]

@@ -84,7 +84,7 @@ func (a *desktop) pageContent(doc *document, q *queue, where page, compact bool,
 		if doc.settings != nil {
 			switch where {
 			case battlePage:
-				a.battle(doc, q)
+				a.battle(doc, q, compact)
 				return
 			case resultsPage:
 				a.results(doc, q)

@@ -36,9 +36,74 @@ func drops(v any) string {
 	return strings.Join(rows, "，")
 }
 
+// CopilotRow converts MaaCore's zero-based book ID to a display row.
+// A missing ID or the single-operation sentinel (-1) has no list row.
+func CopilotRow(details map[string]any) int {
+	id, err := strconv.Atoi(number(details["id"]))
+	if err != nil || id >= 200 {
+		return 0
+	}
+	return id + 1
+}
+
+var copilotActions = map[string]string{
+	"Deploy": "部署", "UseSkill": "释放技能", "Retreat": "撤退", "SkillDaemon": "自动释放技能",
+	"SwitchSpeed": "切换倍速", "SkillUsage": "设置技能用法", "BulletTime": "进入子弹时间",
+	"Output": "作业提示", "MoveCamera": "移动镜头", "DrawCard": "抽卡", "CheckIfStartOver": "检查是否重开",
+	"ResetStopwatch": "重置计时", "Click": "点击", "Swipe": "滑动", "SetUnitLocation": "设置干员位置",
+}
+
 func detail(what string, data map[string]any) string {
 	var parts []string
 	switch what {
+	case "CopilotPrecheckFile":
+		parts = append(parts, "预检作业")
+		if nav, _ := data["nav_name"].(string); nav != "" {
+			parts = append(parts, nav)
+		}
+	case "CopilotListLoadTaskFileSuccess":
+		parts = append(parts, "已载入作业")
+		if row := CopilotRow(data); row > 0 {
+			parts = append(parts, fmt.Sprintf("列表第 %d 份", row))
+		}
+		if stage, _ := data["stage_name"].(string); stage != "" {
+			parts = append(parts, stage)
+		}
+	case "BattleFormation":
+		parts = append(parts, "自动编队")
+		formation, _ := data["formation"].([]any)
+		var names []string
+		for _, item := range formation {
+			if name, _ := item.(string); name != "" {
+				names = append(names, name)
+			}
+		}
+		if len(names) > 0 {
+			parts = append(parts, strings.Join(names, "、"))
+		}
+	case "BattleFormationSelected":
+		if name, _ := data["selected"].(string); name != "" {
+			return "编队选中 · " + name
+		}
+	case "BattleFormationOperUnavailable":
+		name, _ := data["oper_name"].(string)
+		return "干员不满足编队要求 · " + name
+	case "BattleFormationParseFailed":
+		return "编队识别失败"
+	case "CopilotAction":
+		action, _ := data["action"].(string)
+		if label := copilotActions[action]; label != "" {
+			parts = append(parts, "作业步骤", label)
+			if target, _ := data["target"].(string); target != "" {
+				parts = append(parts, target)
+			}
+		}
+	case "SSSStage":
+		if stage, _ := data["stage"].(string); stage != "" {
+			return "保全派驻 · " + stage
+		}
+	case "SSSGamePass":
+		return "保全派驻 · 通关"
 	case "StageDrops":
 		stage, _ := data["stage"].(string)
 		if fields, ok := data["stage"].(map[string]any); ok {

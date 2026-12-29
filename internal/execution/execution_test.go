@@ -478,3 +478,30 @@ func TestMissingAnnihilationEntryIsSkippedInPipeline(t *testing.T) {
 		t.Fatal(err, last)
 	}
 }
+
+func TestCopilotRowProgressAndSafeLogs(t *testing.T) {
+	for _, kind := range []string{"Copilot", "ParadoxCopilot"} {
+		p := executionProfile(kind)
+		task := p.Tasks[0]
+		core := &fakeCore{extra: func(a appended) []maacore.Event {
+			var events []maacore.Event
+			for _, id := range []json.Number{"0", "-1", "2"} {
+				events = append(events, maacore.Event{Code: 20003, Data: map[string]any{
+					"taskchain": kind, "what": "CopilotListLoadTaskFileSuccess",
+					"details": map[string]any{"id": id, "stage_name": "1-7", "file_name": "/private/secret.json"},
+				}})
+			}
+			return append(events, maacore.Event{Code: 20003, Data: map[string]any{
+				"taskchain": kind, "what": "CopilotAction", "details": map[string]any{"action": "UseSkill", "target": "芬"},
+			}})
+		}}
+		var progress []worker.Progress
+		var lines []string
+		err := executePrepared(t.Context(), t.TempDir(), nil, p, Run, plan.Verification{Tasks: p.Tasks}, core, time.Now(), func(line string) { lines = append(lines, line) }, Events{Progress: func(v worker.Progress) { progress = append(progress, v) }})
+		want := []worker.Progress{{ID: task.ID, State: model.Running}, {ID: task.ID, State: model.Running, CopilotRow: 1}, {ID: task.ID, State: model.Running, CopilotRow: 3}, {ID: task.ID, State: model.Completed}}
+		out := strings.Join(lines, "\n")
+		if err != nil || !slices.Equal(progress, want) || !strings.Contains(out, "释放技能 · 芬") || strings.Contains(out, "secret") || len(core.all) != 1 {
+			t.Fatal(kind, err, progress, out)
+		}
+	}
+}
