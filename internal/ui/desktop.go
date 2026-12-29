@@ -7,6 +7,7 @@ import (
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/keleus/maa-mygo/assets"
 )
 
 type page int
@@ -128,6 +129,36 @@ func (a *desktop) installMenus() {
 	}))
 }
 
+func trayOptions(busy bool) mygo.TrayOptions {
+	opts := mygo.TrayOptions{
+		ID: "maa-mygo", Icon: assets.TrayIdle, IconIsTemplate: true, ToolTip: appName,
+	}
+	if busy {
+		opts.Icon = assets.TrayBusy
+		opts.ToolTip = appName + "，运行中"
+	}
+	return opts
+}
+
+// The tray continues receiving service events after the window is released.
+func (a *desktop) syncTrayIcon() {
+	if a.tray == nil {
+		return
+	}
+	busy := a.busy()
+	if busy == a.trayBusy {
+		return
+	}
+	opts := trayOptions(busy)
+	if err := a.tray.SetIcon(opts.Icon, opts.IconIsTemplate); err != nil {
+		a.fail(fmt.Errorf("无法更新菜单栏图标 · %w", err))
+		return
+	}
+	a.tray.SetToolTip(opts.ToolTip)
+	a.tray.SetAccessibilityLabel(opts.ToolTip)
+	a.trayBusy = busy
+}
+
 func (a *desktop) syncTray() {
 	if a.win == nil || os.Getenv("MAA_MAC_TEST") == "1" {
 		return
@@ -145,14 +176,16 @@ func (a *desktop) syncTray() {
 	if a.tray != nil {
 		return
 	}
-	tray, err := mygo.NewTray(mygo.TrayOptions{
-		ID: "maa-mygo", Title: "MAA", ToolTip: appName, Menu: a.trayMenu(),
-	})
+	busy := a.busy()
+	opts := trayOptions(busy)
+	opts.Menu = a.trayMenu()
+	tray, err := mygo.NewTray(opts)
 	if err != nil {
 		a.fail(fmt.Errorf("无法创建菜单栏图标，关窗将退出 · %w", err))
 		return
 	}
-	a.tray = tray
+	tray.SetAccessibilityLabel(opts.ToolTip)
+	a.tray, a.trayBusy = tray, busy
 	a.unpin = mygo.App.OnWindowAllClosed(func() {})
 	tray.OnMenuWillOpen(func() { tray.SetMenu(a.trayMenu()) })
 }

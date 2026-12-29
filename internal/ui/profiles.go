@@ -51,7 +51,7 @@ func (a *desktop) preferences(doc *document, q *queue) {
 		section("全局偏好")
 		a.flag(doc.dark, "深色模式")
 		a.flag(g.flag["menu_bar"], "关闭窗口后驻留菜单栏")
-		ui.Text("保存后生效。关窗时任务和定时继续运行，可通过菜单栏的 MAA 重新打开窗口或退出。").Style(muted)
+		ui.Text("保存后生效。关窗后任务和定时继续运行，点击菜单栏的 M 图标可重新打开窗口或退出。").Style(muted)
 		a.flag(g.flag["prevent_sleep"], "运行期间防止 Mac 睡眠")
 	})
 	settingsPanel("运行与通知", nil, func() {

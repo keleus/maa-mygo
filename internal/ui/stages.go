@@ -30,30 +30,68 @@ func stageLabel(code string) string {
 	return code
 }
 
-func (a *desktop) singleStage(plan *stagePlan) {
-	ui.Column().Style(flex, s.Basis(0), s.Gap(5)).Children(func() {
-		label := ui.Text("作战关卡").Style(caption)
-		ui.Row().Style(s.Gap(6)).Children(func() {
-			a.stageField(plan.rows.Peek()[0], func() string { return "选关" }).Label("作战关卡").LabelledBy(label)
+const stageRowHeight = 42
+
+func (a *desktop) stageEditor(plan *stagePlan) {
+	ui.Column().Style(flex, s.Basis(0), s.NoShrink(true)).Children(func() {
+		ui.Row().Style(s.Height(16), s.Gap(6)).Children(func() {
+			ui.Text("作战关卡").Style(caption)
+			ui.Show(plan.alternate, func() {
+				ui.Text("拖动排序").Style(muted)
+				ui.Spacer()
+				ui.Button("添加关卡").Style(smallButton, s.Height(22), s.TextColor(ink)).Disabled(a.busy).OnClick(func() {
+					plan.rows.Set(append(slices.Clone(plan.rows.Peek()), ui.NewSignal("")))
+				})
+			})
 		})
-		ui.Text("可搜索材料或手动输入编号").Style(muted)
+		ui.DynamicOn(plan.alternate.Get, func(alternate bool) {
+			if alternate {
+				a.stageList(plan.rows)
+				return
+			}
+			a.stageRow(plan.rows.Peek()[0], nil, nil)
+			ui.Text("可搜索材料或手动输入编号").Style(muted)
+		})
 	})
 }
 
-func (a *desktop) stageField(value *ui.Signal[string], searchLabel func() string) ui.Element {
-	if a.actions.Stages == nil {
-		return a.textField(value).Placeholder("当前 / 上次").Style(input, flex)
-	}
-	field := a.stageSelect(value)
-	ui.Button("搜索").Label(searchLabel).Tooltip("按名称、材料搜索或手动输入关卡编号").Style(smallButton).
-		Disabled(a.busy).OnClick(func() { a.stageValue.Set(value) })
-	return field
+// Reserve the same space for actions in either mode so the first selector
+// stays aligned with the other fields when the list expands.
+func (a *desktop) stageRow(value *ui.Signal[string], rowLabel func() string, controls func()) {
+	ui.Row().Style(s.Height(stageRowHeight), s.Gap(6)).Children(func() {
+		var field ui.Element
+		if a.actions.Stages == nil {
+			field = a.textField(value).Placeholder("当前 / 上次").Style(input, flex)
+		} else {
+			field = a.stageSelect(value)
+		}
+		text := "搜索关卡"
+		searchLabel := func() string { return "选关" }
+		if rowLabel != nil {
+			field.Label(func() string { return "选择" + rowLabel() })
+			text = "搜索"
+			searchLabel = func() string { return "搜索" + rowLabel() }
+		} else {
+			field.Label("作战关卡")
+		}
+		ui.Row().Style(s.Width(108), s.Height(s.Fill), s.Gap(2)).Children(func() {
+			if a.actions.Stages != nil {
+				ui.Button(text).Label(searchLabel).Style(smallButton, flex, s.Padding(0, 3)).
+					Tooltip("按名称、材料搜索或手动输入关卡编号").Disabled(a.busy).
+					OnClick(func() { a.stageValue.Set(value) })
+			}
+			if controls != nil {
+				controls()
+			}
+		})
+	})
 }
 
 // Build the catalog only on opening. The virtual list keeps the full story
 // index keyboard-accessible without mounting hundreds of rows on each edit.
 func (a *desktop) stageSelect(value *ui.Signal[string]) ui.Element {
 	sel := ui.SelectBase(value)
+	sel.Trigger.Tooltip(func() string { return stageLabel(value.Get()) })
 	sel.Trigger.Style(input, flex, s.Basis(0), s.Gap(6), s.Hover(s.Background(tint))).Disabled(a.busy).Children(func() {
 		ui.Text(func() string { return stageLabel(value.Get()) }).Style(flex, s.SingleLine(true))
 		ui.Icon(chevron).Style(s.Width(14), s.Height(14), s.TextColor(s.Palette.TextMuted))
@@ -92,70 +130,57 @@ func (a *desktop) stageSelect(value *ui.Signal[string]) ui.Element {
 
 var stageGrip = glyph("M8 5h1 M15 5h1 M8 12h1 M15 12h1 M8 19h1 M15 19h1")
 
-func (a *desktop) stageList(plan *stagePlan) {
-	rows := plan.rows
-	const height = 42
-	ui.Column().Style(s.Gap(6), s.NoShrink(true)).Children(func() {
-		ui.Row().Style(s.Gap(8)).Children(func() {
-			ui.Text("候选关卡").Style(caption)
-			ui.Text("拖动排序").Style(muted)
-			ui.Spacer()
-			ui.Button("添加关卡").Style(smallButton, s.TextColor(ink)).Disabled(a.busy).OnClick(func() {
-				rows.Set(append(slices.Clone(rows.Peek()), ui.NewSignal("")))
+func (a *desktop) stageList(rows *ui.Signal[[]*ui.Signal[string]]) {
+	// Values may repeat, particularly when adding new rows. Key by
+	// signal identity so a popup or a drag stays with the correct row.
+	list := ui.List(rows, func(v *ui.Signal[string]) *ui.Signal[string] { return v }, func(value *ui.Signal[string], row ui.ListRow) {
+		label := func() string { return fmt.Sprintf("第 %d 个候选关卡", row.Index()+1) }
+		row.Element().Label(label).OnDragMissed(func(ui.Point) {})
+		a.stageRow(value, label, func() {
+			ui.Row().Label(func() string { return "拖动" + label() }).Style(s.Gap(2), s.Width(38), s.Height(s.Fill)).Children(func() {
+				ui.Icon(stageGrip).Style(s.Width(16), s.Height(16), s.TextColor(s.Palette.TextMuted))
+				ui.Text(func() string { return fmt.Sprintf("%02d", row.Index()+1) }).Style(muted)
 			})
-		})
-		// Values may repeat, particularly when adding new rows. Key by
-		// signal identity so a popup or a drag stays with the correct row.
-		list := ui.List(rows, func(v *ui.Signal[string]) *ui.Signal[string] { return v }, func(value *ui.Signal[string], row ui.ListRow) {
-			label := func() string { return fmt.Sprintf("第 %d 个候选关卡", row.Index()+1) }
-			row.Element().Label(label).OnDragMissed(func(ui.Point) {})
-			ui.Row().Style(s.Height(s.Fill), s.Gap(6), s.Padding(0, 4), s.Radius(7), s.Hover(s.Background(tint))).Children(func() {
-				ui.Row().Label(func() string { return "拖动" + label() }).Style(s.Gap(2), s.Width(38), s.Height(s.Fill)).Children(func() {
-					ui.Icon(stageGrip).Style(s.Width(16), s.Height(16), s.TextColor(s.Palette.TextMuted))
-					ui.Text(func() string { return fmt.Sprintf("%02d", row.Index()+1) }).Style(muted)
-				})
-				a.stageField(value, func() string { return "搜索" + label() }).Label(func() string { return "选择" + label() })
-				iconButton("移除关卡", trash, func() {
-					items := rows.Peek()
-					if i := slices.Index(items, value); i >= 0 && len(items) > 1 {
-						rows.Set(slices.Delete(slices.Clone(items), i, i+1))
-					}
-				}).Label(func() string { return "移除" + label() }).Disabled(func() bool { return a.busy() || len(rows.Get()) == 1 })
-			})
-		}).RowHeight(height).Label("候选关卡列表").SelectionColor(s.Transparent).
-			Reorder(func(indices []int, to int) {
-				if !a.busy() {
-					rows.Set(ui.MoveItems(rows.Peek(), indices, to))
+			iconButton("移除关卡", trash, func() {
+				items := rows.Peek()
+				if i := slices.Index(items, value); i >= 0 && len(items) > 1 {
+					rows.Set(slices.Delete(slices.Clone(items), i, i+1))
 				}
-			}).Style(s.NoShrink(true), s.Height(func() float32 { return float32(min(5, len(rows.Get())) * height) }))
-		ui.Watch(func() int { return len(rows.Get()) }, func(count, prev int) {
-			if prev > 0 && count > prev {
-				list.ScrollTo(count-1, s.End)
-			}
+			}).Label(func() string { return "移除" + label() }).Disabled(func() bool { return a.busy() || len(rows.Get()) == 1 })
 		})
-		// Warn for known always-open choices. An unknown code may be a
-		// limited event, so don't infer permanence from today's availability.
-		blocker := ui.NewMemo(func() string {
-			items := rows.Get()
-			for _, item := range items[:len(items)-1] {
-				code := item.Get()
-				if _, ok := calendar.AnnihilationName(code); ok {
-					return stageLabel(code)
-				}
-				switch code {
-				case "", "1-7", "R8-11", "12-17-HARD", "OF-1", "OF-F3", "LS", "LS-5", "LS-6":
-					return stageLabel(code)
-				}
+	}).RowHeight(stageRowHeight).Label("候选关卡列表").SelectionColor(s.Transparent).
+		Reorder(func(indices []int, to int) {
+			if !a.busy() {
+				rows.Set(ui.MoveItems(rows.Peek(), indices, to))
 			}
-			return ""
-		})
-		ui.Text(func() string {
-			if name := blocker.Get(); name != "" {
-				return "「" + name + "」每天都可选，排在它后面的关卡不会被选中。"
-			}
-			return "按顺序只刷当天开放的第一个关卡，全部未开放则跳过。"
-		}).Style(muted, s.When(func() bool { return blocker.Get() != "" }, s.TextColor(s.Palette.Warning)))
+		}).Style(s.NoShrink(true), s.Height(func() float32 { return float32(min(5, len(rows.Get())) * stageRowHeight) }))
+	ui.Watch(func() int { return len(rows.Get()) }, func(count, prev int) {
+		if prev > 0 && count > prev {
+			list.ScrollTo(count-1, s.End)
+		}
 	})
+	// Warn for known always-open choices. An unknown code may be a
+	// limited event, so don't infer permanence from today's availability.
+	blocker := ui.NewMemo(func() string {
+		items := rows.Get()
+		for _, item := range items[:len(items)-1] {
+			code := item.Get()
+			if _, ok := calendar.AnnihilationName(code); ok {
+				return stageLabel(code)
+			}
+			switch code {
+			case "", "1-7", "R8-11", "12-17-HARD", "OF-1", "OF-F3", "LS", "LS-5", "LS-6":
+				return stageLabel(code)
+			}
+		}
+		return ""
+	})
+	ui.Text(func() string {
+		if name := blocker.Get(); name != "" {
+			return "「" + name + "」每天都可选，排在它后面的关卡不会被选中。"
+		}
+		return "按顺序只刷当天开放的第一个关卡，全部未开放则跳过。"
+	}).Style(muted, s.When(func() bool { return blocker.Get() != "" }, s.TextColor(s.Palette.Warning)))
 }
 
 func (a *desktop) stageDialog(value *ui.Signal[string], panel ui.Element) {

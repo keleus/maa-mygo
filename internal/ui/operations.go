@@ -84,6 +84,7 @@ func (a *desktop) start(action, starting, success string, run func(context.Conte
 	ctx, cancel := context.WithCancel(context.Background())
 	job := &operation{action: action, cancel: cancel}
 	a.job.Set(job)
+	a.syncTrayIcon()
 	a.status.Set(message{text: starting})
 	post, refresh := ui.Current().Post, a.actions.Refresh
 	go func() {
@@ -115,6 +116,7 @@ func (a *desktop) start(action, starting, success string, run func(context.Conte
 			if a.actions.Status != nil {
 				a.live.Set(a.actions.Status())
 			}
+			a.syncTrayIcon()
 			name := actionNames[action]
 			if action == "verify" {
 				name = "验证"
@@ -208,6 +210,7 @@ func (a *desktop) readStatus() {
 	}
 	before, now := a.live.Peek(), a.actions.Status()
 	a.live.Set(now)
+	a.syncTrayIcon()
 	if a.job.Peek() == nil && !now.Busy && (before.Busy || before.Completed != now.Completed || before.Next != now.Next) {
 		a.refreshing = true
 	}

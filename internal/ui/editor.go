@@ -93,25 +93,18 @@ func (a *desktop) inspector(doc *document, q *queue, d *taskDraft, editing *ui.S
 				if editing != nil {
 					columns = 1
 				}
-				ui.DynamicOn(d.stages.alternate.Get, func(alternate bool) {
-					keys := fightOptions
-					if alternate {
-						a.stageList(d.stages)
-					} else {
-						keys = append([]string{"stage"}, keys...)
-					}
-					for pair := range slices.Chunk(keys, columns) {
-						ui.Row().Style(s.Gap(18), s.Align(s.Start)).Children(func() {
-							for _, key := range pair {
-								if key == "stage" {
-									a.singleStage(d.stages)
-								} else {
-									a.field(d, d.fields[key], true)
-								}
+				keys := append([]string{"stage"}, fightOptions...)
+				for pair := range slices.Chunk(keys, columns) {
+					ui.Row().Style(s.Gap(18), s.Align(s.Start)).Children(func() {
+						for _, key := range pair {
+							if key == "stage" {
+								a.stageEditor(d.stages)
+							} else {
+								a.field(d, d.fields[key], true)
 							}
-						})
-					}
-				})
+						}
+					})
+				}
 			})
 		})
 	})

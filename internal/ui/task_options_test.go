@@ -2,6 +2,7 @@ package ui
 
 import (
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"testing"
 	"time"
@@ -11,6 +12,31 @@ import (
 	"github.com/keleus/maa-mygo/internal/catalog"
 	"github.com/keleus/maa-mygo/internal/workbench"
 )
+
+func TestStageDropdownStaysInPlace(t *testing.T) {
+	for _, width := range []float32{360, 900, 1160} {
+		t.Run(fmt.Sprint(width), func(t *testing.T) {
+			b := newService()
+			actions := b.actions()
+			actions.Stages = func(string, string, bool) []workbench.Stage {
+				return []workbench.Stage{{Code: "R8-11", Open: true}}
+			}
+			_, tt := mount(t, b.snapshot(), actions)
+			tt.Resize(width, 700)
+			click(t, tt, "第 2 项 · 理智作战")
+			click(t, tt, "1-7")
+			click(t, tt, "R8-11")
+			// The selected text fills the trigger up to the chevron in both modes.
+			before := find(t, tt, "R8-11")
+			for _, label := range []string{"备选关卡", "添加关卡", "备选关卡", "备选关卡"} {
+				click(t, tt, label)
+				if after := find(t, tt, "R8-11"); after != before {
+					t.Fatalf("%s moved the first stage from %v to %v", label, before, after)
+				}
+			}
+		})
+	}
+}
 
 func TestTaskSelectorsAndSteps(t *testing.T) {
 	a, tt := mount(t, sample(), workbench.Actions{})

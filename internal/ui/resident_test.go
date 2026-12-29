@@ -1,7 +1,9 @@
 package ui
 
 import (
+	"bytes"
 	"context"
+	"image/png"
 	"testing"
 	"time"
 
@@ -10,6 +12,58 @@ import (
 	"github.com/keleus/maa-mygo/internal/model"
 	"github.com/keleus/maa-mygo/internal/workbench"
 )
+
+func TestTrayTemplateIcons(t *testing.T) {
+	idle, busy := trayOptions(false), trayOptions(true)
+	if bytes.Equal(idle.Icon, busy.Icon) || idle.ToolTip == busy.ToolTip {
+		t.Fatal("tray does not distinguish idle and running states")
+	}
+	for _, opts := range []mygo.TrayOptions{idle, busy} {
+		if opts.Title != "" || !opts.IconIsTemplate || opts.ToolTip == "" {
+			t.Fatal("expected an image-only tray with a template and tooltip")
+		}
+		img, err := png.Decode(bytes.NewReader(opts.Icon))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if img.Bounds().Dx() != 36 || img.Bounds().Dy() != 36 {
+			t.Fatal("expected an 18 pt Retina icon")
+		}
+		var ink, clear bool
+		for y := range 36 {
+			for x := range 36 {
+				r, g, b, alpha := img.At(x, y).RGBA()
+				if r|g|b != 0 {
+					t.Fatal("expected black template artwork")
+				}
+				ink = ink || alpha == 0xffff
+				clear = clear || alpha == 0
+			}
+		}
+		if !ink || !clear {
+			t.Fatal("expected visible artwork on a transparent background")
+		}
+	}
+}
+
+func TestResidentTrayIconChangesWithoutWindow(t *testing.T) {
+	apptest.Reset()
+	mygo.RunOnMain(func() {
+		b := newService()
+		a := newDesktop(b.snapshot(), b.actions())
+		a.tray = &mygo.Tray{}
+		b.status.Busy = true
+		a.statusChanged()
+		if !a.trayBusy {
+			t.Error("resident operation did not switch to the running icon")
+		}
+		b.status.Busy = false
+		a.statusChanged()
+		if a.trayBusy {
+			t.Error("resident operation did not restore the idle icon")
+		}
+	})
+}
 
 func TestDraftLazyProfilesAndTasks(t *testing.T) {
 	b := newService()

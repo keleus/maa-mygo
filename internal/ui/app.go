@@ -70,6 +70,7 @@ type desktop struct {
 
 	win                                      *mygo.Window
 	tray                                     *mygo.Tray
+	trayBusy                                 bool
 	unpin                                    func()
 	bounds                                   mygo.Rectangle
 	resident                                 bool
