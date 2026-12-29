@@ -310,13 +310,13 @@ func (c *Calendar) Open(stage string) bool {
 // Explicitly typed, unlisted stages remain available for new resources.
 func (c *Calendar) RegularOpen(stage string) bool {
 	stage = strings.TrimSpace(stage)
-	idx := strings.LastIndexByte(stage, '-')
-	if idx < 0 {
-		return true
-	}
-	family, level := toUpperASCII(stage[:idx]), stage[idx+1:]
-	if _, err := parseUint8(level); err != nil {
-		return true
+	// Resource codes without a level ask MaaCore for the highest stage.
+	family := toUpperASCII(stage)
+	if idx := strings.LastIndexByte(stage, '-'); idx >= 0 {
+		if _, err := parseUint8(stage[idx+1:]); err != nil {
+			return true
+		}
+		family = family[:idx]
 	}
 	var openDays string
 	switch family {
@@ -347,7 +347,7 @@ func (c *Calendar) RegularOpen(stage string) bool {
 }
 
 // FightStage resolves the stage to run for a Fight task.
-// If backup_stages is empty or absent, known permanent resource/chip rotation
+// If backup_stages is absent, known permanent resource/chip rotation
 // stages are skipped when closed today; other stages are returned unchanged.
 // Otherwise, the first open stage among [stage, backup_stages...] is returned.
 func (c *Calendar) FightStage(task model.Task) (string, bool) {
@@ -430,8 +430,12 @@ func (c *Calendar) Apply(p *model.Profile, log func(string)) {
 				}
 				continue
 			}
-			if stage != "" && curStage != stage {
-				emit(fmt.Sprintf("%s · 使用备用关卡 %s", taskTitle(task), stage))
+			if curStage != stage {
+				label := stage
+				if stage == "" {
+					label = "当前 / 上次"
+				}
+				emit(fmt.Sprintf("%s · 使用备用关卡 %s", taskTitle(task), label))
 				if task.Params == nil {
 					task.Params = map[string]any{}
 				}
@@ -515,11 +519,8 @@ func taskTitle(task model.Task) string {
 func backupStages(v any) ([]string, bool) {
 	switch s := v.(type) {
 	case []string:
-		return s, len(s) > 0
+		return s, true
 	case []any:
-		if len(s) == 0 {
-			return nil, false
-		}
 		out := make([]string, 0, len(s))
 		for _, item := range s {
 			if str, ok := item.(string); ok {

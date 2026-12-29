@@ -22,7 +22,7 @@ func toolRuntime(t *testing.T, home, resource string) {
 func TestStageAndBuiltinIndexesFollowLayers(t *testing.T) {
 	s := toolService(t)
 	home := s.editor.home
-	if len(s.stages("", false)) == 0 || len(s.builtins("")) != 0 {
+	if len(s.stages("Official", "", false)) == 0 || len(s.builtins("")) != 0 {
 		t.Fatal("no-core editing should still offer permanent stages")
 	}
 	toolRuntime(t, home, "101")
@@ -44,11 +44,11 @@ func TestStageAndBuiltinIndexesFollowLayers(t *testing.T) {
 	if err := os.Symlink(filepath.Dir(outside), filepath.Join(home, prefix, "alias-dir")); err != nil {
 		t.Fatal(err)
 	}
-	stages := s.stages("暴君", true)
+	stages := s.stages("Official", "暴君", true)
 	if len(stages) != 1 || stages[0].Code != "1-7" || !stages[0].Open || !strings.Contains(stages[0].Detail, "6 理智") {
 		t.Fatalf("bad stage lookup: %+v", stages)
 	}
-	activities := s.stages("测试活动", false)
+	activities := s.stages("Official", "测试活动", false)
 	if len(activities) != 1 || activities[0].Code != "XY-8" {
 		t.Fatalf("incompatible event stage offered: %+v", activities)
 	}
@@ -68,20 +68,14 @@ func TestStageAndBuiltinIndexesFollowLayers(t *testing.T) {
 	if row := s.editor.settings().Profiles[0].Copilot.Single; row == nil || row.Title != "最新作业" || row.Stage != "1-7" {
 		t.Fatal("index did not resolve to the selected builtin operation")
 	}
-	if _, err := s.editor.configure(func(cfg *model.Settings) error {
-		cfg.Profiles[0].Device["client"] = "YoStarEN"
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if len(s.stages("测试活动", false)) != 0 {
+	if len(s.stages("YoStarEN", "测试活动", false)) != 0 {
 		t.Fatal("event stage leaked across clients")
 	}
 	toolRuntime(t, home, "")
 	if rows := s.builtins("雷神工业"); len(rows) != 1 || rows[0].Name != "主线作业" || rows[0].Path != "builtin://"+key {
 		t.Fatalf("library did not rebind after rollback: %+v", rows)
 	}
-	if len(s.stages("暴君", false)) != 0 {
+	if len(s.stages("Official", "暴君", false)) != 0 {
 		t.Fatal("old catalog retained after rollback")
 	}
 }
@@ -94,7 +88,7 @@ func TestIndexConcurrentReaders(t *testing.T) {
 	for range 8 {
 		group.Go(func() {
 			for range 8 {
-				stages := s.stages("1-7", true)
+				stages := s.stages("Official", "1-7", true)
 				rows := s.builtins("sample")
 				if len(rows) != 1 || rows[0].Name != "主线作业" || !slices.ContainsFunc(stages, func(stage Stage) bool { return stage.Code == "1-7" }) {
 					t.Error("missing or modified cached entry")

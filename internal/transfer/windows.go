@@ -347,9 +347,8 @@ func convertTask(v, game any) (model.Task, bool) {
 		if isTrue(getField(v, "UseOptionalStage")) {
 			backups := []any{}
 			for _, s := range stages[min(1, len(stages)):] {
-				if s != "" {
-					backups = append(backups, s)
-				}
+				// Empty is an explicit Current/Last choice in the stage plan.
+				backups = append(backups, s)
 			}
 			p["backup_stages"] = backups
 		}

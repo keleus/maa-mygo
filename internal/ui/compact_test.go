@@ -17,7 +17,7 @@ func TestCompactLayout(t *testing.T) {
 			b.settings.Profiles[0].Name = strings.Repeat("测试配置", 4)
 			actions := b.actions()
 			actions.Builtins = func(string) []workbench.Result { return []workbench.Result{{Name: "示例作业", Path: "demo"}} }
-			actions.Stages = func(string, bool) []workbench.Stage { return []workbench.Stage{{Code: "1-7", Name: "暴君"}} }
+			actions.Stages = func(string, string, bool) []workbench.Stage { return []workbench.Stage{{Code: "1-7", Name: "暴君"}} }
 			a, tt := mount(t, b.snapshot(), actions)
 			tt.SetTitleBar(ui.TitleBar{Left: 80, Height: 66, Bottom: 40})
 			tt.Resize(w, h)
@@ -56,9 +56,16 @@ func TestCompactLayout(t *testing.T) {
 			tt.Frame()
 			click(t, tt, "第 2 项 · 理智作战")
 			check("返回队列", "编辑 JSON", "只运行此项", "从此项运行", "只验证此项", "任务别名", "周计划")
+			click(t, tt, "1-7")
+			check("暴君")
+			tt.Key(0, ui.KeyEscape)
 			click(t, tt, "选关")
 			check("搜索关卡", "仅显示开放关卡", "选择 1-7", "使用当前关卡", "关闭")
 			click(t, tt, "选择 1-7")
+			click(t, tt, "备选关卡")
+			click(t, tt, "添加关卡")
+			check("候选关卡列表", "拖动第 1 个候选关卡", "选择第 2 个候选关卡", "搜索第 2 个候选关卡", "移除第 1 个候选关卡")
+			click(t, tt, "备选关卡")
 			replace(t, tt, "任务别名", "新任务")
 			click(t, tt, "周计划")
 			check("周一", "周日", "每天")

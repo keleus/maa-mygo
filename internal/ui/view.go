@@ -238,10 +238,12 @@ func (d *taskDraft) summary() string {
 		}
 		return d.task.Kind
 	}
-	stage, times := strings.TrimSpace(d.fields["stage"].text()), strings.TrimSpace(d.fields["times"].text())
-	if stage == "" {
-		stage = "当前关卡"
+	rows := d.stages.rows.Get()
+	stage := stageLabel(strings.TrimSpace(rows[0].Get()))
+	if d.stages.alternate.Get() && len(rows) > 1 {
+		stage += fmt.Sprintf(" 等 %d 关", len(rows))
 	}
+	times := strings.TrimSpace(d.fields["times"].text())
 	if _, err := d.fields["times"].parse(true); err != nil {
 		return stage + " · 次数待修正"
 	}

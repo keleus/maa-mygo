@@ -74,28 +74,44 @@ func (a *desktop) inspector(doc *document, q *queue, d *taskDraft, editing *ui.S
 			a.textArea(d.raw).Label("JSON 参数").Style(s.Height(246), s.Padding(12), s.Radius(8), s.Background(tint))
 		}, func() {
 			if d.task.Kind != "Fight" {
-				a.parameters(d.other)
+				a.parameters(d)
 				return
 			}
-			ui.Row().Children(func() {
+			ui.Row().Style(s.Gap(6)).Children(func() {
 				ui.Segmented(d.tab, "作战设置", "更多参数").Label("参数编辑方式")
+				ui.Spacer()
+				ui.Show(func() bool { return d.tab.Get() == 0 }, func() {
+					ui.Switch(d.stages.alternate, "备选关卡").Disabled(a.busy).Tooltip("开启后可拖动排序，关闭后保存只保留第一关")
+				})
 			})
 			ui.DynamicOn(d.tab.Get, func(tab int) {
 				if tab == 1 {
-					a.parameters(d.other)
+					a.parameters(d)
 					return
 				}
 				columns := 2
 				if editing != nil {
 					columns = 1
 				}
-				for pair := range slices.Chunk(fightKeys, columns) {
-					ui.Row().Style(s.Gap(18), s.Align(s.Start)).Children(func() {
-						for _, key := range pair {
-							a.field(d.fields[key], true)
-						}
-					})
-				}
+				ui.DynamicOn(d.stages.alternate.Get, func(alternate bool) {
+					keys := fightOptions
+					if alternate {
+						a.stageList(d.stages)
+					} else {
+						keys = append([]string{"stage"}, keys...)
+					}
+					for pair := range slices.Chunk(keys, columns) {
+						ui.Row().Style(s.Gap(18), s.Align(s.Start)).Children(func() {
+							for _, key := range pair {
+								if key == "stage" {
+									a.singleStage(d.stages)
+								} else {
+									a.field(d, d.fields[key], true)
+								}
+							}
+						})
+					}
+				})
 			})
 		})
 	})
@@ -177,7 +193,25 @@ func (a *desktop) textArea(value *ui.Signal[string]) *ui.TextAreaElement {
 	return field
 }
 
-func (a *desktop) parameters(fields []*parameter) {
+func (a *desktop) parameters(d *taskDraft) {
+	fields := d.other
+	if d.task.Kind == "Reclamation" || d.task.Kind == "Roguelike" {
+		// A change of theme may invalidate the selected mode. Never reset
+		// imported data merely because the inspector was opened.
+		theme := d.fields["theme"].value
+		last := theme.Peek()
+		ui.Watch(theme.Get, func(next, _ string) {
+			if next == last {
+				return
+			}
+			last = next
+			modes := d.fieldOptions("mode")
+			mode := d.fields["mode"].value
+			if !slices.ContainsFunc(modes, func(c choice) bool { return c.value == mode.Peek() }) {
+				mode.Set(modes[0].value)
+			}
+		})
+	}
 	if len(fields) == 0 {
 		ui.Text("此任务无需额外设置").Style(muted)
 		return
@@ -210,11 +244,11 @@ func (a *desktop) parameters(fields []*parameter) {
 			})
 			return
 		}
-		a.field(p, false)
+		a.field(d, p, false)
 	})
 }
 
-func (a *desktop) field(p *parameter, fight bool) {
+func (a *desktop) field(d *taskDraft, p *parameter, fight bool) {
 	spec := p.spec
 	problem := ui.NewMemo(func() string {
 		if _, err := p.parse(fight); err != nil {
@@ -225,26 +259,33 @@ func (a *desktop) field(p *parameter, fight bool) {
 	invalid := func() bool { return problem.Get() != "" }
 	box := ui.Column().Style(s.Gap(5), s.NoShrink(true))
 	if fight {
-		box.Style(flex)
+		box.Style(flex, s.Basis(0))
 	}
 	box.Children(func() {
 		label := ui.Text(spec.Title).Style(caption).Tooltip(spec.Key)
 		var in ui.Element
-		if fight && spec.Key == "stage" && a.actions.Stages != nil {
-			ui.Row().Style(s.Gap(6)).Children(func() {
-				in = a.textField(p.value).Style(input, flex)
-				ui.Button("选关").Style(smallButton).Disabled(a.busy).OnClick(func() { a.chooseStage(p.value) })
-			})
-		} else if spec.Type == "path" {
+		options := ui.NewMemoFunc(func() []choice { return d.fieldOptions(spec.Key) }, slices.Equal)
+		switch {
+		case len(ui.Untrack(options.Get)) > 0:
+			in = a.taskSelect(options, p)
+			if spec.Key != "interval" {
+				spec.Hint = ""
+			}
+		case spec.Type == "int":
+			in = a.numberField(p, fight)
+		case spec.Type == "numbers":
+			in = a.stars(p)
+			spec.Hint = ""
+		case spec.Type == "path":
 			ui.Row().Style(s.Gap(6)).Children(func() {
 				in = a.textField(p.value).Style(input, flex)
 				ui.Button("选择…").Label("选择" + spec.Title).Style(smallButton).Disabled(a.busy).OnClick(func() {
 					a.pickFile("选择"+spec.Title, false, nil, func(path string) { p.value.Set(path) })
 				})
 			})
-		} else if spec.Type == "array" || spec.Type == "object" {
+		case spec.Type == "array" || spec.Type == "object":
 			in = a.textArea(p.value).Style(s.Height(88), s.Background(tint))
-		} else {
+		default:
 			in = a.textField(p.value).Style(input)
 		}
 		in.Label(spec.Title).LabelledBy(label).Invalid(invalid)

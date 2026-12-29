@@ -307,7 +307,7 @@ func TestClientInstallWaitsForCleanIdleDesktop(t *testing.T) {
 func TestStagePickerAndRecognition(t *testing.T) {
 	b := newService()
 	actions := b.actions()
-	actions.Stages = func(query string, openOnly bool) []workbench.Stage {
+	actions.Stages = func(client, query string, openOnly bool) []workbench.Stage {
 		if query == "货物" || openOnly {
 			return []workbench.Stage{{Code: "CE-6", Name: "货物运送", Open: true}}
 		}
@@ -325,7 +325,7 @@ func TestStagePickerAndRecognition(t *testing.T) {
 	}
 	replace(t, tt, "搜索关卡", "货物")
 	click(t, tt, "选择 CE-6")
-	if !tt.HasExactText("CE-6") || a.doc.Peek().queue().current().fields["stage"].text() != "CE-6" {
+	if !tt.HasExactText("CE-6") || a.doc.Peek().queue().current().stages.rows.Peek()[0].Peek() != "CE-6" {
 		t.Fatal("stage selection not reflected in form")
 	}
 	click(t, tt, "识别结果")

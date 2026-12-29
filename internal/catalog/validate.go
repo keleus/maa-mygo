@@ -165,13 +165,15 @@ func validateFight(p map[string]any) error {
 		return errors.New("作战次数应大于 0，留空则不限次数")
 	}
 	if stages, ok := asSlice(p["backup_stages"]); ok && len(stages) > 0 {
-		if !hasNonEmptyString(p, "stage") {
+		// An explicit empty string denotes Current/Last in any row.
+		// A missing first stage or a whitespace-only code is still invalid.
+		if stage, ok := p["stage"].(string); !ok || stage != "" && strings.TrimSpace(stage) == "" {
 			return errors.New("使用备用关卡时请填写首选关卡")
 		}
 		for _, v := range stages {
 			s, ok := v.(string)
-			if !ok || strings.TrimSpace(s) == "" {
-				return errors.New("备用关卡不能为空")
+			if !ok || s != "" && strings.TrimSpace(s) == "" {
+				return errors.New("备用关卡不能为空白字符")
 			}
 		}
 	}
@@ -609,7 +611,7 @@ func validateRoguelike(p map[string]any) error {
 	if s, ok := p["theme"].(string); ok {
 		theme = s
 	}
-	if !slices.Contains(rogueModes(theme), mode) {
+	if !slices.Contains(RogueModes(theme), mode) {
 		return errors.New("该主题不支持当前模式")
 	}
 	for _, k := range []string{"core_char_list", "collectible_mode_core_char_list"} {
@@ -662,7 +664,8 @@ func validateRoguelike(p map[string]any) error {
 	return nil
 }
 
-func rogueModes(theme string) []int64 {
+// RogueModes lists the modes supported by the selected theme.
+func RogueModes(theme string) []int64 {
 	if theme == "BlackFlow" {
 		return []int64{0, 1, 30001, 30003}
 	}

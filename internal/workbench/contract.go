@@ -56,7 +56,7 @@ type Actions struct {
 	Stop       func()
 	Editing    func(bool)
 	Results    func() ([]Result, error)
-	Stages     func(query string, openOnly bool) []Stage
+	Stages     func(client, query string, openOnly bool) []Stage
 	Builtins   func(query string) []Result
 }
 

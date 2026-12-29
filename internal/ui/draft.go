@@ -26,6 +26,7 @@ type taskDraft struct {
 	name     *ui.Signal[string]
 	enabled  *ui.Signal[bool]
 	days     *ui.Signal[[7]bool]
+	stages   *stagePlan
 	fields   map[string]*parameter
 	other    []*parameter
 	tab      *ui.Signal[int]
@@ -42,7 +43,75 @@ type parameter struct {
 	flag    *ui.Signal[bool]
 }
 
-var fightKeys = []string{"stage", "times", "series", "medicine", "stone", "medicine_expire_days"}
+var fightOptions = []string{"times", "series", "medicine", "stone", "medicine_expire_days"}
+var fightKeys = append([]string{"stage", "backup_stages"}, fightOptions...)
+
+// The editor treats all rows alike. Only the saved task distinguishes the
+// first entry from the others. An empty backup_stages array keeps the mode
+// enabled even when there is only one row.
+type stagePlan struct {
+	alternate    *ui.Signal[bool]
+	rows         *ui.Signal[[]*ui.Signal[string]]
+	initial      []string
+	wasAlternate bool
+}
+
+func newStagePlan(params map[string]any) *stagePlan {
+	stage, _ := params["stage"].(string)
+	codes := []string{stage}
+	switch backups := params["backup_stages"].(type) {
+	case []string:
+		codes = append(codes, backups...)
+	case []any:
+		for _, raw := range backups {
+			if code, ok := raw.(string); ok {
+				codes = append(codes, code)
+			}
+		}
+	}
+	rows := make([]*ui.Signal[string], len(codes))
+	for i, code := range codes {
+		rows[i] = ui.NewSignal(code)
+	}
+	alternate := params["backup_stages"] != nil
+	return &stagePlan{alternate: ui.NewSignal(alternate), rows: ui.NewSignalFunc(rows, slices.Equal), initial: codes, wasAlternate: alternate}
+}
+
+func (p *stagePlan) changed() bool {
+	rows := p.rows.Get()
+	if p.alternate.Get() != p.wasAlternate {
+		return true
+	}
+	if !p.wasAlternate {
+		return rows[0].Get() != p.initial[0]
+	}
+	if len(rows) != len(p.initial) {
+		return true
+	}
+	for i, row := range rows {
+		if row.Get() != p.initial[i] {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *stagePlan) write(params map[string]any) {
+	rows := p.rows.Peek()
+	params["stage"] = rows[0].Peek()
+	if !p.alternate.Peek() {
+		delete(params, "backup_stages")
+		if rows[0].Peek() == "" {
+			delete(params, "stage")
+		}
+		return
+	}
+	backups := make([]any, len(rows)-1)
+	for i, row := range rows[1:] {
+		backups[i] = row.Peek()
+	}
+	params["backup_stages"] = backups
+}
 
 func (p *parameter) text() string {
 	if p.flag != nil {
@@ -58,6 +127,10 @@ func (p *parameter) text() string {
 }
 
 func (p *parameter) parse(fight bool) (any, error) {
+	if p.spec.Type == "numbers" && p.text() == "" {
+		// Recruit requires both arrays even when no stars are selected.
+		return []any{}, nil
+	}
 	v, err := catalog.Parse(p.spec, p.text())
 	if err != nil {
 		return nil, err
@@ -75,6 +148,7 @@ func newDraft(task workbench.Task, kind workbench.Kind) *taskDraft {
 	}
 	// Fight summaries use the stage and count even outside the inspector.
 	if task.Kind == "Fight" {
+		d.stages = newStagePlan(task.Params)
 		d.prepareFields()
 	}
 	return d
@@ -88,6 +162,9 @@ func (d *taskDraft) prepareFields() {
 	spec, _ := catalog.Lookup(task.Kind)
 	d.fields = make(map[string]*parameter, len(spec.Fields))
 	for _, f := range spec.Fields {
+		if d.stages != nil && (f.Key == "stage" || f.Key == "backup_stages") {
+			continue
+		}
 		text := catalog.Display(f, task.Params[f.Key])
 		p := &parameter{spec: f, initial: text}
 		if f.Type == "bool" {
@@ -112,6 +189,9 @@ func (d *taskDraft) title() string {
 func (d *taskDraft) changed() bool {
 	if d.replaced || d.name.Get() != d.task.Name || d.enabled.Get() != d.task.Enabled || d.days.Get() != d.task.Days ||
 		d.rawMode.Get() && d.raw.Get() != d.rawStart {
+		return true
+	}
+	if d.stages != nil && d.stages.changed() {
 		return true
 	}
 	for _, param := range d.fields {
@@ -147,10 +227,13 @@ func (d *taskDraft) params() (map[string]any, error) {
 		return p, nil
 	}
 	fight := d.task.Kind == "Fight"
+	if fight && d.stages.changed() {
+		d.stages.write(p)
+	}
 	spec, _ := catalog.Lookup(d.task.Kind)
 	for _, f := range spec.Fields {
 		param := d.fields[f.Key]
-		if param.text() == param.initial {
+		if param == nil || param.text() == param.initial {
 			continue
 		}
 		v, err := param.parse(fight)

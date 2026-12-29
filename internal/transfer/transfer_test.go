@@ -815,3 +815,16 @@ func TestUniqueAndAdditionalWindowsMappings(t *testing.T) {
 		t.Fatalf("expected error on invalid RunDurationLimitMinutes")
 	}
 }
+
+func TestWindowsStagePlanKeepsCurrentStage(t *testing.T) {
+	task, ok := convertTask(map[string]any{
+		"$type": "FightTask", "UseOptionalStage": true,
+		"StagePlan": []any{"CE", "", "1-7"},
+	}, nil)
+	if !ok || task.Params["stage"] != "CE" || !reflect.DeepEqual(task.Params["backup_stages"], []any{"", "1-7"}) {
+		t.Fatalf("Windows stage priority changed: %v", task.Params)
+	}
+	if err := catalog.Validate("Fight", task.Params); err != nil {
+		t.Fatal(err)
+	}
+}

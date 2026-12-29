@@ -460,6 +460,8 @@ func TestValidateFight(t *testing.T) {
 		{"stage": "1-7", "series": 0, "medicine": 0, "stone": 0, "medicine_expire_days": 0},
 		{"stage": "1-7", "times": 3, "backup_stages": []any{"CE-6", "CA-5"}},
 		{"stage": "1-7", "backup_stages": []any{}},
+		{"stage": "", "backup_stages": []any{"1-7"}},
+		{"stage": "CE", "backup_stages": []any{""}},
 		{"inventory_target": true, "drops": map[string]any{"30012": 10}},
 		{"drops": map[string]any{}}, // allowed when inventory_target is not true
 	}

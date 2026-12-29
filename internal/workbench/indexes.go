@@ -107,13 +107,8 @@ func (s *service) results() ([]Result, error) {
 	return out, nil
 }
 
-func (s *service) stages(query string, openOnly bool) []Stage {
-	// This callback runs for each keystroke. Read only the selected client
-	// instead of cloning all profiles and their queues.
-	s.editor.mu.Lock()
-	settings := s.editor.saved
-	client, _ := settings.Profiles[settings.Selected].Device["client"].(string)
-	s.editor.mu.Unlock()
+// The form supplies its draft client so opening a picker never commits edits.
+func (s *service) stages(client, query string, openOnly bool) []Stage {
 	catalog := s.catalog.stageCatalog(s.editor.home)
 	choices := catalog.Search(client, time.Now(), query, calendar.SearchOptions{OnlyOpen: openOnly, AllowLast: true})
 	rows := make([]Stage, 0, len(choices))

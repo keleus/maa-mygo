@@ -689,3 +689,68 @@ func TestStageCatalogMenuAndSearch(t *testing.T) {
 		t.Fatal("ValidManualCode failed")
 	}
 }
+
+func TestResourcePrefixesFollowNumberedStages(t *testing.T) {
+	mon := mondayResetCN()
+	for day := range 7 {
+		cal := New(nil, "Official", mon.AddDate(0, 0, day))
+		for _, code := range []string{"CE", "AP", "LS", "CA", "SK"} {
+			if cal.Open(code) != cal.Open(code+"-5") {
+				t.Errorf("day %d: %s disagrees with numbered stage", day, code)
+			}
+		}
+	}
+	cat := NewCatalog(nil, nil, nil, "")
+	for _, code := range []string{"ce", "ce-4", "ce-6"} {
+		if rows := cat.Search("Official", mon, code, SearchOptions{OnlyOpen: true}); len(rows) > 0 {
+			t.Errorf("closed resource stage offered: %v", rows)
+		}
+	}
+	rows := cat.Search("Official", mon, "ap", SearchOptions{OnlyOpen: true})
+	if len(rows) < 2 || rows[0].Code != "AP" || rows[1].Code != "AP-5" {
+		t.Errorf("missing highest or exact resource stage: %v", rows)
+	}
+	task := model.NewTask("Fight")
+	task.Params = map[string]any{"stage": "CE", "backup_stages": []any{"AP", "1-7"}}
+	if stage, ok := cat.Calendar("Official", mon).FightStage(task); !ok || stage != "AP" {
+		t.Fatalf("selected %q on Monday", stage)
+	}
+}
+
+func TestAlternateStagePlanSelectsOneOrSkips(t *testing.T) {
+	cal := New(nil, "Official", mondayResetCN())
+	for _, tc := range []struct {
+		name, first string
+		rest        []any
+		want        string
+		skip        bool
+	}{
+		{"first open wins", "CE", []any{"AP", "1-7"}, "AP", false},
+		{"permanent blocks later choices", "1-7", []any{"AP", "CE"}, "1-7", false},
+		{"current as fallback", "CE", []any{"", "1-7"}, "", false},
+		{"current as first", "", []any{"AP"}, "", false},
+		{"all closed", "CE", []any{"CA", "PR-D-1"}, "", true},
+		{"one closed row", "CE", []any{}, "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			task := model.NewTask("Fight")
+			task.Params = map[string]any{"stage": tc.first, "backup_stages": tc.rest}
+			profile := model.BlankProfile("test")
+			profile.Tasks = []model.Task{task}
+			cal.Apply(&profile, nil)
+			if tc.skip {
+				if len(profile.Tasks) != 0 {
+					t.Fatal("closed plan was scheduled")
+				}
+				return
+			}
+			if len(profile.Tasks) != 1 {
+				t.Fatalf("scheduled %d tasks", len(profile.Tasks))
+			}
+			params := plan.Params("Fight", profile.Tasks[0].Params, profile.Device)
+			if params["stage"] != tc.want || params["backup_stages"] != nil {
+				t.Fatalf("executor received %v, expected only %q", params, tc.want)
+			}
+		})
+	}
+}

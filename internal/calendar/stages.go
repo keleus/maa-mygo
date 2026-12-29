@@ -122,6 +122,10 @@ func NormalizeStage(value string) string {
 	if tail, ok := strings.CutPrefix(upper, "SSREOPEN-"); ok {
 		return "SSReopen-" + tail
 	}
+	switch upper {
+	case "CE", "AP", "CA", "LS", "SK":
+		return upper
+	}
 	if strings.ContainsRune(s, '-') && allASCIIAlnumOr(s, "-") {
 		return upper
 	}
@@ -477,6 +481,11 @@ func (cat *Catalog) Menu(client string, now time.Time) Menu {
 		add("剿灭作战", entry.code, entry.name)
 	}
 	for _, row := range [][2]string{
+		{"CE", "龙门币 · 最高可代理关卡"},
+		{"AP", "采购凭证 · 最高可代理关卡"},
+		{"CA", "技巧概要 · 最高可代理关卡"},
+		{"LS", "作战记录 · 最高可代理关卡"},
+		{"SK", "碳素 · 最高可代理关卡"},
 		{"CE-6", "货物运送 · 龙门币"},
 		{"LS-6", "战术演习 · 作战记录"},
 		{"CA-5", "空中威胁 · 技巧概要"},
@@ -569,12 +578,14 @@ func (cat *Catalog) Search(client string, now time.Time, query string, opts Sear
 
 		if !opts.ActivitiesOnly && ValidManualCode(exact) && !hasStageCode(menu, mainStages, exact) {
 			looksLikeStage := strings.ContainsRune(exact, '-') && isASCIIDigit(exact[len(exact)-1])
-			if len(result) == 0 || looksLikeStage {
+			closed := !cat.Calendar(client, now).RegularOpen(exact)
+			if (!closed || !opts.OnlyOpen) && (len(result) == 0 || looksLikeStage) {
 				result = slices.Insert(result, 0, Choice{
-					Code:  exact,
-					Label: exact,
-					Info:  "直接使用此编号",
-					Group: "手动输入",
+					Code:   exact,
+					Label:  exact,
+					Info:   "直接使用此编号",
+					Group:  "手动输入",
+					Closed: closed,
 				})
 			}
 		}

@@ -3,74 +3,12 @@ package ui
 import (
 	"context"
 	"path/filepath"
-	"slices"
-	"strings"
 
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/keleus/maa-mygo/internal/workbench"
 )
-
-func (a *desktop) chooseStage(value *ui.Signal[string]) {
-	if a.actions.Stages == nil || a.busy() || a.composing != nil {
-		return
-	}
-	doc := a.doc.Peek()
-	if doc.settings != nil {
-		q := doc.queue()
-		current := doc.base.Settings.Profiles[doc.current.Peek()]
-		if doc.current.Peek() != doc.base.Selected || doc.settings.profiles[q.profile.ID].text["client"].Peek() != current.Device["client"] {
-			if !a.savePending() {
-				return
-			}
-			value = a.doc.Peek().queue().current().fields["stage"].value
-		}
-	}
-	a.stageValue.Set(value)
-}
-
-func (a *desktop) stageDialog(value *ui.Signal[string], panel ui.Element) {
-	panel.Label("选择作战关卡").Style(dialogWidth(580), s.Height(490), s.Gap(14))
-	query, open := ui.NewSignal(""), ui.NewSignal(false)
-	ui.Row().Style(s.NoShrink(true), s.Gap(12)).Children(func() {
-		ui.Text("选择作战关卡").Style(title)
-		ui.Spacer()
-		ui.Checkbox(open, "仅显示开放关卡")
-	})
-	ui.SearchField(query).Label("搜索关卡").Placeholder("输入关卡编号、名称或材料").Style(s.Height(34), s.NoShrink(true))
-	filtered := ui.NewMemoFunc(func() []workbench.Stage {
-		return a.actions.Stages(strings.TrimSpace(query.Get()), open.Get())
-	}, slices.Equal)
-	ui.List(filtered, func(stage workbench.Stage) string { return stage.Code }, func(stage workbench.Stage, row ui.ListRow) {
-		label := stage.Code
-		if label == "" {
-			label = "当前关卡"
-		}
-		ui.Button("").Label("选择 "+label).Style(s.Height(s.Fill), s.Gap(12), s.Padding(0, 12), s.BorderWidth(0), s.Background(tint),
-			s.Hover(s.Background(soft))).Disabled(a.busy).OnClick(func() {
-			value.Set(stage.Code)
-			a.stageValue.Set(nil)
-		}).Children(func() {
-			ui.Text(label).Style(caption, s.TextColor(ink), s.Width(100), s.SingleLine(true))
-			ui.Column().Style(flex, s.Gap(3)).Children(func() {
-				ui.Text(stage.Name).Style(caption, s.SingleLine(true))
-				if stage.Detail != "" {
-					ui.Text(stage.Detail).Style(muted, s.SingleLine(true)).Tooltip(stage.Detail)
-				}
-			})
-			if !stage.Open {
-				ui.Text("未开放").Style(muted)
-			}
-		})
-	}).Style(flex, s.Gap(5)).RowHeight(52).Label("关卡列表").Children(func() {
-		ui.Text("没有匹配的关卡。也可以返回表单，手动填入关卡编号。").Style(muted, s.Padding(20))
-	})
-	ui.Row().Style(s.Justify(s.End), s.Gap(8), s.NoShrink(true)).Children(func() {
-		ui.Button("使用当前关卡").Disabled(a.busy).OnClick(func() { value.Set(""); a.stageValue.Set(nil) })
-		ui.Button("关闭").OnClick(func() { a.stageValue.Set(nil) })
-	})
-}
 
 func (a *desktop) results(doc *document, q *queue) {
 	settingsPanel("单次识别", nil, func() {

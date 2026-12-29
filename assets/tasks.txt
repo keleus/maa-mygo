@@ -13,7 +13,7 @@ stone|源石上限|int|会消耗源石，默认 0
 DrGrandet|等待自然回理智再碎石|bool
 inventory_target|按目标库存计算缺口|bool
 drops|指定掉落数量|object|如 {"30012":10}
-backup_stages|备用关卡（按开放日依次选择）|strings|如 CE-6, CA-5, 1-7
+backup_stages|备选关卡|strings|按顺序选择当天开放的第一个关卡
 report_to_penguin|向企鹅物流汇报识别数据|bool
 penguin_id|企鹅物流用户 ID|text|可选
 report_to_yituliu|向一图流汇报识别数据|bool
