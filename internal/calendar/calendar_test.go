@@ -318,10 +318,17 @@ func TestApplyQueueFilteringFallbacksStockAndMedicine(t *testing.T) {
 		"backup_stages": []string{"CA-5", "EX-CLOSED"},
 	}
 
-	// 5. Fight with NO backup_stages keeps closed stage CE-6 untouched.
+	// 5a. Fight with NO backup_stages skips known closed permanent resource stage CE-6 on Monday.
+	fightNoBackupClosedResource := model.NewTask("Fight")
+	fightNoBackupClosedResource.Params = map[string]any{
+		"stage": "CE-6",
+	}
+
+	// 5b. Fight with NO backup_stages keeps non-rotation / event stage EX-CLOSED untouched
+	//     and preserves higher medicine_expire_days (9 > 7).
 	fightNoBackup := model.NewTask("Fight")
 	fightNoBackup.Params = map[string]any{
-		"stage":                "CE-6",
+		"stage":                "EX-CLOSED",
 		"extend_medicine":      true,
 		"medicine_expire_days": 9, // already > 7, must stay 9
 	}
@@ -363,6 +370,7 @@ func TestApplyQueueFilteringFallbacksStockAndMedicine(t *testing.T) {
 		offDay,
 		fightFallback,
 		fightNone,
+		fightNoBackupClosedResource,
 		fightNoBackup,
 		stockSkipEvent,
 		stockKeep,
@@ -396,8 +404,8 @@ func TestApplyQueueFilteringFallbacksStockAndMedicine(t *testing.T) {
 	if p.Tasks[1].ID != fightNoBackup.ID {
 		t.Fatalf("task 1 ID mismatch")
 	}
-	if got := p.Tasks[1].Params["stage"]; got != "CE-6" {
-		t.Fatalf("no-backup stage = %v, want CE-6", got)
+	if got := p.Tasks[1].Params["stage"]; got != "EX-CLOSED" {
+		t.Fatalf("no-backup stage = %v, want EX-CLOSED", got)
 	}
 	if got := p.Tasks[1].Params["medicine_expire_days"]; got != 9 {
 		t.Fatalf("medicine_expire_days should preserve higher value 9, got %v", got)
@@ -427,6 +435,7 @@ func TestApplyQueueFilteringFallbacksStockAndMedicine(t *testing.T) {
 		"跳过 · 周一不换班 · 今天不在任务周计划内",
 		"理智作战 · 使用备用关卡 MA-NEW",
 		"跳过 · 理智作战 · 今天没有开放的候选关卡",
+		"跳过 · 理智作战 · CE-6 今天未开放",
 		"按活动条件跳过库存保持",
 		"库存计划中的关卡今天均未开放",
 	}
@@ -476,6 +485,39 @@ func TestApplyExtendMedicineThresholdAndSkipResource(t *testing.T) {
 	Apply([]string{dir}, &p2, mon.Add(time.Second), nil)
 	if len(p2.Tasks) != 1 || p2.Tasks[0].Params["medicine_expire_days"] != 7 {
 		t.Fatalf("under 48h expected medicine_expire_days=7, got %#v", p2.Tasks)
+	}
+
+	// During resourceCollection all-open window, no-backup CE-6 stays open on Monday;
+	// on Tuesday after the window ends, no-backup AP-5 is skipped.
+	p3 := model.BlankProfile("AllOpenResource")
+	fCE := model.NewTask("Fight")
+	fCE.Params = map[string]any{"stage": "CE-6"}
+	p3.Tasks = []model.Task{fCE}
+	Apply([]string{dir}, &p3, mon.Add(time.Hour), nil)
+	if len(p3.Tasks) != 1 || p3.Tasks[0].Params["stage"] != "CE-6" {
+		t.Fatalf("expected CE-6 kept during all-open window, got %#v", p3.Tasks)
+	}
+
+	p4 := model.BlankProfile("TuesdayAP5")
+	fAP := model.NewTask("Fight")
+	fAP.Params = map[string]any{"stage": "ap-5"}
+	fChip := model.NewTask("Fight")
+	fChip.Params = map[string]any{"stage": "PR-A-2"}
+	fLast := model.NewTask("Fight")
+	fLast.Params = map[string]any{"stage": ""}
+	p4.Tasks = []model.Task{fAP, fChip, fLast}
+	logs = nil
+	tue := mon.Add(24*time.Hour + time.Second)
+	Apply([]string{dir}, &p4, tue, func(s string) { logs = append(logs, s) })
+	if len(p4.Tasks) != 1 || p4.Tasks[0].ID != fLast.ID {
+		t.Fatalf("expected closed AP-5 and PR-A-2 skipped on Tuesday and empty stage kept, got %#v", p4.Tasks)
+	}
+	wantTueLogs := []string{
+		"跳过 · 理智作战 · ap-5 今天未开放",
+		"跳过 · 理智作战 · PR-A-2 今天未开放",
+	}
+	if !reflect.DeepEqual(logs, wantTueLogs) {
+		t.Fatalf("Tuesday logs = %#v, want %#v", logs, wantTueLogs)
 	}
 }
 

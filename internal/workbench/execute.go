@@ -91,8 +91,32 @@ func (s *service) execute(ctx context.Context, p model.Profile, mode string, vis
 		}
 	}
 	push.Dispatch(s.ctx, p, current, event, log)
-	if err != nil {
-		return err
+	return s.finishActions(ctx, p, mode, err, log)
+}
+
+func (s *service) hostPerform(ctx context.Context, action string, device map[string]any) error {
+	if s.performHost != nil {
+		return s.performHost(ctx, action, device)
+	}
+	return host.Perform(ctx, action, device)
+}
+
+func (s *service) finishActions(ctx context.Context, p model.Profile, mode string, runErr error, log func(string)) error {
+	if runErr != nil {
+		if mode != "Scheduled" || errors.Is(runErr, context.Canceled) || ctx.Err() != nil || !slices.Contains(p.AfterQueue, "close_emulator") {
+			return runErr
+		}
+		if !s.permitted(p, mode, "close_emulator", time.Now()) {
+			log("已有待办任务或配置已变更，跳过关闭模拟器")
+			return runErr
+		}
+		log("定时任务执行失败，仍按配置关闭模拟器")
+		if err := s.hostPerform(ctx, "close_emulator", p.Device); err != nil {
+			log("关闭模拟器失败 · " + err.Error())
+		} else {
+			log("模拟器已退出")
+		}
+		return runErr
 	}
 	return s.complete(ctx, p, mode, log)
 }
@@ -145,7 +169,7 @@ func (s *service) complete(ctx context.Context, p model.Profile, mode string, lo
 				}
 			}
 		}
-		if err := host.Perform(ctx, action, p.Device); err != nil {
+		if err := s.hostPerform(ctx, action, p.Device); err != nil {
 			return err
 		}
 	}

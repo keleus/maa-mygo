@@ -309,11 +309,12 @@ func (c *Calendar) Open(stage string) bool {
 // RegularOpen reports whether a non-event stage is open on the current game day.
 // Explicitly typed, unlisted stages remain available for new resources.
 func (c *Calendar) RegularOpen(stage string) bool {
+	stage = strings.TrimSpace(stage)
 	idx := strings.LastIndexByte(stage, '-')
 	if idx < 0 {
 		return true
 	}
-	family, level := stage[:idx], stage[idx+1:]
+	family, level := toUpperASCII(stage[:idx]), stage[idx+1:]
 	if _, err := parseUint8(level); err != nil {
 		return true
 	}
@@ -346,12 +347,16 @@ func (c *Calendar) RegularOpen(stage string) bool {
 }
 
 // FightStage resolves the stage to run for a Fight task.
-// If backup_stages is empty or absent, the primary stage is returned unchanged.
+// If backup_stages is empty or absent, known permanent resource/chip rotation
+// stages are skipped when closed today; other stages are returned unchanged.
 // Otherwise, the first open stage among [stage, backup_stages...] is returned.
 func (c *Calendar) FightStage(task model.Task) (string, bool) {
 	stage, _ := task.Params["stage"].(string)
 	backups, hasBackups := backupStages(task.Params["backup_stages"])
 	if !hasBackups {
+		if stage != "" && !c.RegularOpen(stage) {
+			return "", false
+		}
 		return stage, true
 	}
 	if c.Open(stage) {
@@ -415,12 +420,16 @@ func (c *Calendar) Apply(p *model.Profile, log func(string)) {
 			}
 		}
 		if task.Kind == "Fight" {
+			curStage, _ := task.Params["stage"].(string)
 			stage, ok := c.FightStage(task)
 			if !ok {
-				emit(fmt.Sprintf("跳过 · %s · 今天没有开放的候选关卡", taskTitle(task)))
+				if _, hasBackups := backupStages(task.Params["backup_stages"]); hasBackups {
+					emit(fmt.Sprintf("跳过 · %s · 今天没有开放的候选关卡", taskTitle(task)))
+				} else {
+					emit(fmt.Sprintf("跳过 · %s · %s 今天未开放", taskTitle(task), strings.TrimSpace(curStage)))
+				}
 				continue
 			}
-			curStage, _ := task.Params["stage"].(string)
 			if stage != "" && curStage != stage {
 				emit(fmt.Sprintf("%s · 使用备用关卡 %s", taskTitle(task), stage))
 				if task.Params == nil {

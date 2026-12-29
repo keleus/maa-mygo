@@ -11,6 +11,7 @@ import (
 
 	"github.com/keleus/maa-mygo/internal/client"
 	"github.com/keleus/maa-mygo/internal/copilot"
+	"github.com/keleus/maa-mygo/internal/host"
 	"github.com/keleus/maa-mygo/internal/model"
 	"github.com/keleus/maa-mygo/internal/rest"
 	"github.com/keleus/maa-mygo/internal/store"
@@ -46,6 +47,7 @@ type service struct {
 	autoBlocked      bool
 	update           func(context.Context, string, string, string, func(string)) error
 	performRun       func(context.Context, model.Profile, string, *rest.Revisit, func(string)) error
+	performHost      func(context.Context, string, map[string]any) error
 }
 
 type operation struct {
@@ -65,7 +67,7 @@ func newService(home string, file *store.SettingsFile, settings *model.Settings,
 		}
 		return runner.Verify(ctx, rt, p, log)
 	}
-	s := &service{editor: c, runner: runner, ctx: ctx, cancel: cancel, wake: make(chan struct{}, 1), maintenance: make(maintenance), update: update.Run}
+	s := &service{editor: c, runner: runner, ctx: ctx, cancel: cancel, wake: make(chan struct{}, 1), maintenance: make(maintenance), update: update.Run, performHost: host.Perform}
 	s.changes = make(chan struct{}, 1)
 	s.journal.notify = s.notify
 	s.performRun = s.execute

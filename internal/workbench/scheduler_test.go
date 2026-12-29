@@ -165,3 +165,81 @@ func TestPreflightAndPowerRevalidation(t *testing.T) {
 		t.Fatal("device changed")
 	}
 }
+
+func TestScheduledFailureStillClosesEmulatorOnly(t *testing.T) {
+	s, _ := clockFixture(t)
+	cfg := s.editor.saved
+	cfg.Profiles[0].Timers = nil
+	cfg.Profiles[0].AfterQueue = model.Actions{"close_game", "close_emulator", "sleep"}
+	cfg.Profiles[0].ScheduledPower = true
+	p := cfg.Profiles[0].Clone()
+
+	var performed []string
+	s.performHost = func(_ context.Context, action string, _ map[string]any) error {
+		performed = append(performed, action)
+		return nil
+	}
+	var logs []string
+	log := func(line string) { logs = append(logs, line) }
+
+	runErr := errors.New("部分任务执行失败，请查看日志")
+	if got := s.finishActions(t.Context(), p, "Scheduled", runErr, log); !errors.Is(got, runErr) {
+		t.Fatalf("got err %v, want %v", got, runErr)
+	}
+	if len(performed) != 1 || performed[0] != "close_emulator" {
+		t.Fatalf("performed = %v, want [close_emulator]", performed)
+	}
+
+	// Manual Queue failure should not close the emulator.
+	performed = nil
+	if got := s.finishActions(t.Context(), p, "Queue", runErr, log); !errors.Is(got, runErr) {
+		t.Fatalf("got err %v, want %v", got, runErr)
+	}
+	if len(performed) != 0 {
+		t.Fatalf("manual queue failure performed %v", performed)
+	}
+
+	// Canceled scheduled run should not close the emulator.
+	performed = nil
+	canceledCtx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if got := s.finishActions(canceledCtx, p, "Scheduled", context.Canceled, log); !errors.Is(got, context.Canceled) {
+		t.Fatalf("got err %v, want context.Canceled", got)
+	}
+	if len(performed) != 0 {
+		t.Fatalf("canceled scheduled run performed %v", performed)
+	}
+
+	// Scheduled failure while another job is waiting must skip closing the emulator.
+	performed = nil
+	s.mu.Lock()
+	s.waiting = []model.Profile{p}
+	s.mu.Unlock()
+	if got := s.finishActions(t.Context(), p, "Scheduled", runErr, log); !errors.Is(got, runErr) {
+		t.Fatalf("got err %v, want %v", got, runErr)
+	}
+	if len(performed) != 0 {
+		t.Fatalf("waiting queue did not block close_emulator: %v", performed)
+	}
+	s.mu.Lock()
+	s.waiting = nil
+	s.mu.Unlock()
+
+	// Close failure is logged without masking the original run error.
+	s.performHost = func(_ context.Context, _ string, _ map[string]any) error {
+		return errors.New("未找到模拟器")
+	}
+	logs = nil
+	if got := s.finishActions(t.Context(), p, "Scheduled", runErr, log); !errors.Is(got, runErr) {
+		t.Fatalf("got err %v, want %v", got, runErr)
+	}
+	foundCloseErr := false
+	for _, line := range logs {
+		if line == "关闭模拟器失败 · 未找到模拟器" {
+			foundCloseErr = true
+		}
+	}
+	if !foundCloseErr {
+		t.Fatalf("expected close failure log, got %v", logs)
+	}
+}
