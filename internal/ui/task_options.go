@@ -163,7 +163,7 @@ func (a *desktop) taskSelect(opts *ui.Memo[[]choice], p *parameter) ui.Element {
 		}
 		return code
 	}
-	return ui.SelectNamed(p.value, values, name).Style(input, s.MinWidth(0)).Disabled(a.busy)
+	return ui.SelectNamed(p.value, values, name).Style(input, s.MinWidth(0)).Disabled(a.editorLocked)
 }
 
 func (a *desktop) numberField(p *parameter, fight bool) ui.Element {
@@ -194,7 +194,7 @@ func (a *desktop) numberField(p *parameter, fight bool) ui.Element {
 	}
 	step := func(delta int, name, symbol string) {
 		ui.Button(symbol).Label(name+p.spec.Title).Style(control, s.Width(32), s.Padding(0), s.FontSize(16)).
-			Disabled(func() bool { _, ok := next(delta); return a.busy() || !ok }).
+			Disabled(func() bool { _, ok := next(delta); return a.editorLocked() || !ok }).
 			OnClick(func() {
 				if n, ok := next(delta); ok {
 					p.value.Set(strconv.Itoa(n))
@@ -218,7 +218,7 @@ func (a *desktop) stars(p *parameter) ui.Element {
 			on := func() bool { return slices.Contains(strings.Split(p.text(), ", "), value) }
 			ui.Button(value+" ★").Label(p.spec.Title+" "+value+" 星").Checked(on).
 				Style(smallButton, s.Checked(s.Background(soft), s.TextColor(ink), s.BorderColor(ink))).
-				Disabled(a.busy).OnClick(func() {
+				Disabled(a.editorLocked).OnClick(func() {
 				var stars []string
 				if p.value.Peek() != "" {
 					stars = strings.Split(p.value.Peek(), ", ")

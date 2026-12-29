@@ -89,7 +89,11 @@ func (p *Profile) UnmarshalJSON(data []byte) error {
 		if k != "bark" && k != "webhook" {
 			return errors.New("未知推送渠道")
 		}
-		v.Push[k] = map[string]any{"enabled": d.enabled, "target": d.target}
+		entry := map[string]any{"enabled": d.Enabled, "target": d.Target}
+		if d.additional != nil {
+			entry["additional"] = d.additional
+		}
+		v.Push[k] = entry
 	}
 	if err := v.Validate(); err != nil {
 		return err
@@ -123,14 +127,35 @@ func (p Profile) MarshalJSON() ([]byte, error) {
 	return bytes.TrimSuffix(buf.Bytes(), []byte{'\n'}), nil
 }
 
+// PushTarget is also used for each additional Bark device. Keep the first
+// device in the original v1 enabled/target fields for existing profiles.
+type PushTarget struct {
+	Enabled bool   `json:"enabled"`
+	Target  string `json:"target"`
+}
+
+func (d PushTarget) String() string {
+	return fmt.Sprintf("Destination{Enabled:%t, Target:<redacted>}", d.Enabled)
+}
+func (d PushTarget) GoString() string { return d.String() }
+
+func (d *PushTarget) UnmarshalJSON(data []byte) error {
+	var v PushTarget
+	if err := jsondoc.Fields(data, map[string]any{"enabled": &v.Enabled, "target": &v.Target}); err != nil {
+		return errors.New("推送目标格式有误")
+	}
+	*d = v
+	return nil
+}
+
 type destination struct {
-	enabled bool
-	target  string
+	PushTarget
+	additional []PushTarget
 }
 
 func (d *destination) UnmarshalJSON(data []byte) error {
 	var v destination
-	if err := jsondoc.Fields(data, map[string]any{"enabled": &v.enabled, "target": &v.target}); err != nil {
+	if err := jsondoc.Fields(data, map[string]any{"enabled": &v.Enabled, "target": &v.Target, "additional": &v.additional}); err != nil {
 		return errors.New("推送目标格式有误")
 	}
 	*d = v

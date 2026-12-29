@@ -211,7 +211,7 @@ func (a *desktop) battle(doc *document, q *queue) {
 	})
 }
 
-func (a *desktop) bookEntry(profileID string, f *form[model.Profile], entry model.Entry, i, total int) {
+func (a *desktop) bookEntry(profileID string, f *profileForm, entry model.Entry, i, total int) {
 	label := entry.Title
 	if label == "" {
 		label = entry.Stage

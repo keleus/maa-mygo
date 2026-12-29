@@ -43,6 +43,13 @@ func (s *service) tool(ctx context.Context, cfg *model.Settings, p model.Profile
 	case "request-notifications":
 		return host.RequestNotifications(ctx)
 	case "test-push":
+		if arg != "" {
+			var err error
+			p, err = barkTestProfile(p, arg)
+			if err != nil {
+				return err
+			}
+		}
 		return testDestinations(ctx, cfg, p, log)
 	case "export":
 		if !filepath.IsAbs(arg) {
@@ -216,30 +223,31 @@ func checkToolFile(home, path string) error {
 	return nil
 }
 
+// Restrict the test snapshot to one device. Do not pass a key or URL
+// through the action argument or modify any of the saved opt-ins.
+func barkTestProfile(p model.Profile, arg string) (model.Profile, error) {
+	n, err := strconv.Atoi(arg)
+	devices := push.Destinations(p, push.Bark)
+	if err != nil || n < 1 || n > len(devices) || !devices[n-1].Enabled {
+		return model.Profile{}, errors.New("请先启用要测试的 Bark 设备")
+	}
+	p.Push = nil
+	push.SetDestinations(&p, push.Bark, devices[n-1:n])
+	return p, nil
+}
+
 func testDestinations(ctx context.Context, cfg *model.Settings, p model.Profile, log func(string)) error {
 	if store.TestMode() {
 		return errors.New("测试模式禁止发送外部推送")
 	}
-	enabled := false
-	for _, ch := range []push.Channel{push.Bark, push.Webhook} {
-		dest, _ := p.Push[string(ch)].(map[string]any)
-		if dest["enabled"] == true {
-			enabled = true
-		}
-	}
-	if !enabled {
-		return errors.New("请先启用一个推送渠道")
-	}
-	failed := false
-	// Dispatch serializes failure callbacks and redacts all credentials.
-	push.Dispatch(ctx, p, cfg, push.EventTest, func(message string) {
-		failed = true
-		log(message)
-	})
+	sent, failed := push.Dispatch(ctx, p, cfg, push.EventTest, log)
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if failed {
+	if sent+failed == 0 {
+		return errors.New("请先启用一个推送渠道")
+	}
+	if failed > 0 {
 		return errors.New("部分推送未能送达，请查看运行记录")
 	}
 	return nil

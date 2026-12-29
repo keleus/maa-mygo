@@ -391,9 +391,13 @@ func TestScheduledRunPostsToBothChannelsAfterSwitching(t *testing.T) {
 		}),
 	}
 
-	client.Dispatch(context.Background(), run, s, EventStopped, func(msg string) {
-		t.Fatalf("unexpected failure log: %s", msg)
+	var logs []string
+	sent, failed := client.Dispatch(context.Background(), run, s, EventStopped, func(msg string) {
+		logs = append(logs, msg)
 	})
+	if sent != 2 || failed != 0 || strings.Count(strings.Join(logs, "\n"), "已发送") != 2 {
+		t.Fatalf("unexpected delivery results: %v", logs)
+	}
 
 	if len(recorded) != 2 {
 		t.Fatalf("expected 2 deliveries, got %d", len(recorded))
@@ -708,4 +712,62 @@ func TestDispatchRunsChannelsInParallelAndLogsSafely(t *testing.T) {
 		t.Fatalf("unexpected package Dispatch logs: %v", extLogs)
 	}
 	Dispatch(context.Background(), ext.Profiles[0].Clone(), ext, EventSuccess, nil)
+}
+
+func TestBarkDevicesRoundTripAndDispatch(t *testing.T) {
+	s := model.Default()
+	const base = "http://127.0.0.1:18087/"
+	devices := []Destination{
+		{Enabled: false, Target: base + "secretOff"},
+		{Enabled: true, Target: base + "secretA"},
+		{Enabled: true, Target: base + "secretB"},
+		{Enabled: true, Target: base + "secretA/example"},
+		{Enabled: true, Target: base + "secretRemoved"},
+		{Enabled: true, Target: base + "secretRevoked"},
+	}
+	SetDestinations(&s.Profiles[0], Bark, devices)
+	raw, err := model.Encode(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := model.Decode(raw)
+	if err != nil || !reflect.DeepEqual(Destinations(cfg.Profiles[0], Bark), devices) {
+		t.Fatal("Bark targets did not round-trip", err)
+	}
+	run := cfg.Profiles[0].Clone()
+	extra := cfg.Profiles[0].Push["bark"].(map[string]any)["additional"].([]model.PushTarget)
+	extra[0].Enabled = false
+	if !Destinations(run, Bark)[1].Enabled {
+		t.Fatal("snapshot shared device data")
+	}
+	for _, p := range []model.Profile{run.WithoutPush(), run.Duplicate("副本")} {
+		b, err := json.Marshal(p)
+		if err != nil || bytes.Contains(b, []byte("secret")) {
+			t.Fatal("private devices leaked", err)
+		}
+	}
+	SetDestinations(&cfg.Profiles[0], Bark, []Destination{devices[0], devices[2], devices[1], devices[3],
+		{Enabled: false, Target: base + "secretRevoked"}, {Enabled: true, Target: base + "secretNew"}})
+	var mu sync.Mutex
+	seen := map[string]int{}
+	client := Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		rec := decodeRecorded(t, r)
+		key := rec.Payload["device_key"].(string)
+		mu.Lock()
+		seen[key]++
+		mu.Unlock()
+		if key == "secretB" {
+			return makeResponse(r, 502, "secretB", nil), nil
+		}
+		return makeResponse(r, 200, `{"code":200}`, nil), nil
+	})}
+	var logs []string
+	sent, failed := client.Dispatch(t.Context(), run, cfg, EventTest, func(line string) { logs = append(logs, line) })
+	if sent != 1 || failed != 1 || !reflect.DeepEqual(seen, map[string]int{"secretA": 1, "secretB": 1}) {
+		t.Fatal("duplicate, revoked, disabled or missing delivery")
+	}
+	got := strings.Join(logs, "\n")
+	if len(logs) != 2 || !strings.Contains(got, "Bark 2 推送 · "+run.Name+" · 发送失败") || !strings.Contains(got, "Bark 3 推送 · "+run.Name+" · 已发送") || strings.Contains(got, "secret") || strings.Contains(got, "127.0.0.1") {
+		t.Fatal("unsafe or ambiguous per-device log")
+	}
 }

@@ -69,14 +69,40 @@ func (a *desktop) preferences(doc *document, q *queue) {
 		section("通知与推送")
 		a.flag(f.flag["notify"], "发送本地通知")
 		a.action("申请通知权限", "request-notifications")
-		for _, item := range []choice{{"bark", "Bark"}, {"webhook", "Webhook"}} {
-			a.flag(f.flag[item.value], "启用 "+item.name)
-			a.textField(f.text[item.value]).Password(true).Placeholder(item.name+" 推送地址").Label(item.name+" 推送地址").Style(input, s.NoShrink(true))
-		}
+		ui.Text("每台 Bark 设备填写一个密钥或推送链接。队列结束后分别发送，相同地址只发一次。").Style(muted)
+		ui.DynamicOnFunc(f.bark.Get, func(rows []*barkDevice) {
+			for i, row := range rows {
+				name := fmt.Sprintf("Bark 设备 %d", i+1)
+				ui.Row().Style(s.NoShrink(true), s.Gap(8)).Children(func() {
+					ui.Text(name).Style(caption, flex)
+					ui.Switch(row.enabled, "").Label("启用 " + name).Disabled(a.busy)
+					ui.Button("测试").Label("测试 " + name).Style(smallButton).Disabled(func() bool {
+						return a.noAction() || !row.enabled.Get() || strings.TrimSpace(row.address.Get()) == ""
+					}).OnClick(func() {
+						a.ask("测试"+name+"？", "将保存当前更改，只向这台设备发送测试消息。", "确认发送", func() {
+							a.perform("test-push", fmt.Sprint(i+1))
+						})
+					})
+					ui.Button("移除").Label("移除 " + name).Style(smallButton).Disabled(a.busy).OnClick(func() {
+						next := slices.Delete(slices.Clone(rows), i, i+1)
+						if len(next) == 0 {
+							next = append(next, newBarkDevice(model.PushTarget{}))
+						}
+						f.bark.Set(next)
+					})
+				})
+				a.textField(row.address).Password(true).Placeholder("设备密钥或推送链接").Label(name+" 推送地址").Style(input, s.NoShrink(true))
+			}
+		}, slices.Equal)
+		ui.Button("添加 Bark 设备").Style(smallButton).Disabled(a.busy).OnClick(func() {
+			f.bark.Set(append(slices.Clone(f.bark.Peek()), newBarkDevice(model.PushTarget{})))
+		})
+		a.flag(f.flag["webhook"], "启用 Webhook")
+		a.textField(f.text["webhook"]).Password(true).Placeholder("Webhook 推送地址").Label("Webhook 推送地址").Style(input, s.NoShrink(true))
 		ui.Button("发送测试推送").Style(smallButton).Disabled(func() bool {
-			return a.noAction() || !f.flag["bark"].Get() && !f.flag["webhook"].Get()
+			return a.noAction() || !f.flag["webhook"].Get() && !slices.ContainsFunc(f.bark.Get(), func(d *barkDevice) bool { return d.enabled.Get() })
 		}).OnClick(func() {
-			a.ask("发送测试推送？", "将保存当前更改，向本配置启用的外部渠道发送一条测试消息。", "确认发送", func() { a.perform("test-push", "") })
+			a.ask("发送测试推送？", "将保存当前更改，向本配置启用的每台 Bark 设备和 Webhook 分别发送一条测试消息。", "确认发送", func() { a.perform("test-push", "") })
 		})
 	})
 }

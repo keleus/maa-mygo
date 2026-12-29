@@ -160,6 +160,7 @@ func (s *service) tick(now time.Time) (deadline time.Time) {
 		}
 	}
 	s.catalog.expire(now)
+	s.journal.expire(now)
 	s.mu.Lock()
 	skip := s.closing || s.status.Restart || s.active != nil && s.active.name == "install-client"
 	s.mu.Unlock()
@@ -241,8 +242,12 @@ func (s *service) tick(now time.Time) (deadline time.Time) {
 func (s *service) background(op *operation, cfg *model.Settings, p model.Profile, visit *rest.Revisit) {
 	var err error
 	defer func() { s.finish(op, err) }()
-	log := s.journal.record
-	log("开始 · " + labels[op.name])
+	log := s.journal.jobLine
+	if op.name == "scheduled" {
+		s.journal.beginRun(p, op.name)
+	} else {
+		log("开始 · " + labels[op.name])
+	}
 	switch op.name {
 	case "scheduled":
 		err = s.performRun(op.ctx, p, "Scheduled", nil, log)

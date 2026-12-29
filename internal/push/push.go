@@ -15,6 +15,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -48,21 +49,7 @@ const (
 
 var allChannels = []Channel{Bark, Webhook}
 
-// Destination stores a channel's opt-in state and normalized target.
-// Both a Bark key and a webhook URL can grant permission to send messages, so
-// formatting Destination never reveals Target.
-type Destination struct {
-	Enabled bool   `json:"enabled"`
-	Target  string `json:"target"`
-}
-
-func (d Destination) String() string {
-	return fmt.Sprintf("Destination{Enabled:%t, Target:<redacted>}", d.Enabled)
-}
-
-func (d Destination) GoString() string {
-	return d.String()
-}
+type Destination = model.PushTarget
 
 // Label returns the user-facing display name for the channel.
 func (c Channel) Label() string {
@@ -277,18 +264,39 @@ func SetTarget(p *model.Profile, ch Channel, input string) error {
 	if err != nil {
 		return err
 	}
-	enabled := false
-	if existing, ok := parseDestination(p.Push, ch); ok {
-		enabled = existing.Enabled
+	devices := Destinations(*p, ch)
+	if len(devices) == 0 {
+		devices = append(devices, Destination{})
+	}
+	devices[0].Target = target
+	SetDestinations(p, ch, devices)
+	return nil
+}
+
+// Destinations returns a detached list in settings order.
+func Destinations(p model.Profile, ch Channel) []Destination {
+	first, ok := parseDestination(p.Push, ch)
+	if !ok {
+		return nil
+	}
+	entry, _ := p.Push[string(ch)].(map[string]any)
+	extra, _ := entry["additional"].([]Destination)
+	return append([]Destination{first}, extra...)
+}
+
+func SetDestinations(p *model.Profile, ch Channel, devices []Destination) {
+	if len(devices) == 0 {
+		delete(p.Push, string(ch))
+		return
 	}
 	if p.Push == nil {
 		p.Push = map[string]any{}
 	}
-	p.Push[string(ch)] = map[string]any{
-		"enabled": enabled,
-		"target":  target,
+	entry := map[string]any{"enabled": devices[0].Enabled, "target": devices[0].Target}
+	if len(devices) > 1 {
+		entry["additional"] = slices.Clone(devices[1:])
 	}
-	return nil
+	p.Push[string(ch)] = entry
 }
 
 // Delivery is a prepared push request with normalized target and short payload.
@@ -487,75 +495,74 @@ func isTimeoutErr(err error) bool {
 	return errors.As(err, &ne) && ne.Timeout()
 }
 
-// Dispatch sends completion notices synchronously (delivering enabled channels
-// in parallel internally). The job owns its original opt-ins; a changed,
-// disabled or removed destination in current revokes that consent.
-func Dispatch(ctx context.Context, run model.Profile, current *model.Settings, event string, log func(string)) {
-	defaultClient.Dispatch(ctx, run, current, event, log)
+// Dispatch reports each result without exposing addresses. Only devices
+// enabled both at job start and at delivery are eligible, even after reordering.
+func Dispatch(ctx context.Context, run model.Profile, current *model.Settings, event string, log func(string)) (sent, failed int) {
+	return defaultClient.Dispatch(ctx, run, current, event, log)
 }
 
-// Dispatch is the Client-bound equivalent of package-level Dispatch.
-func (c *Client) Dispatch(ctx context.Context, run model.Profile, current *model.Settings, event string, log func(string)) {
+func (c *Client) Dispatch(ctx context.Context, run model.Profile, current *model.Settings, event string, log func(string)) (sent, failed int) {
 	if current == nil || run.ID == "" {
 		return
 	}
-	var saved *model.Profile
-	for i := range current.Profiles {
-		if current.Profiles[i].ID == run.ID {
-			saved = &current.Profiles[i]
-			break
-		}
-	}
-	if saved == nil {
+	index := slices.IndexFunc(current.Profiles, func(p model.Profile) bool { return p.ID == run.ID })
+	if index < 0 {
 		return
 	}
-
-	type pendingJob struct {
-		channel Channel
-		target  string
-	}
-	var jobs []pendingJob
-	for _, ch := range allChannels {
-		runDest, ok := parseDestination(run.Push, ch)
-		if !ok || !runDest.Enabled {
-			continue
-		}
-		savedDest, ok := parseDestination(saved.Push, ch)
-		if !ok || savedDest != runDest {
-			continue
-		}
-		jobs = append(jobs, pendingJob{channel: ch, target: runDest.Target})
-	}
-	if len(jobs) == 0 {
-		return
-	}
-
-	var logMu sync.Mutex
-	report := func(msg string) {
-		if log == nil {
-			return
-		}
-		logMu.Lock()
-		defer logMu.Unlock()
-		log(msg)
-	}
-
 	var wg sync.WaitGroup
-	for _, job := range jobs {
-		wg.Add(1)
-		go func(job pendingJob) {
-			defer wg.Done()
-			label := fmt.Sprintf("%s 推送 · %s", job.channel.Label(), run.Name)
-			delivery, err := job.channel.Prepare(job.target, run.Name, event)
+	var mu sync.Mutex
+	// Bound simultaneous connections even when a profile has many devices.
+	slots := make(chan struct{}, 8)
+	for _, ch := range allChannels {
+		eligible := make(map[string]bool)
+		for _, d := range Destinations(run, ch) {
+			if d.Enabled {
+				eligible[d.Target] = true
+			}
+		}
+		devices := Destinations(current.Profiles[index], ch)
+		seen := make(map[string]bool)
+		for i, d := range devices {
+			if !d.Enabled || !eligible[d.Target] {
+				continue
+			}
+			target, err := ch.Normalize(d.Target)
 			if err == nil {
-				err = c.Send(ctx, delivery)
+				if seen[target] {
+					continue
+				}
+				seen[target] = true
 			}
-			if err != nil {
-				report(fmt.Sprintf("%s · 发送失败 · %s", label, err))
+			label := ch.Label()
+			if len(devices) > 1 {
+				label += fmt.Sprintf(" %d", i+1)
 			}
-		}(job)
+			label += " 推送 · " + run.Name
+			slots <- struct{}{}
+			wg.Go(func() {
+				defer func() { <-slots }()
+				delivery, err := ch.Prepare(d.Target, run.Name, event)
+				if err == nil {
+					err = c.Send(ctx, delivery)
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				if err != nil {
+					failed++
+					if log != nil {
+						log(label + " · 发送失败 · " + err.Error())
+					}
+				} else {
+					sent++
+					if log != nil {
+						log(label + " · 已发送")
+					}
+				}
+			})
+		}
 	}
 	wg.Wait()
+	return
 }
 
 func parseDestination(pushMap map[string]any, ch Channel) (Destination, bool) {
@@ -583,6 +590,10 @@ func parseDestination(pushMap map[string]any, ch Channel) (Destination, bool) {
 					return Destination{}, false
 				}
 				d.Target = s
+			case "additional":
+				if _, ok := value.([]Destination); !ok || ch != Bark {
+					return Destination{}, false
+				}
 			default:
 				return Destination{}, false
 			}

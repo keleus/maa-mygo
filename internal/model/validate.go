@@ -89,6 +89,11 @@ func (p Profile) Validate() error {
 				if s, ok := value.(string); !ok || !utf8.ValidString(s) {
 					return errors.New("推送目标格式有误")
 				}
+			case "additional":
+				extra, ok := value.([]PushTarget)
+				if k != "bark" || !ok || extra == nil || slices.ContainsFunc(extra, func(d PushTarget) bool { return !utf8.ValidString(d.Target) }) {
+					return errors.New("Bark 设备列表格式有误")
+				}
 			default:
 				return errors.New("未知推送设置")
 			}

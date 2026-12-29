@@ -35,6 +35,8 @@ func cloneValue(v any) any {
 			out[i] = cloneValue(out[i])
 		}
 		return out
+	case []PushTarget:
+		return slices.Clone(x)
 	case []string:
 		return slices.Clone(x)
 	case []int:

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -127,7 +128,7 @@ func TestRecruitConsumesBorrowedFrame(t *testing.T) {
 	p.Device["client"] = "Official"
 	p.Tasks[0].Params["times"], p.Tasks[0].Params["recruit_limit"] = 4, 2
 	c := &recruitCore{frame: []byte("board")}
-	err := executePrepared(t.Context(), t.TempDir(), nil, p, Queue, plan.Verification{}, c, time.Now(), nil, nil)
+	err := executePrepared(t.Context(), t.TempDir(), nil, p, Queue, plan.Verification{}, c, time.Now(), nil, Events{})
 	if err != nil || len(c.all) != 1 || c.all[0].kind != "Custom" {
 		t.Fatalf("full board should need only RecruitBegin, got %v, %v", c.all, err)
 	}
@@ -139,7 +140,7 @@ func TestQueueSuccessRunsCloseGameOnlyAfterCompletion(t *testing.T) {
 	verification := plan.Verification{Tasks: []model.Task{nativeTask(p, p.Tasks[0])}}
 	core := &fakeCore{}
 	var logs []string
-	err := executePrepared(t.Context(), t.TempDir(), nil, p, Queue, verification, core, time.Now(), func(s string) { logs = append(logs, s) }, nil)
+	err := executePrepared(t.Context(), t.TempDir(), nil, p, Queue, verification, core, time.Now(), func(s string) { logs = append(logs, s) }, Events{})
 	if err != nil || core.starts != 2 || len(core.all) != 2 || core.all[0].kind != "Award" || core.all[1].kind != "CloseDown" || core.stops != 0 {
 		t.Fatalf("core=%+v err=%v logs=%v", core, err, logs)
 	}
@@ -148,7 +149,7 @@ func TestQueueSuccessRunsCloseGameOnlyAfterCompletion(t *testing.T) {
 	}
 
 	failed := &fakeCore{failKind: "Award"}
-	err = executePrepared(t.Context(), t.TempDir(), nil, p, Queue, verification, failed, time.Now(), nil, nil)
+	err = executePrepared(t.Context(), t.TempDir(), nil, p, Queue, verification, failed, time.Now(), nil, Events{})
 	if err == nil || len(failed.all) != 1 || failed.all[0].kind != "Award" {
 		t.Fatal("failed queue ran completion action", failed.all, err)
 	}
@@ -168,7 +169,7 @@ func TestCancellationStopsExactlyOnceAndCannotSucceed(t *testing.T) {
 func TestNoSubmittedDeviceTaskReturnsSkipped(t *testing.T) {
 	p := executionProfile("Award")
 	core := &fakeCore{}
-	err := executePrepared(t.Context(), t.TempDir(), nil, p, Queue, plan.Verification{}, core, time.Now(), nil, nil)
+	err := executePrepared(t.Context(), t.TempDir(), nil, p, Queue, plan.Verification{}, core, time.Now(), nil, Events{})
 	if !errors.Is(err, worker.ErrSkipped) || core.starts != 0 || len(core.all) != 0 {
 		t.Fatal(err, core)
 	}
@@ -346,11 +347,11 @@ func TestShiftGapSkipsOnlyInfrast(t *testing.T) {
 			v := plan.Verification{Tasks: []model.Task{resolvedShiftTask(p, path), nativeTask(p, fight)}}
 			core := &fakeCore{}
 			var logs []string
-			err := executePrepared(t.Context(), home, nil, p, mode, v, core, now, func(s string) { logs = append(logs, s) }, nil)
+			err := executePrepared(t.Context(), home, nil, p, mode, v, core, now, func(s string) { logs = append(logs, s) }, Events{})
 			if err != nil || len(core.all) != 1 || core.all[0].kind != "Fight" || core.all[0].params["stage"] != "CE" {
 				t.Fatalf("err=%v tasks=%+v logs=%v", err, core.all, logs)
 			}
-			if len(logs) == 0 || logs[0] != "跳过 · 晚班 · 当前时间不在排班表的任一时段内" {
+			if !strings.Contains(strings.Join(logs, "\n"), "跳过 · 晚班 · 当前时间不在排班表的任一时段内") {
 				t.Fatalf("missing shift skip log: %v", logs)
 			}
 		})
@@ -367,7 +368,7 @@ func TestShiftGapAloneSkipsCompletionButReadErrorFails(t *testing.T) {
 	core := &fakeCore{}
 	now := time.Date(2026, 12, 29, 18, 30, 0, 0, time.Local)
 	run := func() error {
-		return executePrepared(t.Context(), home, nil, p, Scheduled, v, core, now, nil, nil)
+		return executePrepared(t.Context(), home, nil, p, Scheduled, v, core, now, nil, Events{})
 	}
 	if err := run(); err == nil || errors.Is(err, worker.ErrSkipped) {
 		t.Fatalf("missing shift file should fail: %v", err)
@@ -412,5 +413,68 @@ func TestSmartRestInspectionIsSuppressedByQueueShutdown(t *testing.T) {
 				t.Fatalf("missing suppression log: %v", logs)
 			}
 		})
+	}
+}
+
+func TestQueueLogUsesAliasesResolvedStageAndElapsedTime(t *testing.T) {
+	p := executionProfile("Fight")
+	p.Tasks[0].Name = "刷材料"
+	p.Tasks[0].Params["penguin_id"] = "private"
+	p.Tasks = append(p.Tasks, model.NewTask("Award"))
+	fight := nativeTask(p, p.Tasks[0])
+	fight.Params["stage"] = "1-7"
+	fight.Params["times"] = json.Number("5")
+	v := plan.Verification{Tasks: []model.Task{fight, nativeTask(p, p.Tasks[1])}}
+	var logs []string
+	err := executePrepared(t.Context(), t.TempDir(), nil, p, Scheduled, v, &fakeCore{failKind: "Award"}, time.Now(), func(s string) { logs = append(logs, s) }, Events{})
+	got := strings.Join(logs, "\n")
+	if err == nil || strings.Contains(got, "private") {
+		t.Fatal("failure or privacy issue", err)
+	}
+	for _, want := range []string{"[1/2] 刷材料 · 开始", "已加入 · 理智作战 · 1-7 · 最多 5 次", "[1/2] 刷材料 · 结束 · 耗时", "[2/2] 领取奖励 · 失败 · 耗时"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("missing %q: %s", want, got)
+		}
+	}
+}
+
+func TestQueueProgressKeepsCompositeEntryAndReportsSkippedTasks(t *testing.T) {
+	p := executionProfile("Award")
+	original := p.Tasks[0]
+	skipped := model.NewTask("Fight")
+	disabled := model.DraftTask("Fight")
+	failed := model.NewTask("Recruit")
+	p.Tasks = append(p.Tasks, failed)
+	var updates []worker.Progress
+	events := Events{Progress: func(v worker.Progress) { updates = append(updates, v) }}
+	events.filtered([]model.Task{skipped, disabled, original, failed}, p.Tasks)
+	helper := model.NewTask("Custom")
+	helper.ID = original.ID
+	checks := plan.Verification{Tasks: []model.Task{helper, original, failed}}
+	core := &fakeCore{failKind: "Recruit"}
+	var lines []string
+	err := executePrepared(t.Context(), t.TempDir(), nil, p, Queue, checks, core, time.Now(), func(line string) { lines = append(lines, line) }, events)
+	if len(lines) == 0 || !strings.HasPrefix(lines[0], "[2/3]") {
+		t.Fatal("filtered queue renumbered nodes", lines)
+	}
+	want := []worker.Progress{
+		{ID: skipped.ID, State: model.Skipped},
+		{ID: original.ID, State: model.Running}, {ID: original.ID, State: model.Completed},
+		{ID: failed.ID, State: model.Running}, {ID: failed.ID, State: model.Failed},
+	}
+	if err == nil || len(core.all) != 3 || !slices.Equal(updates, want) {
+		t.Fatal(err, updates)
+	}
+}
+
+func TestMissingAnnihilationEntryIsSkippedInPipeline(t *testing.T) {
+	p := executionProfile("Fight")
+	c := &fakeCore{extra: func(task appended) []maacore.Event {
+		return []maacore.Event{{Code: 20003, Data: map[string]any{"what": "AnnihilationEntryNotFound", "taskchain": "Fight", "taskid": json.Number("1")}}}
+	}}
+	var last worker.Progress
+	err := executePrepared(t.Context(), t.TempDir(), nil, p, Queue, plan.Verification{Tasks: p.Tasks}, c, time.Now(), nil, Events{Progress: func(p worker.Progress) { last = p }})
+	if err != nil || last.State != model.Skipped {
+		t.Fatal(err, last)
 	}
 }

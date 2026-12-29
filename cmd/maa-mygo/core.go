@@ -44,7 +44,11 @@ func serve(home string) error {
 		if req.Mode == execution.Rest {
 			return execution.Revisit(ctx, home, req.Runtime, req.Profile, req.Rooms, req.Before, logLine, emit)
 		}
-		return execution.ExecuteWithRest(ctx, home, req.Runtime, req.Profile, req.Mode, logLine, emit)
+		events := execution.Events{Rest: emit, Progress: func(update worker.Progress) {
+			data, _ := json.Marshal(update)
+			fmt.Fprintln(os.Stdout, worker.ProgressPrefix+string(data))
+		}}
+		return execution.ExecuteWithEvents(ctx, home, req.Runtime, req.Profile, req.Mode, logLine, events)
 	}, os.Exit)
 }
 

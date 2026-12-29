@@ -260,27 +260,35 @@ func run(args []string) error {
 	if mode == "" {
 		return errors.New(usage)
 	}
-	state, err := store.ReadInstallation(home)
-	if err != nil {
+	execute := func(log func(string)) error {
+		state, err := store.ReadInstallation(home)
+		if err != nil {
+			return err
+		}
+		if mode == "Run" {
+			if err = copilot.Prepare(ctx, home, p.WithoutPush(), log); err != nil {
+				return err
+			}
+		}
+		err = runner.Execute(ctx, state.Active, p.WithoutPush(), mode, log)
+		if mode == "Run" && !store.TestMode() && !errors.Is(err, worker.ErrSkipped) {
+			event := push.EventSuccess
+			if errors.Is(err, context.Canceled) {
+				event = push.EventStopped
+			} else if err != nil {
+				event = push.EventFailed
+			}
+			push.Dispatch(context.Background(), p, s, event, log)
+		}
 		return err
 	}
 	if mode == "Run" {
-		if err = copilot.Prepare(ctx, home, p.WithoutPush(), logLine); err != nil {
-			return err
-		}
+		err = workbench.RunWithHistory(home, p.Name, logLine, execute)
+	} else {
+		err = execute(logLine)
 	}
-	err = runner.Execute(ctx, state.Active, p.WithoutPush(), mode, logLine)
 	if errors.Is(err, worker.ErrSkipped) {
 		return nil
-	}
-	if mode == "Run" && !store.TestMode() {
-		event := push.EventSuccess
-		if errors.Is(err, context.Canceled) {
-			event = push.EventStopped
-		} else if err != nil {
-			event = push.EventFailed
-		}
-		push.Dispatch(context.Background(), p, s, event, logLine)
 	}
 	return err
 }

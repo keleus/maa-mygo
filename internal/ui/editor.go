@@ -16,7 +16,7 @@ func (a *desktop) empty(doc *document, q *queue) {
 			return
 		}
 		for _, k := range doc.base.Kinds {
-			ui.Button("").Label("添加"+k.Name).Disabled(func() bool { return a.busy() || a.actions.NewID == nil }).
+			ui.Button("").Label("添加"+k.Name).Disabled(func() bool { return a.editorLocked() || a.actions.NewID == nil }).
 				Style(s.Height(50), s.NoShrink(true), s.Gap(14), s.Padding(0, 14), s.BorderWidth(0), s.Background(tint)).
 				OnClick(func() { a.create(q, k) }).
 				Children(func() {
@@ -47,13 +47,13 @@ func (a *desktop) inspector(doc *document, q *queue, d *taskDraft, editing *ui.S
 		iconButton("上移任务", up, func() {
 			i := index.Peek()
 			q.tasks.Set(ui.MoveItems(q.tasks.Peek(), []int{i}, i-1))
-		}).Disabled(func() bool { return a.busy() || index.Get() <= 0 })
+		}).Disabled(func() bool { return a.editorLocked() || index.Get() <= 0 })
 		iconButton("下移任务", down, func() {
 			i := index.Peek()
 			q.tasks.Set(ui.MoveItems(q.tasks.Peek(), []int{i}, i+2))
-		}).Disabled(func() bool { return a.busy() || index.Get()+1 >= len(q.tasks.Get()) })
-		iconButton("复制任务", duplicate, func() { a.duplicate(q, d) }).Disabled(func() bool { return a.busy() || a.actions.NewID == nil })
-		iconButton("移除任务", trash, func() { a.remove.Set(d) }).Disabled(a.busy).
+		}).Disabled(func() bool { return a.editorLocked() || index.Get()+1 >= len(q.tasks.Get()) })
+		iconButton("复制任务", duplicate, func() { a.duplicate(q, d) }).Disabled(func() bool { return a.editorLocked() || a.actions.NewID == nil })
+		iconButton("移除任务", trash, func() { a.remove.Set(d) }).Disabled(a.editorLocked).
 			Style(s.Hover(s.TextColor(s.Palette.Danger)))
 	})
 	size := ui.Current().Size()
@@ -66,7 +66,7 @@ func (a *desktop) inspector(doc *document, q *queue, d *taskDraft, editing *ui.S
 		ui.Row().Style(s.Gap(12)).Children(func() {
 			label := ui.Text("任务别名").Style(caption)
 			a.textField(d.name).Placeholder(d.kind.Name).Label("任务别名").LabelledBy(label).Style(input, flex)
-			ui.Switch(d.enabled, "启用任务").Disabled(a.busy)
+			ui.Switch(d.enabled, "启用任务").Disabled(a.editorLocked)
 		})
 		ui.Divider().Style(s.Background(line))
 		ui.Show(d.rawMode, func() {
@@ -81,7 +81,7 @@ func (a *desktop) inspector(doc *document, q *queue, d *taskDraft, editing *ui.S
 				ui.Segmented(d.tab, "作战设置", "更多参数").Label("参数编辑方式")
 				ui.Spacer()
 				ui.Show(func() bool { return d.tab.Get() == 0 }, func() {
-					ui.Switch(d.stages.alternate, "备选关卡").Disabled(a.busy).Tooltip("开启后可拖动排序，关闭后保存只保留第一关")
+					ui.Switch(d.stages.alternate, "备选关卡").Disabled(a.editorLocked).Tooltip("开启后可拖动排序，关闭后保存只保留第一关")
 				})
 			})
 			ui.DynamicOn(d.tab.Get, func(tab int) {
@@ -120,7 +120,7 @@ func (a *desktop) inspector(doc *document, q *queue, d *taskDraft, editing *ui.S
 				return "返回表单"
 			}
 			return "编辑 JSON"
-		}).Style(button).Disabled(a.busy).OnClick(func() {
+		}).Style(button).Disabled(a.editorLocked).OnClick(func() {
 			if err := q.switchMode(d); err != nil {
 				a.fail(err)
 			} else {
@@ -173,7 +173,7 @@ func (a *desktop) bindText(value, local *ui.Signal[string], composing func() boo
 func (a *desktop) textField(value *ui.Signal[string]) *ui.TextInputElement {
 	local := ui.NewSignal(value.Peek())
 	field := ui.TextInput(local)
-	field.ReadOnly(a.busy)
+	field.ReadOnly(a.editorLocked)
 	a.bindText(value, local, field.Composing)
 	return field
 }
@@ -181,7 +181,7 @@ func (a *desktop) textField(value *ui.Signal[string]) *ui.TextInputElement {
 func (a *desktop) textArea(value *ui.Signal[string]) *ui.TextAreaElement {
 	local := ui.NewSignal(value.Peek())
 	field := ui.TextArea(local)
-	field.ReadOnly(a.busy)
+	field.ReadOnly(a.editorLocked)
 	a.bindText(value, local, field.Composing)
 	return field
 }
@@ -233,7 +233,7 @@ func (a *desktop) parameters(d *taskDraft) {
 						ui.Text(p.spec.Hint).Style(muted)
 					}
 				})
-				ui.Switch(p.flag, "").Label(p.spec.Title).Disabled(a.busy)
+				ui.Switch(p.flag, "").Label(p.spec.Title).Disabled(a.editorLocked)
 			})
 			return
 		}
@@ -272,7 +272,7 @@ func (a *desktop) field(d *taskDraft, p *parameter, fight bool) {
 		case spec.Type == "path":
 			ui.Row().Style(s.Gap(6)).Children(func() {
 				in = a.textField(p.value).Style(input, flex)
-				ui.Button("选择…").Label("选择" + spec.Title).Style(smallButton).Disabled(a.busy).OnClick(func() {
+				ui.Button("选择…").Label("选择" + spec.Title).Style(smallButton).Disabled(a.editorLocked).OnClick(func() {
 					a.pickFile("选择"+spec.Title, false, nil, func(path string) { p.value.Set(path) })
 				})
 			})
@@ -308,7 +308,7 @@ func (a *desktop) weekdays(d *taskDraft) {
 	})
 	button := ui.Button("周计划").Style(smallButton,
 		s.When(func() bool { return count.Get() != 7 }, s.TextColor(ink), s.Background(soft), s.BorderColor(soft))).
-		Disabled(a.busy).OnClick(func() { open.Set(!open.Peek()) })
+		Disabled(a.editorLocked).OnClick(func() { open.Set(!open.Peek()) })
 	ui.Popover(button, open, func(panel ui.Element) {
 		panel.Label("任务周计划").Style(s.Padding(16), s.Gap(12))
 		ui.Text("允许执行的日期").Style(caption)
@@ -317,7 +317,7 @@ func (a *desktop) weekdays(d *taskDraft) {
 				on := func() bool { return d.days.Get()[i] }
 				ui.Button(label).Label("周"+label).Checked(on).
 					Style(s.Width(32), s.Height(32), s.Padding(0), s.Checked(s.Background(soft), s.BorderColor(ink), s.TextColor(ink))).
-					Disabled(func() bool { return a.busy() || on() && count.Get() == 1 }).
+					Disabled(func() bool { return a.editorLocked() || on() && count.Get() == 1 }).
 					OnClick(func() {
 						days := d.days.Peek()
 						days[i] = !days[i]

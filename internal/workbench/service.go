@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -51,6 +50,7 @@ type service struct {
 }
 
 type operation struct {
+	started              time.Time
 	name                 string
 	automatic, preempted bool
 	ctx                  context.Context
@@ -168,7 +168,7 @@ func (s *service) snapshot() Status {
 	status.Automatic = s.active != nil && s.active.automatic
 	status.CanAutoInstall = status.CanAutoInstall && !status.Busy && !s.editing && !s.status.Restart
 	s.mu.Unlock()
-	status.Lines = s.journal.lines()
+	status.Lines, status.Execution = s.journal.snapshot()
 	return status
 }
 
@@ -188,7 +188,7 @@ var labels = map[string]string{
 // finish even on cancellation or an unsuccessful native process exit.
 func (s *service) beginLocked(parent context.Context, name string, automatic bool) *operation {
 	ctx, cancel := context.WithCancel(parent)
-	op := &operation{name: name, automatic: automatic, ctx: ctx, cancel: cancel, done: make(chan struct{})}
+	op := &operation{started: time.Now(), name: name, automatic: automatic, ctx: ctx, cancel: cancel, done: make(chan struct{})}
 	s.active = op
 	s.status.Title = labels[name]
 	s.notify()
@@ -196,8 +196,7 @@ func (s *service) beginLocked(parent context.Context, name string, automatic boo
 	return op
 }
 
-func (s *service) finish(op *operation, err error) {
-	title := labels[op.name]
+func resultTitle(title string, err error) string {
 	switch {
 	case errors.Is(err, context.Canceled):
 		title += "已取消"
@@ -208,8 +207,16 @@ func (s *service) finish(op *operation, err error) {
 	default:
 		title += "完成"
 	}
+	return title
+}
+
+func (s *service) finish(op *operation, err error) {
+	title := resultTitle(labels[op.name], err)
 	if op.name != "clear-history" {
-		s.journal.record(title)
+		s.journal.finish(title, op.started)
+		if queueAction(op.name) {
+			s.journal.endRun(err)
+		}
 	}
 	op.cancel()
 	s.mu.Lock()
@@ -267,23 +274,19 @@ func (s *service) manual(ctx context.Context, name string, report func(string), 
 	if err != nil {
 		return err
 	}
-	defer func() { s.finish(op, err) }()
-	log := func(line string) {
-		if strings.TrimSpace(line) == "" {
-			return
+	defer func() {
+		s.finish(op, err)
+		if errors.Is(err, worker.ErrSkipped) {
+			err = nil
 		}
-		s.journal.record(line)
-		if report != nil {
-			report(line)
-		}
-	}
-	if name != "clear-history" {
+	}()
+	log := s.journal.logger(report)
+	if name != "clear-history" && !queueAction(name) {
 		s.journal.record("开始 · " + labels[name])
 	}
 	err = fn(op.ctx, log)
 	if errors.Is(err, worker.ErrSkipped) {
 		log("本次没有符合计划的任务，未触发完成后动作")
-		return nil
 	}
 	return err
 }
@@ -310,6 +313,9 @@ func (s *service) perform(ctx context.Context, name, arg string, log func(string
 				p.Tasks[0].Enabled = true
 				p.Timers = nil
 				p.AfterQueue = nil
+			}
+			if queueAction(name) {
+				s.journal.beginRun(p, name)
 			}
 			return s.performRun(ctx, p, mode, nil, log)
 		case "check", "setup", "install", "resources", "rollback":

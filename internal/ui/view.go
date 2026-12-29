@@ -23,11 +23,11 @@ func (a *desktop) header(doc *document, compact bool, dirty *ui.Memo[bool]) {
 			if !compact {
 				ui.Text("未保存").Style(muted)
 			}
-			ui.Button("放弃").Style(control).Disabled(a.busy).OnClick(func() { a.confirmDiscard.Set(true) })
+			ui.Button("放弃").Style(control).Disabled(a.editorLocked).OnClick(func() { a.confirmDiscard.Set(true) })
 		})
 		ui.Button("保存").Style(control).Tooltip("保存所有配置").Disabled(func() bool {
 			q := doc.queue()
-			return a.busy() || (a.actions.Save == nil && a.actions.Configure == nil) || q == nil ||
+			return a.editorLocked() || (a.actions.Save == nil && a.actions.Configure == nil) || q == nil ||
 				!dirty.Get() && q.selected.Get() == doc.base.TaskID
 		}).OnClick(func() { a.save() })
 		if compact {
@@ -150,7 +150,7 @@ func (a *desktop) list(doc *document, q *queue, editing *ui.Signal[bool]) {
 					})
 				}
 			}).Style(smallButton, s.TextColor(ink), s.Background(soft), s.BorderWidth(0)).
-				Disabled(func() bool { return a.busy() || a.actions.NewID == nil || len(doc.base.Kinds) == 0 })
+				Disabled(func() bool { return a.editorLocked() || a.actions.NewID == nil || len(doc.base.Kinds) == 0 })
 		})
 		ui.Column().Style(flex, s.Padding(9, 10)).Children(func() {
 			list := ui.List(q.tasks, func(d *taskDraft) string { return d.task.ID }, func(d *taskDraft, row ui.ListRow) {
@@ -180,12 +180,12 @@ func (a *desktop) list(doc *document, q *queue, editing *ui.Signal[bool]) {
 							s.When(row.Selected, s.TextColor(ink)))
 						ui.Text(d.summary).Style(muted, s.SingleLine(true))
 					})
-					ui.Switch(d.enabled, "").Label(func() string { return fmt.Sprintf("启用第 %d 项", row.Index()+1) }).Disabled(a.busy)
+					ui.Switch(d.enabled, "").Label(func() string { return fmt.Sprintf("启用第 %d 项", row.Index()+1) }).Disabled(a.editorLocked)
 				})
 			}).Select(q.selected).SelectionColor(s.Transparent).RowHeight(60).Label("任务队列").
 				RowLabel(func(d *taskDraft) string { return d.title() }).
 				Reorder(func(rows []int, to int) {
-					if !a.busy() {
+					if !a.editorLocked() {
 						q.tasks.Set(ui.MoveItems(q.tasks.Peek(), rows, to))
 					}
 				}).Style(flex, s.Gap(5))

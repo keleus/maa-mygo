@@ -51,10 +51,18 @@ var modes = map[string]bool{
 	"Scheduled": true, "LaunchGame": true, "Rest": true,
 }
 
+const ProgressPrefix = "@maamac:node:"
+
+type Progress struct {
+	ID    string          `json:"id"`
+	State model.TaskState `json:"state"`
+}
+
 type Runner struct {
-	Binary string
-	Lock   *os.File
-	OnRest func(rest.Plan)
+	OnProgress func(Progress)
+	Binary     string
+	Lock       *os.File
+	OnRest     func(rest.Plan)
 }
 
 func (r Runner) Verify(ctx context.Context, rt store.Runtime, p model.Profile, log func(string)) error {
@@ -80,7 +88,7 @@ func (r Runner) Execute(ctx context.Context, rt store.Runtime, p model.Profile, 
 	}
 	cmd.ExtraFiles = []*os.File{r.Lock}
 	cmd.Env = append(os.Environ(), lockFlag+"=3")
-	return superviseWithRest(ctx, cmd, req, log, 10*time.Second, r.OnRest)
+	return r.supervise(ctx, cmd, req, log, 10*time.Second)
 }
 
 // Revisit executes one previously validated smart-rest revisit. The child
@@ -96,7 +104,7 @@ func (r Runner) Revisit(ctx context.Context, rt store.Runtime, p model.Profile, 
 	}
 	cmd.ExtraFiles = []*os.File{r.Lock}
 	cmd.Env = append(os.Environ(), lockFlag+"=3")
-	return superviseWithRest(ctx, cmd, req, log, 10*time.Second, r.OnRest)
+	return r.supervise(ctx, cmd, req, log, 10*time.Second)
 }
 
 // InheritedLock must run before starting any subprocess, including ADB.
@@ -120,6 +128,7 @@ func InheritedLock(home string) (*os.File, error) {
 // os/exec drains both pipes concurrently before returning from Wait. We only
 // forward the app's own status lines, never arbitrary native stderr.
 type output struct {
+	progress      func(Progress)
 	line          []byte
 	bad, ok, skip bool
 	log           func(string)
@@ -156,6 +165,14 @@ func (o *output) Write(p []byte) (int, error) {
 				o.log(strings.TrimPrefix(line, "@maa "))
 			case strings.HasPrefix(line, "@maamac:error:"):
 				o.failure = strings.TrimPrefix(line, "@maamac:error:")
+			case strings.HasPrefix(line, ProgressPrefix) && o.progress != nil:
+				var update Progress
+				if json.Unmarshal([]byte(strings.TrimPrefix(line, ProgressPrefix)), &update) == nil {
+					switch update.State {
+					case model.Running, model.Completed, model.Skipped, model.Failed, model.Stopped:
+						o.progress(update)
+					}
+				}
 			case strings.HasPrefix(line, rest.Prefix):
 				if len(o.rests) >= maxRest {
 					o.protocol = errors.New("工作进程返回的智能休息计划过多")
@@ -176,10 +193,10 @@ func (o *output) Write(p []byte) (int, error) {
 }
 
 func supervise(ctx context.Context, cmd *exec.Cmd, req Request, log func(string), grace time.Duration) error {
-	return superviseWithRest(ctx, cmd, req, log, grace, nil)
+	return (Runner{}).supervise(ctx, cmd, req, log, grace)
 }
 
-func superviseWithRest(ctx context.Context, cmd *exec.Cmd, req Request, log func(string), grace time.Duration, onRest func(rest.Plan)) error {
+func (r Runner) supervise(ctx context.Context, cmd *exec.Cmd, req Request, log func(string), grace time.Duration) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -195,7 +212,7 @@ func superviseWithRest(ctx context.Context, cmd *exec.Cmd, req Request, log func
 		return err
 	}
 	defer stdin.Close()
-	out := &output{log: log}
+	out := &output{log: log, progress: r.OnProgress}
 	cmd.Stdout = out
 	cmd.Stderr = io.Discard
 	cmd.WaitDelay = grace
@@ -267,9 +284,9 @@ func superviseWithRest(ctx context.Context, cmd *exec.Cmd, req Request, log func
 			return fmt.Errorf("工作进程返回的智能休息计划无效 · %w", err)
 		}
 	}
-	if onRest != nil {
+	if r.OnRest != nil {
 		for _, plan := range out.rests {
-			onRest(plan)
+			r.OnRest(plan)
 		}
 	}
 	return nil

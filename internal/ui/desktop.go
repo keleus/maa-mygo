@@ -14,6 +14,7 @@ type page int
 
 const (
 	queuePage page = iota
+	executionPage
 	battlePage
 	resultsPage
 	timersPage
@@ -30,6 +31,7 @@ var pages = []struct {
 	shortcut string
 }{
 	{queuePage, "任务队列", ui.Key1, "1"},
+	{executionPage, "任务执行", ui.Key8, "8"},
 	{battlePage, "自动战斗", ui.Key5, "5"},
 	{timersPage, "定时计划", ui.Key2, "2"},
 	{historyPage, "运行记录", ui.Key3, "3"},
@@ -215,7 +217,7 @@ func (a *desktop) trayMenu() *mygo.Menu {
 		items = append(items, a.menuItem("运行当前队列", "", func() { a.runQueue("run", "") }))
 	}
 	for _, p := range pages {
-		if p.id == historyPage || p.id == timersPage || p.id == updatesPage {
+		if p.id == executionPage || p.id == historyPage || p.id == timersPage || p.id == updatesPage {
 			items = append(items, a.menuItem(p.label, "", func() { a.page.Set(p.id) }))
 		}
 	}

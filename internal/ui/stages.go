@@ -39,7 +39,7 @@ func (a *desktop) stageEditor(plan *stagePlan) {
 			ui.Show(plan.alternate, func() {
 				ui.Text("拖动排序").Style(muted)
 				ui.Spacer()
-				ui.Button("添加关卡").Style(smallButton, s.Height(22), s.TextColor(ink)).Disabled(a.busy).OnClick(func() {
+				ui.Button("添加关卡").Style(smallButton, s.Height(22), s.TextColor(ink)).Disabled(a.editorLocked).OnClick(func() {
 					plan.rows.Set(append(slices.Clone(plan.rows.Peek()), ui.NewSignal("")))
 				})
 			})
@@ -77,7 +77,7 @@ func (a *desktop) stageRow(value *ui.Signal[string], rowLabel func() string, con
 		ui.Row().Style(s.Width(108), s.Height(s.Fill), s.Gap(2)).Children(func() {
 			if a.actions.Stages != nil {
 				ui.Button(text).Label(searchLabel).Style(smallButton, flex, s.Padding(0, 3)).
-					Tooltip("按名称、材料搜索或手动输入关卡编号").Disabled(a.busy).
+					Tooltip("按名称、材料搜索或手动输入关卡编号").Disabled(a.editorLocked).
 					OnClick(func() { a.stageValue.Set(value) })
 			}
 			if controls != nil {
@@ -92,7 +92,7 @@ func (a *desktop) stageRow(value *ui.Signal[string], rowLabel func() string, con
 func (a *desktop) stageSelect(value *ui.Signal[string]) ui.Element {
 	sel := ui.SelectBase(value)
 	sel.Trigger.Tooltip(func() string { return stageLabel(value.Get()) })
-	sel.Trigger.Style(input, flex, s.Basis(0), s.Gap(6), s.Hover(s.Background(tint))).Disabled(a.busy).Children(func() {
+	sel.Trigger.Style(input, flex, s.Basis(0), s.Gap(6), s.Hover(s.Background(tint))).Disabled(a.editorLocked).Children(func() {
 		ui.Text(func() string { return stageLabel(value.Get()) }).Style(flex, s.SingleLine(true))
 		ui.Icon(chevron).Style(s.Width(14), s.Height(14), s.TextColor(s.Palette.TextMuted))
 	})
@@ -146,11 +146,11 @@ func (a *desktop) stageList(rows *ui.Signal[[]*ui.Signal[string]]) {
 				if i := slices.Index(items, value); i >= 0 && len(items) > 1 {
 					rows.Set(slices.Delete(slices.Clone(items), i, i+1))
 				}
-			}).Label(func() string { return "移除" + label() }).Disabled(func() bool { return a.busy() || len(rows.Get()) == 1 })
+			}).Label(func() string { return "移除" + label() }).Disabled(func() bool { return a.editorLocked() || len(rows.Get()) == 1 })
 		})
 	}).RowHeight(stageRowHeight).Label("候选关卡列表").SelectionColor(s.Transparent).
 		Reorder(func(indices []int, to int) {
-			if !a.busy() {
+			if !a.editorLocked() {
 				rows.Set(ui.MoveItems(rows.Peek(), indices, to))
 			}
 		}).Style(s.NoShrink(true), s.Height(func() float32 { return float32(min(5, len(rows.Get())) * stageRowHeight) }))
@@ -192,7 +192,7 @@ func (a *desktop) stageDialog(value *ui.Signal[string], panel ui.Element) {
 		ui.Checkbox(open, "仅显示开放关卡")
 	})
 	choose := func(code string) {
-		if !a.busy() {
+		if !a.editorLocked() {
 			value.Set(code)
 			a.stageValue.Set(nil)
 		}
@@ -213,7 +213,7 @@ func (a *desktop) stageDialog(value *ui.Signal[string], panel ui.Element) {
 			label = stageLabel("")
 		}
 		ui.Button("").Label("选择 "+label).Style(s.Height(s.Fill), s.Gap(12), s.Padding(0, 12), s.BorderWidth(0), s.Background(tint),
-			s.Hover(s.Background(soft))).Disabled(a.busy).OnClick(func() {
+			s.Hover(s.Background(soft))).Disabled(a.editorLocked).OnClick(func() {
 			choose(stage.Code)
 		}).Children(func() {
 			ui.Text(label).Style(caption, s.TextColor(ink), s.Width(100), s.SingleLine(true))
@@ -231,7 +231,7 @@ func (a *desktop) stageDialog(value *ui.Signal[string], panel ui.Element) {
 		ui.Text("没有匹配的关卡，请检查编号或开放筛选。").Style(muted, s.Padding(20))
 	})
 	ui.Row().Style(s.Justify(s.End), s.Gap(8), s.NoShrink(true)).Children(func() {
-		ui.Button("使用当前关卡").Disabled(a.busy).OnClick(func() { choose("") })
+		ui.Button("使用当前关卡").Disabled(a.editorLocked).OnClick(func() { choose("") })
 		ui.Button("关闭").OnClick(func() { a.stageValue.Set(nil) })
 	})
 }

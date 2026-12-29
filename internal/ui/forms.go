@@ -107,7 +107,7 @@ func (a *desktop) recentOutput() {
 // Present native file panels off the UI thread. A cancel leaves the draft
 // untouched, and no operation starts until a file was actually chosen.
 func (a *desktop) pickFile(title string, save bool, extensions []string, apply func(string)) {
-	if a.busy() || a.picking.Peek() || a.composing != nil {
+	if a.editorLocked() || a.picking.Peek() || a.composing != nil {
 		return
 	}
 	a.picking.Set(true)

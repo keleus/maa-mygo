@@ -22,13 +22,13 @@ func TestHistoryPublication(t *testing.T) {
 	}
 	<-s.changes
 	next := s.snapshot().Lines
-	if len(next) != 500 || original[0] != "first" || slices.Equal(original, next) {
+	if len(next) != 502 || original[0] != "first" || slices.Equal(original, next) {
 		t.Fatal("invalidated snapshot was overwritten")
 	}
 	if err := h.clear(); err != nil {
 		t.Fatal(err)
 	}
-	if len(s.changes) != 1 || len(s.snapshot().Lines) != 0 || next[499] == "" {
+	if len(s.changes) != 1 || len(s.snapshot().Lines) != 0 || next[501] == "" {
 		t.Fatal("clear reused a published slice")
 	}
 }

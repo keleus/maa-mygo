@@ -21,6 +21,7 @@ func (a *desktop) view() {
 			a.stopping.Set(false)
 		}
 		a.post = nil
+		a.runView = nil
 		if a.actions.Editing != nil {
 			a.actions.Editing(false)
 		}
@@ -69,7 +70,7 @@ const compactWidth = 900
 
 func (a *desktop) pageContent(doc *document, q *queue, where page, compact bool, editing *ui.Signal[bool]) {
 	var body ui.Element
-	if compact && doc.settings != nil && where != queuePage && where != historyPage {
+	if compact && doc.settings != nil && where != queuePage && where != executionPage && where != historyPage {
 		// Both settings panels scroll as a single page on small screens.
 		body = ui.ScrollView().Style(flex, s.Gap(12), s.Padding(0, 10))
 	} else {
@@ -90,6 +91,9 @@ func (a *desktop) pageContent(doc *document, q *queue, where page, compact bool,
 				return
 			case timersPage:
 				a.timers(doc, q)
+				return
+			case executionPage:
+				a.executionPage(compact)
 				return
 			case historyPage:
 				a.history(compact)
@@ -199,12 +203,20 @@ func (a *desktop) runQueue(action, taskID string) {
 func (a *desktop) history(compact bool) {
 	ui.Column().Style(flex, panel).Children(func() {
 		query := a.historyQuery
+		const recent = 500
+		expanded := ui.NewSignal(false)
 		filtered := ui.NewMemo(func() string {
 			q := strings.ToLower(strings.TrimSpace(query.Get()))
-			state := a.live.Get()
+			all := a.live.Get().Lines
+			if q == "" {
+				if !expanded.Get() {
+					all = all[max(0, len(all)-recent):]
+				}
+				return strings.Join(all, "\n")
+			}
 			var lines []string
-			for _, line := range state.Lines {
-				if q == "" || strings.Contains(strings.ToLower(line), q) {
+			for _, line := range all {
+				if strings.Contains(strings.ToLower(line), q) {
 					lines = append(lines, line)
 				}
 			}
@@ -234,6 +246,11 @@ func (a *desktop) history(compact bool) {
 		})
 		scroll := ui.NewScrollState()
 		ui.ScrollView().FollowEnd().TrackScroll(scroll).Style(flex, s.Padding(18, 22), s.Gap(8)).Children(func() {
+			ui.Show(func() bool {
+				return !expanded.Get() && len(a.live.Get().Lines) > recent && strings.TrimSpace(query.Get()) == ""
+			}, func() {
+				ui.Button("展开近 3 天全部记录").Style(smallButton).OnClick(func() { expanded.Set(true) })
+			})
 			ui.Text(func() string {
 				if v := filtered.Get(); v != "" {
 					return v
@@ -252,7 +269,11 @@ func (a *desktop) history(compact bool) {
 					}
 					return "正在运行"
 				}
-				return fmt.Sprintf("共 %d 行", len(a.live.Get().Lines))
+				n := len(a.live.Get().Lines)
+				if n > recent && !expanded.Get() && strings.TrimSpace(query.Get()) == "" {
+					return fmt.Sprintf("近 3 天共 %d 行 · 显示最近 %d 行", n, recent)
+				}
+				return fmt.Sprintf("近 3 天共 %d 行", n)
 			}).Style(muted, s.TextColor(ink), s.SingleLine(true), flex)
 			ui.Button("清空记录").Style(smallButton).Disabled(a.noAction).OnClick(func() {
 				a.ask("清空运行记录？", "将删除已保存的客户端运行历史，操作无法撤销。", "确认清空", func() { a.historyQuery.Set(""); a.perform("clear-history", "") })

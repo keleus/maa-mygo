@@ -240,17 +240,26 @@ func TestProductionProfilesAndSaveFailure(t *testing.T) {
 
 func TestProductionRunHistoryAndStop(t *testing.T) {
 	b := newService()
-	a, tt := mount(t, b.snapshot(), b.actions())
+	actions := b.actions()
+	perform := actions.Perform
+	actions.Perform = func(ctx context.Context, action, arg string, log func(string)) error {
+		if action != "daily" {
+			b.status.Execution = &workbench.Execution{ID: model.NewID(), State: model.Completed, Lines: []string{"本次任务完成"}}
+		}
+		return perform(ctx, action, arg, log)
+	}
+	a, tt := mount(t, b.snapshot(), actions)
 	id := b.settings.Profiles[0].Tasks[0].ID
 	for _, test := range []struct{ label, action string }{{"只运行此项", "run-one " + id}, {"从此项运行", "run-from " + id}, {"运行队列", "run "}} {
 		click(t, tt, "任务队列")
 		click(t, tt, test.label)
 		waitForCheck(t, a, tt)
 		b.expect(t, test.action)
-		if a.page.Peek() != historyPage || !tt.HasText("基建完成") {
-			t.Fatal("missing history", tt.Texts())
+		if a.page.Peek() != executionPage || !tt.HasText("本次任务完成") || tt.HasText("基建完成") {
+			t.Fatal("missing isolated execution", tt.Texts())
 		}
 	}
+	click(t, tt, "运行记录")
 	replace(t, tt, "搜索记录", "基建")
 	if tt.HasText("已连接设备") {
 		t.Fatal("filter did not hide unrelated lines")
@@ -525,4 +534,53 @@ func TestCloseWhileRunningAndResidentHide(t *testing.T) {
 			t.Error("resident quit bypassed active task confirmation")
 		}
 	})
+}
+
+func TestBarkDeviceEditor(t *testing.T) {
+	b := newService()
+	b.settings.Profiles[0].Push["bark"] = map[string]any{"enabled": true, "target": "oldKey"}
+	a, tt := mount(t, b.snapshot(), b.actions())
+	tt.Resize(1100, 1400)
+	click(t, tt, "配置与偏好")
+	click(t, tt, "添加 Bark 设备")
+	replace(t, tt, "Bark 设备 2 推送地址", "otherKey")
+	click(t, tt, "启用 Bark 设备 2")
+	click(t, tt, "启用 Bark 设备 1")
+	click(t, tt, "保存")
+	target := b.settings.Profiles[0].Push["bark"].(map[string]any)
+	extra, _ := target["additional"].([]model.PushTarget)
+	if target["enabled"] != false || target["target"] != "oldKey" || len(extra) != 1 || !extra[0].Enabled || extra[0].Target != "otherKey" {
+		t.Fatal("independent device settings not saved")
+	}
+	click(t, tt, "测试 Bark 设备 2")
+	click(t, tt, "确认发送")
+	waitForCheck(t, a, tt)
+	b.expect(t, "test-push 2")
+	click(t, tt, "发送测试推送")
+	click(t, tt, "确认发送")
+	waitForCheck(t, a, tt)
+	b.expect(t, "test-push ")
+	click(t, tt, "移除 Bark 设备 1")
+	click(t, tt, "保存")
+	target = b.settings.Profiles[0].Push["bark"].(map[string]any)
+	if target["enabled"] != true || target["target"] != "otherKey" || target["additional"] != nil {
+		t.Fatal("removed device still present or remaining device changed")
+	}
+}
+
+func TestHistorySearchIncludesOlderLines(t *testing.T) {
+	b := newService()
+	b.status.Lines = []string{"早期记录"}
+	for range 500 {
+		b.status.Lines = append(b.status.Lines, "近期记录")
+	}
+	_, tt := mount(t, b.snapshot(), b.actions())
+	click(t, tt, "运行记录")
+	if tt.HasText("早期记录") {
+		t.Fatal("expected a bounded live view")
+	}
+	replace(t, tt, "搜索记录", "早期")
+	if !tt.HasText("早期记录") || tt.HasText("近期记录") {
+		t.Fatal("search omitted older lines")
+	}
 }

@@ -9,6 +9,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/keleus/maa-mygo/internal/model"
+	"github.com/keleus/maa-mygo/internal/push"
 )
 
 // Keep incomplete input across navigation and profile switches. Saving applies
@@ -16,7 +17,7 @@ import (
 // has claimed a timer since the window was opened.
 type settingsDraft struct {
 	global   *form[model.Settings]
-	profiles map[string]*form[model.Profile]
+	profiles map[string]*profileForm
 }
 
 type form[T any] struct {
@@ -91,10 +92,24 @@ func newSettingsDraft(s *model.Settings) *settingsDraft {
 	f.string("channel", s.CoreChannel, func(s *model.Settings, v string) { s.CoreChannel = v })
 	f.number("hours", "检查间隔", s.UpdateHours, func(s *model.Settings, v uint32) { s.UpdateHours = v })
 	f.number("lead", "提前检查时间", s.UpdateLeadMinutes, func(s *model.Settings, v uint32) { s.UpdateLeadMinutes = v })
-	return &settingsDraft{global: f, profiles: make(map[string]*form[model.Profile])}
+	return &settingsDraft{global: f, profiles: make(map[string]*profileForm)}
 }
 
-func newProfileForm(p model.Profile) *form[model.Profile] {
+type profileForm struct {
+	*form[model.Profile]
+	bark *ui.Signal[[]*barkDevice]
+}
+
+type barkDevice struct {
+	enabled *ui.Signal[bool]
+	address *ui.Signal[string]
+}
+
+func newBarkDevice(d push.Destination) *barkDevice {
+	return &barkDevice{ui.NewSignal(d.Enabled), ui.NewSignal(d.Target)}
+}
+
+func newProfileForm(p model.Profile) *profileForm {
 	f := newForm[model.Profile]()
 	bindBook(f, p.Copilot)
 	for _, key := range []string{"client", "address", "adb", "touch", "capture", "launch"} {
@@ -132,14 +147,55 @@ func newProfileForm(p model.Profile) *form[model.Profile] {
 			p.AfterQueue = append(p.AfterQueue, v)
 		}
 	})
-	for _, key := range []string{"bark", "webhook"} {
-		target, _ := p.Push[key].(map[string]any)
-		on, _ := target["enabled"].(bool)
-		address, _ := target["target"].(string)
-		f.boolean(key, on, func(p *model.Profile, v bool) { pushTarget(p, key)["enabled"] = v })
-		f.string(key, address, func(p *model.Profile, v string) { pushTarget(p, key)["target"] = v })
+	webhook, _ := p.Push["webhook"].(map[string]any)
+	on, _ := webhook["enabled"].(bool)
+	address, _ := webhook["target"].(string)
+	f.boolean("webhook", on, func(p *model.Profile, v bool) { pushTarget(p, "webhook")["enabled"] = v })
+	f.string("webhook", address, func(p *model.Profile, v string) { pushTarget(p, "webhook")["target"] = v })
+
+	original := push.Destinations(p, push.Bark)
+	if len(original) == 0 {
+		original = []push.Destination{{}}
 	}
-	return f
+	var rows []*barkDevice
+	for _, d := range original {
+		rows = append(rows, newBarkDevice(d))
+	}
+	bark := ui.NewSignalFunc(rows, slices.Equal)
+	f.edits = append(f.edits, edit[model.Profile]{
+		changed: func() bool {
+			current := bark.Get()
+			if len(current) != len(original) {
+				return true
+			}
+			for i, row := range current {
+				if row.enabled.Get() != original[i].Enabled || row.address.Get() != original[i].Target {
+					return true
+				}
+			}
+			return false
+		},
+		apply: func(p *model.Profile) error {
+			var devices []push.Destination
+			for i, row := range bark.Peek() {
+				d := push.Destination{Enabled: row.enabled.Peek(), Target: strings.TrimSpace(row.address.Peek())}
+				if d.Enabled {
+					if _, err := push.Bark.Normalize(d.Target); err != nil {
+						return fmt.Errorf("Bark 设备 %d · %w", i+1, err)
+					}
+				}
+				// Keep row numbers stable for per-device tests, including
+				// when a preceding disabled row is still blank.
+				devices = append(devices, d)
+			}
+			if len(devices) == 1 && devices[0].Target == "" {
+				devices = nil
+			}
+			push.SetDestinations(p, push.Bark, devices)
+			return nil
+		},
+	})
+	return &profileForm{form: f, bark: bark}
 }
 
 func pushTarget(p *model.Profile, key string) map[string]any {

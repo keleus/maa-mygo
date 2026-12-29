@@ -67,7 +67,7 @@ func (a *desktop) perform(action, argument string) {
 	if !a.savePending() {
 		return
 	}
-	if manual || action == "daily" || action == "copilot-run" {
+	if action == "daily" || action == "copilot-run" {
 		a.historyQuery.Set("")
 		a.page.Set(historyPage)
 	}
@@ -109,7 +109,7 @@ func (a *desktop) start(action, starting, success string, run func(context.Conte
 			}
 			a.job.Set(nil)
 			a.stopping.Set(false)
-			if snapshot != nil && !a.doc.Peek().changed() {
+			if snapshot != nil && !a.editing() {
 				a.doc.Set(load(*snapshot))
 				a.syncTray()
 			}
@@ -117,6 +117,9 @@ func (a *desktop) start(action, starting, success string, run func(context.Conte
 				a.live.Set(a.actions.Status())
 			}
 			a.syncTrayIcon()
+			if action == "run" || action == "run-one" || action == "run-from" {
+				a.followExecution(true)
+			}
 			name := actionNames[action]
 			if action == "verify" {
 				name = "验证"
@@ -240,6 +243,7 @@ func (a *desktop) observeStatus(c *ui.Context, dirty *ui.Memo[bool]) {
 }
 
 func (a *desktop) afterStatus() {
+	a.followExecution(false)
 	status := a.live.Peek()
 	if a.busy() {
 		return

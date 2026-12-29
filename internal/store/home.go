@@ -154,9 +154,9 @@ func ReadDocument(path string, limit int64) ([]byte, error) {
 	return data, nil
 }
 
-// A failed write leaves the previous inode in place. No operation after
+// ReplaceDocument atomically writes a private file. A failed write leaves the previous inode in place. No operation after
 // rename can be reported as an uncommitted edit to the caller.
-func replace(path string, data []byte) error {
+func ReplaceDocument(path string, data []byte) error {
 	if err := checkFile(path); err != nil {
 		return err
 	}

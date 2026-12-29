@@ -18,6 +18,9 @@ import (
 )
 
 func (s *service) execute(ctx context.Context, p model.Profile, mode string, visit *rest.Revisit, log func(string)) error {
+	if log != nil {
+		log("运行配置 · " + p.Name)
+	}
 	cfg := s.editor.settings()
 	inst, err := store.ReadInstallation(s.editor.home)
 	if err != nil {
@@ -43,6 +46,7 @@ func (s *service) execute(ctx context.Context, p model.Profile, mode string, vis
 		s.mu.Unlock()
 	}
 	runner := s.runner
+	runner.OnProgress = s.journal.progress
 	var plans []rest.Plan
 	runner.OnRest = func(plan rest.Plan) { plans = append(plans, plan) }
 	release := host.PreventSleep(ctx, cfg.PreventSleep && mode != "Verify")

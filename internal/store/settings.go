@@ -57,7 +57,7 @@ func (f *SettingsFile) Save(settings *model.Settings) error {
 	if bytes.Equal(data, current) {
 		return nil
 	}
-	if err := replace(f.path(), data); err != nil {
+	if err := ReplaceDocument(f.path(), data); err != nil {
 		return fmt.Errorf("保存配置失败 · %w", err)
 	}
 	f.original = data
@@ -98,5 +98,5 @@ func (f *SettingsFile) Remember(profileID, taskID string) error {
 	if err != nil {
 		return err
 	}
-	return replace(filepath.Join(f.home, "task-selection.json"), append(data, '\n'))
+	return ReplaceDocument(filepath.Join(f.home, "task-selection.json"), append(data, '\n'))
 }

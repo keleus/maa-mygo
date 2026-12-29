@@ -83,6 +83,35 @@ func (w *lineLogger) Flush() error { return nil }
 
 type observer func(maacore.Event) error
 
+// Log only operational fields, never the complete parameters (which may
+// include account names, reporting IDs and local paths).
+func taskSummary(task model.Task) string {
+	spec, _ := catalog.Lookup(task.Kind)
+	title := cmp.Or(spec.Title, task.Kind)
+	switch task.Kind {
+	case "Fight":
+		stage, _ := task.Params["stage"].(string)
+		title += " · " + cmp.Or(stage, "当前或上次关卡")
+		if n := intParam(task.Params["times"]); n > 0 {
+			title += fmt.Sprintf(" · 最多 %d 次", n)
+		}
+		if n := intParam(task.Params["series"]); n > 0 {
+			title += fmt.Sprintf(" · %d 连战", n)
+		}
+	case "Recruit":
+		if n := intParam(task.Params["times"]); n > 0 {
+			title += fmt.Sprintf(" · 最多招募 %d 次", n)
+		} else {
+			title += " · 仅识别"
+		}
+	case "Infrast":
+		if _, ok := task.Params["plan_index"]; ok {
+			title += fmt.Sprintf(" · 排班方案编号 %d", intParam(task.Params["plan_index"]))
+		}
+	}
+	return title
+}
+
 func runBatch(ctx context.Context, c controller, tasks []model.Task, observe observer, log func(string)) (err error) {
 	if len(tasks) == 0 {
 		return worker.ErrSkipped
@@ -97,12 +126,8 @@ func runBatch(ctx context.Context, c controller, tasks []model.Task, observe obs
 			return fmt.Errorf("%s · %w", task.Kind, err)
 		}
 		batch.Track(id)
-		title := task.Kind
-		if spec, ok := catalog.Lookup(task.Kind); ok {
-			title = spec.Title
-		}
 		if log != nil {
-			log("已加入 · " + title)
+			log("已加入 · " + taskSummary(task))
 		}
 	}
 	if err := ctx.Err(); err != nil {
@@ -195,24 +220,29 @@ func groupTasks(v plan.Verification) map[string][]model.Task {
 }
 
 type queueRun struct {
-	ctx              context.Context
-	home             string
-	profile          model.Profile
-	mode             string
-	core             controller
-	groups           map[string][]model.Task
-	results          *results
-	daily            *daily.Collector
-	log              func(string)
-	executed, device bool
-	lastDevice       string
-	layers           []string
-	emitRest         func(rest.Plan) error
-	now              time.Time
+	ctx          context.Context
+	home         string
+	profile      model.Profile
+	mode         string
+	core         controller
+	groups       map[string][]model.Task
+	results      *results
+	daily        *daily.Collector
+	log          func(string)
+	batches      int
+	missingEntry bool
+	device       bool
+	lastDevice   string
+	layers       []string
+	emitRest     func(rest.Plan) error
+	now          time.Time
 }
 
 func (q *queueRun) observe(extra observer) observer {
 	return func(e maacore.Event) error {
+		if e.Code == 20003 && e.Data["taskchain"] == "Fight" && e.Data["what"] == "AnnihilationEntryNotFound" {
+			q.missingEntry = true
+		}
 		if err := q.daily.Observe(e); err != nil && q.log != nil {
 			q.log("作战日报保存失败 · " + err.Error())
 		}
@@ -230,7 +260,7 @@ func (q *queueRun) batch(tasks []model.Task, sourceKind string, extra observer) 
 	if err := runBatch(q.ctx, q.core, tasks, q.observe(extra), q.log); err != nil {
 		return err
 	}
-	q.executed = true
+	q.batches++
 	if sourceKind != "VideoRecognition" {
 		q.device = true
 		q.lastDevice = sourceKind
@@ -562,7 +592,7 @@ func (q *queueRun) finish() error {
 			q.log("返回主页未成功 · " + err.Error())
 		}
 	}
-	if !q.executed || (q.mode == Queue || q.mode == Scheduled) && !q.device {
+	if q.batches == 0 || (q.mode == Queue || q.mode == Scheduled) && !q.device {
 		if q.log != nil && (q.mode == Queue || q.mode == Scheduled) {
 			q.log("未执行设备任务，跳过完成后动作")
 		}
@@ -571,14 +601,48 @@ func (q *queueRun) finish() error {
 	return nil
 }
 
-func executePrepared(ctx context.Context, home string, layers []string, p model.Profile, mode string, v plan.Verification, c controller, now time.Time, log func(string), emitRest func(rest.Plan) error) (err error) {
+// Events separates live source-task progress from plans that are only
+// committed after a successful worker exit.
+type Events struct {
+	Rest      func(rest.Plan) error
+	Progress  func(worker.Progress)
+	positions map[string]int // queue positions before day and interval filtering
+}
+
+func (e Events) update(id string, state model.TaskState) {
+	if e.Progress != nil {
+		e.Progress(worker.Progress{ID: id, State: state})
+	}
+}
+
+func (e *Events) filtered(before, after []model.Task) {
+	e.positions = make(map[string]int, len(before))
+	kept := make(map[string]bool, len(after))
+	for _, t := range after {
+		kept[t.ID] = true
+	}
+	for _, t := range before {
+		if t.Enabled {
+			e.positions[t.ID] = len(e.positions) + 1
+			if !kept[t.ID] {
+				e.update(t.ID, model.Skipped)
+			}
+		}
+	}
+}
+
+func executePrepared(ctx context.Context, home string, layers []string, p model.Profile, mode string, v plan.Verification, c controller, now time.Time, log func(string), events Events) (err error) {
 	collector := daily.NewCollector(home, p)
-	q := &queueRun{ctx: ctx, home: home, profile: p, mode: mode, core: c, groups: groupTasks(v), results: newResults(home, p), daily: collector, log: log, layers: layers, emitRest: emitRest, now: now}
+	q := &queueRun{ctx: ctx, home: home, profile: p, mode: mode, core: c, groups: groupTasks(v), results: newResults(home, p), daily: collector, log: log, layers: layers, emitRest: events.Rest, now: now}
 	defer func() {
 		if closeErr := collector.Close(); closeErr != nil && log != nil {
 			log("作战日报保存失败 · " + closeErr.Error())
 		}
 	}()
+	total, position := len(events.positions), 0
+	if total == 0 {
+		total = enabled(p.Tasks)
+	}
 	for _, source := range p.Tasks {
 		if !source.Enabled {
 			continue
@@ -586,7 +650,32 @@ func executePrepared(ctx context.Context, home string, layers []string, p model.
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := q.runEntry(source, now); err != nil && !errors.Is(err, worker.ErrSkipped) {
+		position = cmp.Or(events.positions[source.ID], position+1)
+		q.missingEntry = false
+		events.update(source.ID, model.Running)
+		spec, _ := catalog.Lookup(source.Kind)
+		label := fmt.Sprintf("[%d/%d] %s", position, total, cmp.Or(source.Name, spec.Title, source.Kind))
+		if log != nil {
+			log(label + " · 开始")
+		}
+		started, before := time.Now(), q.batches
+		err := q.runEntry(source, now)
+		state, result := model.Completed, "结束"
+		switch {
+		case errors.Is(err, context.Canceled):
+			state, result = model.Stopped, "已停止"
+		case errors.Is(err, context.DeadlineExceeded):
+			state, result = model.Failed, "超时"
+		case errors.Is(err, worker.ErrSkipped), err == nil && (q.batches == before || source.Kind == "Fight" && q.missingEntry):
+			state, result = model.Skipped, "已跳过"
+		case err != nil:
+			state, result = model.Failed, "失败"
+		}
+		events.update(source.ID, state)
+		if log != nil {
+			log(label + " · " + result + " · 耗时 " + time.Since(started).Round(time.Millisecond).String())
+		}
+		if err != nil && !errors.Is(err, worker.ErrSkipped) {
 			return err
 		}
 	}
@@ -623,12 +712,11 @@ func withRunLimit(ctx context.Context, limit time.Duration, log func(string), ru
 
 // Execute owns a native handle for one short-lived worker operation.
 func Execute(ctx context.Context, home string, rt store.Runtime, p model.Profile, mode string, log func(string)) error {
-	return ExecuteWithRest(ctx, home, rt, p, mode, log, nil)
+	return ExecuteWithEvents(ctx, home, rt, p, mode, log, Events{})
 }
 
-// ExecuteWithRest additionally publishes a validated smart-rest plan before
-// the worker's completion marker. The caller decides how to transport it.
-func ExecuteWithRest(ctx context.Context, home string, rt store.Runtime, p model.Profile, mode string, log func(string), emitRest func(rest.Plan) error) error {
+// ExecuteWithEvents publishes task progress and validated smart-rest plans.
+func ExecuteWithEvents(ctx context.Context, home string, rt store.Runtime, p model.Profile, mode string, log func(string), events Events) error {
 	if !validModes[mode] {
 		return errors.New("未知执行模式")
 	}
@@ -672,8 +760,10 @@ func ExecuteWithRest(ctx context.Context, home string, rt store.Runtime, p model
 		})
 	}
 	if mode != Verify {
+		submitted := p.Tasks
 		calendar.Apply(layers, &p, now, log)
 		filterDue(home, &p, now, log)
+		events.filtered(submitted, p.Tasks)
 		if enabled(p.Tasks) == 0 {
 			if log != nil {
 				log("今天没有符合计划的任务，未连接设备")
@@ -730,7 +820,7 @@ func ExecuteWithRest(ctx context.Context, home string, rt store.Runtime, p model
 			}
 		}
 		return withRunLimit(ctx, time.Duration(p.RunLimitMinutes)*time.Minute, log, func(runCtx context.Context) error {
-			return executePrepared(runCtx, home, layers, p, mode, checks, c, now, log, emitRest)
+			return executePrepared(runCtx, home, layers, p, mode, checks, c, now, log, events)
 		})
 	})
 }

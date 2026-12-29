@@ -14,6 +14,7 @@ import (
 	"github.com/keleus/maa-mygo/internal/catalog"
 	"github.com/keleus/maa-mygo/internal/daily"
 	"github.com/keleus/maa-mygo/internal/model"
+	"github.com/keleus/maa-mygo/internal/push"
 	"github.com/keleus/maa-mygo/internal/rest"
 	"github.com/keleus/maa-mygo/internal/store"
 	"github.com/keleus/maa-mygo/internal/worker"
@@ -265,5 +266,22 @@ func TestToolImportExportAndDaily(t *testing.T) {
 	}
 	if report := strings.Join(lines, "\n"); !strings.Contains(report, "1-7") || !strings.Contains(report, "实际 2 场") {
 		t.Fatalf("wrong report: %s", report)
+	}
+}
+
+func TestBarkTestProfileIsolatesOneEnabledDevice(t *testing.T) {
+	p := model.BlankProfile("fixture")
+	devices := []push.Destination{{Enabled: true, Target: "first"}, {Enabled: true, Target: "second"}, {Target: "disabled"}}
+	push.SetDestinations(&p, push.Bark, devices)
+	push.SetDestinations(&p, push.Webhook, []push.Destination{{Enabled: true, Target: "webhook"}})
+	before := p.Clone()
+	selected, err := barkTestProfile(p, "2")
+	if err != nil || len(selected.Push) != 1 || !reflect.DeepEqual(push.Destinations(selected, push.Bark), devices[1:2]) || !reflect.DeepEqual(p, before) {
+		t.Fatal("test must isolate the selected device without changing saved opt-ins", err)
+	}
+	for _, arg := range []string{"0", "3", "4", "invalid"} {
+		if _, err := barkTestProfile(p, arg); err == nil {
+			t.Fatal("invalid or disabled test target", arg)
+		}
 	}
 }

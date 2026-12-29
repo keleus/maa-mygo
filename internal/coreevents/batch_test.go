@@ -141,3 +141,27 @@ func TestSettlementPreservesDropsAndEscapesLogLines(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestReadableProgressOmitsUnrelatedFields(t *testing.T) {
+	for _, test := range []struct {
+		what   string
+		fields map[string]any
+		want   string
+	}{
+		{"StageDrops", map[string]any{
+			"stage": map[string]any{"stageCode": "1-7"}, "cur_times": json.Number("2"),
+			"drops": []any{map[string]any{"itemName": "固源岩", "quantity": json.Number("3")}},
+			"stats": []any{map[string]any{"itemName": "固源岩", "quantity": json.Number("8")}},
+		}, "结算 1-7 · 本轮 2 次 · 本次掉落 · 固源岩 × 3 · 累计掉落 · 固源岩 × 8"},
+		{"FightTimes", map[string]any{"times": json.Number("3"), "series": json.Number("6"), "sanity_cost": json.Number("36")}, "开始作战 · 作战次数 3 · 6 连战 · 理智消耗 36"},
+		{"UseMedicine", map[string]any{"is_expiring": true, "count": json.Number("2")}, "使用临期理智药 × 2"},
+		{"RecruitResult", map[string]any{"tags": []any{"输出", "近战位"}, "result": []any{map[string]any{}}}, "公招标签 · 输出、近战位 · 公招组合 1 组"},
+		{"VideoRecognition", map[string]any{"stage_name": "1-7", "opers": []any{"测试"}}, "录像识别 · 1-7 · 识别到 1 名干员"},
+	} {
+		test.fields["token"] = "private"
+		test.fields["filename"] = "/private/path"
+		if got := detail(test.what, test.fields); got != test.want {
+			t.Errorf("%s: %s", test.what, got)
+		}
+	}
+}

@@ -68,6 +68,7 @@ type Stage struct {
 }
 
 type Status struct {
+	Execution      *Execution // latest admitted queue, independent of general history
 	Automatic      bool
 	Busy           bool
 	Title          string

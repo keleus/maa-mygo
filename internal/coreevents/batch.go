@@ -151,6 +151,10 @@ func (b *Batch) process(e maacore.Event, out io.Writer) error {
 		line = "执行完成 · " + title
 	case 10004:
 		return errors.New("任务已停止")
+	case 20000:
+		if name, _ := e.Data["subtask"].(string); name != "" {
+			line = "子任务出错 · " + name
+		}
 	case 20003:
 		what, _ := e.Data["what"].(string)
 		details, _ := e.Data["details"].(map[string]any)
@@ -207,28 +211,6 @@ func annihilation(what string, details map[string]any) string {
 		if errA == nil && errB == nil && limit > 0 && earned >= limit {
 			return fmt.Sprintf("剿灭作战 · 本周合成玉已达上限（%d/%d），已停止连刷", earned, limit)
 		}
-	}
-	return ""
-}
-
-func detail(what string, data map[string]any) string {
-	switch what {
-	case "StageDrops":
-		var rows []string
-		stats, _ := data["stats"].([]any)
-		for _, item := range stats {
-			row, _ := item.(map[string]any)
-			if name, ok := row["itemName"].(string); ok && row["quantity"] != nil {
-				rows = append(rows, fmt.Sprintf("%s × %v", name, row["quantity"]))
-			}
-		}
-		if len(rows) > 0 {
-			return "累计掉落 · " + strings.Join(rows, "，")
-		}
-	case "FightTimes", "UseMedicine", "RoguelikeInvestment", "RecruitResult", "RecruitTagsDetected", "VideoRecognition":
-		b, _ := json.Marshal(data)
-		text := []rune(string(b))
-		return what + " · " + string(text[:min(len(text), 200)])
 	}
 	return ""
 }

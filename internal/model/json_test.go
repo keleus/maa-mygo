@@ -230,6 +230,8 @@ func TestMalformedSettings(t *testing.T) {
 		`"reminder_minutes":121`, `"run_limit_minutes":10081`, `"scheduled_start":"Queue"`, `"scheduled_power":null`,
 		`"after_queue":["none"]`, `"after_queue":["sleep","shutdown"]`, `"after_queue":null`, `"after_queue":"CloseGame"`,
 		`"push":{"Bark":{}}`, `"push":{"bark":null}`, `"push":{"webhook":{"target":false}}`,
+		`"push":{"bark":{"additional":null}}`, `"push":{"bark":{"additional":[null]}}`,
+		`"push":{"bark":{"additional":[{"enabled":"yes"}]}}`, `"push":{"webhook":{"additional":[]}}`,
 		`"copilot":null`, `"copilot":{"items":null}`, `"copilot":{"options":{"unknown":true}}`,
 		`"copilot":{"options":{"user_additional":[{"name":"甲","skill":4}]}}`, `"copilot":{"single":{"filename":"a"}}`,
 	} {

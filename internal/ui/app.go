@@ -47,6 +47,8 @@ type operation struct {
 }
 
 type desktop struct {
+	followedRun  string
+	runView      *executionView
 	actions      workbench.Actions
 	doc          *ui.Signal[*document]
 	status       *ui.Signal[message]
@@ -179,6 +181,16 @@ func (a *desktop) modal() bool {
 
 func (a *desktop) busy() bool { return a.job.Get() != nil || a.live.Get().Busy }
 
+// The running queue owns a snapshot. Editing a future queue is safe, but
+// starting another operation or changing other settings remains blocked.
+func (a *desktop) editorLocked() bool {
+	if !a.busy() {
+		return false
+	}
+	run := a.live.Get().Execution
+	return a.page.Get() != queuePage || run == nil || run.State != model.Running || a.stopping.Get()
+}
+
 // An automatic download yields to a manual queue. The service cancels the
 // download and waits for cleanup before it starts the requested tasks.
 func (a *desktop) queueBlocked() bool {
@@ -202,7 +214,7 @@ func (a *desktop) accept(snapshot workbench.Snapshot, success string) {
 }
 
 func (a *desktop) save() bool {
-	if a.queueBlocked() || a.composing != nil {
+	if a.queueBlocked() && a.editorLocked() || a.composing != nil {
 		return false
 	}
 	doc := a.doc.Peek()
@@ -298,7 +310,7 @@ func (a *desktop) create(q *queue, k workbench.Kind) {
 }
 
 func (a *desktop) add(q *queue, t workbench.Task, at int) {
-	if a.busy() || a.actions.NewID == nil {
+	if a.editorLocked() || a.actions.NewID == nil {
 		return
 	}
 	t.ID = a.actions.NewID()
@@ -325,7 +337,7 @@ func (a *desktop) delete(d *taskDraft) {
 	q := a.doc.Peek().queue()
 	tasks := q.tasks.Peek()
 	i := slices.Index(tasks, d)
-	if i < 0 || a.busy() {
+	if i < 0 || a.editorLocked() {
 		return
 	}
 	tasks = slices.Delete(slices.Clone(tasks), i, i+1)
