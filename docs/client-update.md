@@ -72,7 +72,7 @@ Actions 中的临时签名构建供手工验收，有效期 14 天。推送主�
 
 1. 同步更新 `mygo.json` 和 `internal/client/release.go` 中的版本号，将改动提交并推送至 `main`。
 2. 在该提交上创建并推送 `v主版本.次版本.修订号` 标签。可在 Mac 上执行 `scripts/release-local.sh --publish /path/to/notes.md`，也可用下方命令直接推送。附注标签的说明会写入发布页，轻量标签使用上次发布以来的提交摘要。
-3. 在 [GitHub Actions](https://github.com/keleus/maa-mygo/actions/workflows/mygo.yml) 查看测试、签名和发布结果。发布任务会核对标签指向、版本号和 DMG 校验值，确认 GitHub 草稿中的附件与签名任务输出一致后，才将它设为最新正式版。上传中断时，检查草稿和运行日志，避免重复发版。
+3. 在 [GitHub Actions](https://github.com/keleus/maa-mygo/actions/workflows/mygo.yml) 查看构建、签名和发布结果。发布任务会核对标签指向、版本号和 DMG 校验值，确认 GitHub 草稿中的附件与签名任务输出一致后，才将它设为最新正式版。上传中断时，检查草稿和运行日志，避免重复发版。
 
 ```sh
 tag="v$(jq -r .version mygo.json)"

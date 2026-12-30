@@ -41,7 +41,7 @@ scripts/dmg.sh
 
 生成的应用、DMG 和 SHA-256 文件位于 `dist/`。macOS 上可用 `python3 -B scripts/verify-dmg.py dist/MaaMyGO-v0.4.11-macos-aarch64.dmg` 只读挂载并验签。
 
-[GitHub Actions 工作流](.github/workflows/mygo.yml) 在 Ubuntu 上运行无窗口测试、交叉编译、使用 `rcodesign` 临时签名，并由 [go-dmg-writer](https://github.com/JetBrains/go-dmg-writer) 生成磁盘镜像。Linux 本地构建可照工作流安装字体、渲染库，并先运行 `export PATH="$(scripts/ci-signing-tool.sh):$PATH"`。推送与客户端版本一致的稳定版标签后，Ubuntu 会使用项目发行证书签名并自动发布。详见[发行流程](docs/client-update.md#发行版本)。
+[GitHub Actions 工作流](.github/workflows/mygo.yml) 在 Ubuntu 上交叉编译，使用 `rcodesign` 临时签名，并由 [go-dmg-writer](https://github.com/JetBrains/go-dmg-writer) 生成磁盘镜像。测试在本机运行。Linux 本地打包前可先运行 `export PATH="$(scripts/ci-signing-tool.sh):$PATH"`。推送与客户端版本一致的稳定版标签后，Ubuntu 会使用项目发行证书签名并自动发布。详见[发行流程](docs/client-update.md#发行版本)。
 
 ## 开发与许可
 
