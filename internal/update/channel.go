@@ -27,17 +27,22 @@ const (
 )
 
 type githubRelease struct {
-	TagName    string        `json:"tag_name"`
-	HTMLURL    string        `json:"html_url"`
-	Draft      bool          `json:"draft"`
-	Prerelease bool          `json:"prerelease"`
-	Assets     []githubAsset `json:"assets"`
+	Author struct {
+		Login string `json:"login"`
+	} `json:"author"`
+	TargetCommit string        `json:"target_commitish"`
+	TagName      string        `json:"tag_name"`
+	HTMLURL      string        `json:"html_url"`
+	Draft        bool          `json:"draft"`
+	Prerelease   bool          `json:"prerelease"`
+	Assets       []githubAsset `json:"assets"`
 }
 
 type githubAsset struct {
 	Name               string `json:"name"`
 	Size               int64  `json:"size"`
 	Digest             string `json:"digest"`
+	State              string `json:"state"`
 	BrowserDownloadURL string `json:"browser_download_url"`
 }
 

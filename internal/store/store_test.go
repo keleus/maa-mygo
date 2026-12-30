@@ -265,3 +265,22 @@ func TestPreviewRequiresTemporaryMarkedDirectory(t *testing.T) {
 		t.Fatal("accepted directory")
 	}
 }
+
+func TestCoreMLPackageVersions(t *testing.T) {
+	run := uint64(19857)
+	const official = "v6.24.0-beta.1-18-g778dc3e3c6"
+	for suffix, label := range map[string]string{
+		"+mygo.coreml.2":         "预编译 Core ML",
+		"+mygo.coreml.3":         "Core ML r3",
+		"+mygo.coreml.local.abc": "本机 Core ML",
+	} {
+		rt := Runtime{Core: official + suffix, CIRun: &run}
+		if rt.Validate() != nil || rt.OfficialCore() != official || !strings.Contains(rt.Label(), label) {
+			t.Fatal(rt, rt.Label())
+		}
+		rt.CIRun = nil
+		if rt.OfficialCore() != rt.Core {
+			t.Fatal("rewrote a non-Alpha version")
+		}
+	}
+}

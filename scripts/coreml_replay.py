@@ -16,6 +16,10 @@ def replay(snapshot, env, cache, *, samples=False, stress=False, webgpu=False):
         from fixtures import public_frames
         frames = snapshot / "frames"
         frames.mkdir()
+        if cache.get("MYGO_BENCH_ORT_R3"):
+            import json
+            version = json.loads((snapshot / "installation.json").read_bytes())["active"]["core"]
+            shutil.copyfile(snapshot / "runtime" / version / "resource/ocr_compat/client_cn.png", frames / "client-cn.png")
         rows = []
         for row, pixels in public_frames(env, snapshot, None if stress else RULES):
             rows.append(row)

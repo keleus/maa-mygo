@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/ebitengine/purego"
+	"github.com/keleus/maa-mygo/internal/store"
 )
 
 // Each region runs in its own process because MaaCore owns global models.
@@ -36,7 +37,7 @@ func TestRecognitionRegion(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer core.Close()
-	if strings.HasSuffix(cfg.Version, "-mygo-perf") || strings.Contains(cfg.Version, "+mygo.coreml.") {
+	if strings.HasSuffix(cfg.Version, "-mygo-perf") || (strings.Contains(cfg.Version, "+mygo.coreml.") && !strings.HasSuffix(cfg.Version, store.PrebuiltCoreMLSuffix)) {
 		core.api.evalOCR = func() (ocrFunc, error) {
 			t.Fatal("expected in-memory recognition")
 			return nil, nil
@@ -87,6 +88,13 @@ func TestRecognitionRules(t *testing.T) {
 		{"or-b", "InfrastStationedInfo", "", false},
 	}
 	tasks := map[string]any{"ProbeMiss": map[string]any{"algorithm": "JustReturn", "action": "DoNothing"}}
+	adapter := os.Getenv("MYGO_BENCH_ORT") == "1"
+	if adapter {
+		for name, roi := range map[string][]int{"ProbePage": {0, 0, 1280, 720}, "ProbeLine": {73, 45, 152, 54}} {
+			tasks[name] = map[string]any{"algorithm": "OcrDetect", "action": "DoNothing",
+				"roi": roi, "text": []string{"开始行动"}, "withoutDet": name == "ProbeLine", "cache": false}
+		}
+	}
 	for _, tc := range cases {
 		rule := map[string]any{"baseTask": tc.task, "action": "DoNothing", "cache": false,
 			"preDelay": 0, "postDelay": 0, "next": []string{}, "sub": []string{},
@@ -173,13 +181,32 @@ func TestRecognitionRules(t *testing.T) {
 	// point on. An empty tile must never request a tap.
 	check(os.WriteFile(".record-skill-taps", nil, 0600))
 	var count func(int32, int32) uint64
-	if os.Getenv("MYGO_BENCH_NATIVE_SKILL") == "1" {
-		lib, err := purego.Dlopen(filepath.Join(cfg.Layers[0], "libMaaCore.dylib"), purego.RTLD_NOW|purego.RTLD_LOCAL)
+	if adapter || os.Getenv("MYGO_BENCH_NATIVE_SKILL") == "1" {
+		libName, symbol := "libMaaCore.dylib", "MaaMyGOModelCountV1"
+		if adapter {
+			libName, symbol = store.CoreMLAdapter, "ReplayCount"
+			if os.Getenv("MYGO_BENCH_ORT_R3") == "1" {
+				symbol = "MaaMyGOOrtCountV3"
+			}
+		}
+		lib, err := purego.Dlopen(filepath.Join(cfg.Layers[0], libName), purego.RTLD_NOW|purego.RTLD_LOCAL)
 		check(err)
-		ptr, err := purego.Dlsym(lib, "MaaMyGOModelCountV1")
+		ptr, err := purego.Dlsym(lib, symbol)
 		check(err)
 		purego.RegisterFunc(&count, ptr)
 		defer purego.Dlclose(lib)
+	}
+	if adapter {
+		frame("client-cn")
+		for index, name := range []string{"ProbePage", "ProbeLine"} {
+			model := int32(index + 3)
+			before := count(model, 0)
+			hit := run("Custom", map[string]any{"task_names": []string{name, "ProbeMiss"}})
+			if hit != name || count(model, 0) <= before || count(model, 2) != 0 {
+				t.Fatalf("adapter OCR %s: hit %q, calls %d -> %d", name, hit, before, count(model, 0))
+			}
+			t.Logf("rules %s: Core ML calls %d -> %d", name, before, count(model, 0))
+		}
 	}
 	scores := regexp.MustCompile(`_([0-9]+)_([0-9]+)\(c[0-9.]+\)\(n[0-9.]+\)\(y([0-9.]+)\)`)
 	for _, tc := range []struct {

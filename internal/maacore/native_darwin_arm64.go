@@ -2,9 +2,12 @@ package maacore
 
 import (
 	"fmt"
+	"path/filepath"
+	"strings"
 	"sync"
 
 	"github.com/ebitengine/purego"
+	"github.com/keleus/maa-mygo/internal/store"
 )
 
 // purego callback slots are finite and never reclaimed. Pass only a numeric
@@ -28,4 +31,30 @@ func loadAPI(path string) (*api, error) {
 		purego.RegisterFunc(target, ptr)
 		return nil
 	}, nativeCallback())
+}
+
+// ProbeCoreML runs only in the disposable runtime probe. The adapter requires
+// Core ML for each graph and returns one bit per successful finite prediction.
+func (c *Core) ProbeCoreML() error {
+	lib, err := purego.Dlopen(filepath.Join(c.resource, store.CoreMLAdapter), purego.RTLD_NOW|purego.RTLD_LOCAL)
+	if err != nil {
+		return fmt.Errorf("加载 Core ML 适配层失败 · %w", err)
+	}
+	defer purego.Dlclose(lib)
+	ptr, err := purego.Dlsym(lib, "MaaMyGOOrtPrepareV3")
+	if err != nil {
+		return fmt.Errorf("缺少 r3 五模型验证接口 · %w", err)
+	}
+	var prepare func() uint32
+	purego.RegisterFunc(&prepare, ptr)
+	if mask := prepare(); mask != 0x1f {
+		var missing []string
+		for i, label := range []string{"技能", "朝向", "血条", "文字检测", "文字识别"} {
+			if mask&(1<<i) == 0 {
+				missing = append(missing, label)
+			}
+		}
+		return fmt.Errorf("Core ML 五模型试运行失败 · %s", strings.Join(missing, "、"))
+	}
+	return nil
 }

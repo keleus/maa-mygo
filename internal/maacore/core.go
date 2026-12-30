@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/keleus/maa-mygo/internal/store"
 )
 
 // Config contains the already verified installation layers, in load order.
@@ -121,7 +123,10 @@ func initialize(cfg Config, d device, a *api) (*Core, error) {
 	if version == "" {
 		return nil, errors.New("核心未返回版本")
 	}
-	if strings.TrimLeft(version, "v") != strings.TrimLeft(cfg.Version, "v") {
+	// The r3 directory identifies an add-on. Its MaaCore still reports
+	// the exact upstream version, unlike locally rebuilt or older cores.
+	expected := strings.TrimSuffix(cfg.Version, store.PrebuiltCoreMLSuffix)
+	if strings.TrimLeft(version, "v") != strings.TrimLeft(expected, "v") {
 		return nil, fmt.Errorf("版本不符，核心为 %s", version)
 	}
 	userDir := filepath.Join(cfg.Home, "core-data")

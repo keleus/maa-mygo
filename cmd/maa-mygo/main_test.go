@@ -9,7 +9,7 @@ import (
 )
 
 func TestArgumentsAndBundle(t *testing.T) {
-	for _, op := range []string{"--build-coreml", "--use-official-core"} {
+	for _, op := range []string{"--build-coreml", "--install-coreml", "--use-official-core"} {
 		if got, arg, err := arguments([]string{op}); got != op || arg != "" || err != nil {
 			t.Fatal(op, err)
 		}

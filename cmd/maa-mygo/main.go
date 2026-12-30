@@ -41,6 +41,7 @@ const usage = `MaaMyGO · Apple Silicon
   --setup [渠道]              安装缺少的核心或切换渠道，随后同步资源
   --install [渠道]            单独安装或更新核心
   --resources / --rollback    仅同步资源和活动，或回退到上一组版本
+  --install-coreml            下载并验证当前 Alpha 的 Core ML 加速包
   --build-coreml              为已安装的 Alpha 本机编译并验证 Core ML
   --use-official-core         切回同一 Alpha 的官方核心，保留资源
   --import 文件               导入 MaaMyGO、MaaMac 或 Windows JSON 配置
@@ -89,7 +90,7 @@ func arguments(args []string) (op, arg string, err error) {
 		arg = args[1]
 	}
 	switch op {
-	case "--help", "--version", "--init", "--runtime", "--next", "--resources", "--rollback", "--check-client", "--worker", "--build-coreml", "--use-official-core":
+	case "--help", "--version", "--init", "--runtime", "--next", "--resources", "--rollback", "--check-client", "--worker", "--build-coreml", "--install-coreml", "--use-official-core":
 		if len(args) != 1 {
 			return "", "", errors.New("此操作不接受参数")
 		}
@@ -152,9 +153,9 @@ func run(args []string) error {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	if op == "--build-coreml" || op == "--use-official-core" {
-		if store.TestMode() && op == "--build-coreml" {
-			return errors.New("测试环境已禁止联网编译核心")
+	if op == "--install-coreml" || op == "--build-coreml" || op == "--use-official-core" {
+		if store.TestMode() && op != "--use-official-core" {
+			return errors.New("测试环境已禁止联网安装加速核心")
 		}
 		return update.Run(ctx, home, strings.TrimPrefix(op, "--"), "alpha", logLine)
 	}

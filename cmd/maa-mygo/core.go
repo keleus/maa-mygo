@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"runtime"
+	"strings"
 	"syscall"
 	"time"
 
@@ -92,6 +93,11 @@ func probe(home, raw string) error {
 		home = dir
 	}
 	return withCore(maacore.Config{Home: home, Version: rt.Core, Layers: layers}, func(c *maacore.Core) error {
+		if strings.HasSuffix(rt.Core, store.PrebuiltCoreMLSuffix) && os.Getenv("MAA_MYGO_DISABLE_COREML") != "1" {
+			if err := c.ProbeCoreML(); err != nil {
+				return err
+			}
+		}
 		logLine("核心加载验证通过 · " + c.Version())
 		return nil
 	})

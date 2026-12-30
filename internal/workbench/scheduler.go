@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/keleus/maa-mygo/internal/calendar"
@@ -33,6 +34,8 @@ func (m maintenance) stopped(name string, now time.Time) {
 
 func (m maintenance) started(name string, now time.Time) {
 	switch name {
+	case "install-coreml":
+		m[name] = now
 	case "setup":
 		m["auto-core"], m["auto-resources"] = now, now
 	case "install", "auto-core":
@@ -192,10 +195,15 @@ func (s *service) tick(now time.Time) (deadline time.Time) {
 	}
 	var layers []string
 	var firstBuild bool
-	if cfg.Onboarding == "complete" && (cfg.AutoCore || cfg.AutoResource || cfg.AutoCoreML) ||
+	var prebuiltTarget string
+	if cfg.Onboarding == "complete" && (cfg.AutoCore || cfg.AutoResource || cfg.AutoCoreML || cfg.AutoPrebuilt) ||
 		slices.ContainsFunc(jobs, func(p model.Profile) bool { return p.ScheduledStart == "interrupt" }) {
 		if state, err := store.ReadInstallation(s.editor.home); err == nil {
 			layers, err = state.Active.Layers(s.editor.home)
+			if err == nil && cfg.Onboarding == "complete" && cfg.AutoPrebuilt && state.Active.CIRun != nil &&
+				(state.Active.Core == state.Active.OfficialCore() || strings.HasSuffix(state.Active.Core, store.LegacyCoreMLSuffix)) && (!cfg.AutoCore || cfg.CoreChannel == "alpha") {
+				prebuiltTarget = state.Active.Core
+			}
 			firstBuild = err == nil && cfg.Onboarding == "complete" && cfg.AutoCoreML &&
 				state.Active.CIRun != nil && !state.HasBuiltCoreML() &&
 				(!cfg.AutoCore || cfg.CoreChannel == "alpha")
@@ -220,6 +228,20 @@ func (s *service) tick(now time.Time) (deadline time.Time) {
 	}()
 	s.status.Next = nextLabel(cfg, now)
 	due := s.maintenance.due(cfg, now, len(layers) > 0, s.build != nil)
+	// A package can be published later than its official Alpha. Retry at
+	// the configured interval, or immediately when a different Alpha arrives.
+	if prebuiltTarget != s.prebuiltTarget {
+		s.prebuiltTarget = prebuiltTarget
+		delete(s.maintenance, "install-coreml")
+	}
+	if prebuiltTarget != "" && s.build == nil {
+		last := s.maintenance["install-coreml"]
+		retryAt := last.Add(time.Duration(cfg.UpdateHours) * time.Hour)
+		if due == "" && (last.After(now) || !now.Before(retryAt)) {
+			due = "install-coreml"
+		}
+		earlier(retryAt)
+	}
 	s.revisits = slices.DeleteFunc(s.revisits, func(r *rest.Revisit) bool {
 		_, _, ok := r.Source(cfg, now)
 		return !ok || !r.Plan.AvoidTimers(cfg, now)

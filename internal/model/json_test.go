@@ -42,12 +42,20 @@ func writeSettings(t *testing.T, s *Settings) string {
 
 func TestLocalCompilationRequiresOptIn(t *testing.T) {
 	s := readSettings(t, `{"core_channel":"alpha","auto_core":true,"auto_resource":true}`)
-	if s.AutoCoreML {
+	if s.AutoCoreML || s.AutoPrebuilt {
 		t.Fatal("automatic compilation enabled by a legacy profile")
 	}
 	s.AutoCoreML = true
 	if !readSettings(t, writeSettings(t, s)).AutoCoreML {
 		t.Fatal("lost explicit opt-in")
+	}
+	s.AutoPrebuilt = true
+	if _, err := Encode(s); err == nil {
+		t.Fatal("two mutually exclusive automatic modes")
+	}
+	s.AutoCoreML = false
+	if got := readSettings(t, writeSettings(t, s)); !got.AutoPrebuilt || got.AutoCoreML {
+		t.Fatal("prebuilt enabled source compilation")
 	}
 }
 
