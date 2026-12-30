@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"strings"
 	"testing"
 	"time"
@@ -88,6 +89,77 @@ func TestDelayedFailureAfterCompletionCannotReportSuccess(t *testing.T) {
 	b.idle = time.Now().Add(-time.Second)
 	if done, err := b.Poll(t.Context(), fakeSource{err: context.DeadlineExceeded}, io.Discard); done || err == nil {
 		t.Fatal("late failure was hidden", done, err)
+	}
+}
+
+func TestProbeMissesStayOutOfRunLog(t *testing.T) {
+	var out bytes.Buffer
+	var observed int
+	b := Batch{Observe: func(e maacore.Event) error {
+		if e.Code == 20000 {
+			observed++
+		}
+		return nil
+	}}
+	probes := []struct {
+		chain string
+		first []any
+	}{
+		{"Infrast", []any{"InfrastOperListTabMoodDoubleClickWhenUnclicked"}},
+		{"Infrast", []any{"UnlockClues"}},
+		{"Infrast", []any{"EndOfClueExchange"}},
+		{"Infrast", []any{"InfrastClueSelfFull"}},
+		{"Fight", []any{"LastBattleStageName"}},
+		{"Fight", []any{"ResourceStageUnableToAgent", "UsePrtsSuccessCheck"}},
+		{"Mall", []any{"CreditShop-NoMoney"}},
+	}
+	for _, p := range probes {
+		e := maacore.Event{Code: 20000, Data: map[string]any{
+			"taskchain": p.chain, "subtask": "ProcessTask", "first": p.first,
+			"pre_task": "", "details": map[string]any{},
+		}}
+		if done, err := b.Poll(t.Context(), fakeSource{event: e, running: true}, &out); done || err != nil {
+			t.Fatalf("%v: %v %v", p.first, done, err)
+		}
+	}
+	if observed != len(probes) || out.Len() != 0 || b.failed {
+		t.Fatalf("observed %d, failed %v, log %q", observed, b.failed, out.String())
+	}
+	if err := b.process(maacore.Event{Code: 10000, Data: map[string]any{"taskchain": "Fight"}}, &out); err != nil {
+		t.Fatal(err)
+	}
+	if !b.failed || out.String() != "@maa 执行失败 · 理智作战\n" {
+		t.Fatalf("chain failure lost: %q", out.String())
+	}
+}
+
+func TestOtherSubtaskErrorsRemainVisible(t *testing.T) {
+	for _, fields := range []map[string]any{
+		{"taskchain": "Fight", "first": []any{"AP-5@ClickResourceStageName"}},
+		{"taskchain": "Fight", "first": []any{"ResourceStageUnableToAgent"}},
+		{"taskchain": "Fight", "first": []any{"LastBattleStageName", "Other"}},
+		{"taskchain": "Custom"},
+		{"subtask": "CreditShoppingTask"},
+		{"pre_task": "CreditShop-BuyIt"},
+		{"details": map[string]any{"error": "failed"}},
+		{"what": "UnexpectedError"},
+		{"why": "RecognitionFailed"},
+		{"first": nil},
+		{"first": "CreditShop-NoMoney"},
+	} {
+		var b Batch
+		var out bytes.Buffer
+		data := map[string]any{
+			"taskchain": "Mall", "subtask": "ProcessTask", "first": []any{"CreditShop-NoMoney"},
+			"pre_task": "", "details": map[string]any{},
+		}
+		maps.Copy(data, fields)
+		if err := b.process(maacore.Event{Code: 20000, Data: data}, &out); err != nil {
+			t.Fatal(err)
+		}
+		if got := out.String(); got != "@maa 子任务出错 · "+data["subtask"].(string)+"\n" {
+			t.Errorf("%v: got %q", fields, got)
+		}
 	}
 }
 

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"strconv"
 	"strings"
 	"time"
@@ -152,7 +153,12 @@ func (b *Batch) process(e maacore.Event, out io.Writer) error {
 	case 10004:
 		return errors.New("任务已停止")
 	case 20000:
-		if name, _ := e.Data["subtask"].(string); name != "" {
+		name, _ := e.Data["subtask"].(string)
+		if name == "ProcessTask" && probeMiss(chain, e.Data) {
+			slog.Debug("MaaCore 条件检查未命中", "taskchain", chain, "first", e.Data["first"])
+			return nil
+		}
+		if name != "" {
 			line = "子任务出错 · " + name
 		}
 	case 20001:
@@ -192,6 +198,37 @@ func (b *Batch) process(e maacore.Event, out io.Writer) error {
 		return nil
 	}
 	return writeLog(out, line)
+}
+
+// MaaCore also emits SubTaskError when a standalone condition is false.
+// Match the entire candidate list, never a later failure in the same process.
+// The raw callback remains in core-data/debug/asst.log and reaches Observe.
+func probeMiss(chain string, data map[string]any) bool {
+	if prev := data["pre_task"]; prev != nil && prev != "" {
+		return false
+	}
+	if details, ok := data["details"].(map[string]any); data["details"] != nil && (!ok || len(details) != 0) {
+		return false
+	}
+	if data["what"] != nil || data["why"] != nil {
+		return false
+	}
+	first, _ := data["first"].([]any)
+	if len(first) == 2 {
+		return chain == "Fight" && first[0] == "ResourceStageUnableToAgent" && first[1] == "UsePrtsSuccessCheck"
+	}
+	if len(first) != 1 {
+		return false
+	}
+	switch first[0] {
+	case "InfrastOperListTabMoodDoubleClickWhenUnclicked", "UnlockClues", "EndOfClueExchange", "InfrastClueSelfFull":
+		return chain == "Infrast"
+	case "LastBattleStageName":
+		return chain == "Fight"
+	case "CreditShop-NoMoney":
+		return chain == "Mall"
+	}
+	return false
 }
 
 func writeLog(out io.Writer, line string) error {
