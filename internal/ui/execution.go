@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -35,7 +37,20 @@ func (a *desktop) followExecution(manual bool) {
 type executionView struct {
 	id               string
 	expanded, copied *ui.Signal[int]
+	searching        *ui.Signal[bool]
+	query            *ui.Signal[string]
 	log, flow        *ui.ScrollState
+}
+
+func (a *desktop) executionViewFor(id string) *executionView {
+	if a.runView == nil || a.runView.id != id {
+		a.runView = &executionView{
+			id: id, expanded: ui.NewSignal(-1), copied: ui.NewSignal(-1),
+			searching: ui.NewSignal(false), query: ui.NewSignal(""),
+			log: ui.NewScrollState(), flow: ui.NewScrollState(),
+		}
+	}
+	return a.runView
 }
 
 func stateLabel(state model.TaskState) (string, s.Color) {
@@ -64,7 +79,16 @@ func stateText(state func() model.TaskState) {
 	})
 }
 
-func (a *desktop) executionPage(compact bool) {
+// Only executionView is retained when leaving the page. Actions and timers
+// belong to the current document and are rebound on every visit.
+type executionPanel struct {
+	*executionView
+	run  func() *workbench.Execution
+	now  func() time.Time
+	edit func(model.Task) func()
+}
+
+func (a *desktop) executionPage(q *queue, compact bool, editing *ui.Signal[bool]) {
 	ui.DynamicOn(func() string {
 		if run := a.live.Get().Execution; run != nil {
 			return run.ID
@@ -88,10 +112,7 @@ func (a *desktop) executionPage(compact bool) {
 			})
 			return
 		}
-		if a.runView == nil || a.runView.id != id {
-			a.runView = &executionView{id: id, expanded: ui.NewSignal(-1), copied: ui.NewSignal(-1), log: ui.NewScrollState(), flow: ui.NewScrollState()}
-		}
-		view := a.runView
+		view := a.executionViewFor(id)
 		initial := a.live.Peek().Execution
 		run := func() *workbench.Execution {
 			if live := a.live.Get().Execution; live != nil && live.ID == id {
@@ -99,25 +120,37 @@ func (a *desktop) executionPage(compact bool) {
 			}
 			return initial
 		}
+		panel := executionPanel{executionView: view, run: run, now: executionClock(run)}
+		if initial.CopilotProfile == "" && initial.ProfileID == q.profile.ID {
+			panel.edit = func(task model.Task) func() {
+				if !slices.ContainsFunc(q.tasks.Peek(), func(d *taskDraft) bool {
+					return d.task.ID == task.ID && d.task.Kind == task.Kind
+				}) {
+					return nil
+				}
+				return func() {
+					q.selected.Set(task.ID)
+					editing.Set(true)
+					a.page.Set(queuePage)
+				}
+			}
+		}
 		ui.Column().Style(flex, s.Gap(10)).Children(func() {
-			ui.Row().Style(s.Height(36), s.NoShrink(true), s.Gap(10)).Children(func() {
-				stateText(func() model.TaskState { return run().State })
-				ui.Text(initial.Profile+" · "+initial.Action+" · "+initial.Started.Format("15:04:05")).Style(caption, flex, s.SingleLine(true))
-				back()
-			})
+			panel.progressHeader(compact, back)
 			body := ui.Row
 			if compact {
 				body = ui.Column
 			}
 			body().Style(flex, s.Align(s.Stretch), s.Gap(12)).Children(func() {
-				view.pipeline(initial, run, compact)
+				panel.pipeline(initial, compact)
 				view.logs(run, compact)
 			})
 		})
 	})
 }
 
-func (v *executionView) pipeline(initial *workbench.Execution, run func() *workbench.Execution, compact bool) {
+func (v executionPanel) pipeline(initial *workbench.Execution, compact bool) {
+	run := v.run
 	left := ui.Column().Style(panel)
 	if compact {
 		left.Style(s.Height(s.Percent(44)), s.NoShrink(true))
@@ -125,29 +158,41 @@ func (v *executionView) pipeline(initial *workbench.Execution, run func() *workb
 		left.Style(s.Width(s.Percent(40)), s.MinWidth(314), s.MaxWidth(480))
 	}
 	left.Children(func() {
-		ui.Row().Style(panelHead, s.Height(48)).Children(func() {
+		var headers []ui.Element
+		target := ui.NewMemo(func() int {
+			return slices.IndexFunc(run().Nodes, func(n workbench.Node) bool { return n.State == model.Running || n.State == model.Failed })
+		})
+		ui.Row().Style(panelHead, s.Height(48), s.Gap(6), s.Padding(0, 12)).Children(func() {
 			ui.Text("执行流程").Style(title)
 			ui.Spacer()
 			ui.Text(func() string {
-				done := 0
-				for _, n := range run().Nodes {
-					if n.State == model.Completed {
-						done++
-					}
+				p := progressOf(run())
+				label := fmt.Sprintf("完成 %d / %d", p.completed, p.total)
+				if p.skipped > 0 {
+					label += fmt.Sprintf(" · 跳过 %d", p.skipped)
 				}
-				return fmt.Sprintf("完成 %d / %d", done, len(initial.Nodes))
-			}).Style(muted, s.TextColor(ink), s.FontWeight(s.Medium))
+				return label
+			}).Style(muted, s.TextColor(ink), s.FontWeight(s.Medium), s.MinWidth(0), s.SingleLine(true))
+			ui.Show(func() bool { return target.Get() >= 0 }, func() {
+				iconButton("定位当前或失败步骤", locate, func() {
+					if index := target.Peek(); index >= 0 && index < len(headers) {
+						v.expanded.Set(-1)
+						headers[index].ScrollIntoView(ui.ScrollIntoViewOptions{Align: s.Center, NearestContainer: true})
+					}
+				})
+			})
 		})
 		ui.ScrollView().TrackScroll(v.flow).Style(flex, s.Padding(6, 10)).Children(func() {
 			for i, node := range initial.Nodes {
-				v.node(i, node, i == len(initial.Nodes)-1, func() model.TaskState { return run().Nodes[i].State })
+				header := v.node(i, node, i == len(initial.Nodes)-1, func() workbench.Node { return run().Nodes[i] })
+				headers = append(headers, header)
 			}
 			if len(initial.Nodes) == 0 {
 				ui.Text("没有启用的任务").Style(muted)
 			}
 		})
 		if !compact {
-			ui.Row().Style(panelFoot, s.Height(39)).Children(func() { ui.Text("点击节点查看本次配置").Style(muted) })
+			ui.Row().Style(panelFoot, s.Height(39)).Children(func() { ui.Text("点击步骤查看本次配置").Style(muted) })
 		}
 	})
 
@@ -155,22 +200,34 @@ func (v *executionView) pipeline(initial *workbench.Execution, run func() *workb
 
 const nodeHeight = 62
 
-func (v *executionView) node(i int, node workbench.Node, last bool, state func() model.TaskState) {
+func (v executionPanel) node(i int, node workbench.Node, last bool, live func() workbench.Node) ui.Element {
+	var header ui.Element
+	state := func() model.TaskState { return live().State }
 	task := node.Task
 	spec, _ := catalog.Lookup(task.Kind)
-	name := cmp.Or(task.Name, spec.Title, task.Kind)
-	summary := cmp.Or(spec.Hint, task.Kind)
-	if task.Name != "" {
-		summary = spec.Title
-	}
-	if task.Kind == "Fight" {
-		stage, _ := task.Params["stage"].(string)
-		summary = stageLabel(stage) + " · 不限次数"
-		if n := task.Params["times"]; n != nil {
-			summary = fmt.Sprintf("%s · %v 次", stageLabel(stage), n)
+	name := nodeName(node)
+	summary := cmp.Or(node.Summary, taskSummary(task.Kind, func(key string) string {
+		return paramValue(task.Params, key)
+	}), spec.Hint, task.Kind)
+	detail := func() string {
+		n := live()
+		label := summary
+		if n.ShiftNumber > 0 {
+			label = fmt.Sprintf("本次第 %d 班", n.ShiftNumber)
+			if task.Params["plan_by_time"] == true || task.Params["cycle_plan"] == true {
+				label += " · " + strings.TrimPrefix(summary, "排班表 · ")
+			}
 		}
+		if !n.Started.IsZero() {
+			if !n.Ended.IsZero() {
+				return durationText(n.Ended.Sub(n.Started)) + " · " + label
+			}
+			if n.State == model.Running {
+				return durationText(v.now().Sub(n.Started)) + " · " + label
+			}
+		}
+		return label
 	}
-	summary = cmp.Or(node.Summary, summary)
 	expanded := func() bool { return v.expanded.Get() == i }
 	toggle := func() {
 		if v.expanded.Peek() == i {
@@ -207,7 +264,7 @@ func (v *executionView) node(i int, node workbench.Node, last bool, state func()
 			rail(!last).Style(s.Grow(1))
 		})
 		ui.Column().Style(flex, s.Basis(0)).Children(func() {
-			header := ui.Column().Style(s.Height(nodeHeight), s.NoShrink(true), s.Justify(s.Center))
+			header = ui.Column().Style(s.Height(nodeHeight), s.NoShrink(true), s.Justify(s.Center))
 			ui.Watch(func() bool { return v.expanded.Get() < 0 && state() == model.Running }, func(follow, _ bool) {
 				if follow {
 					header.ScrollIntoView(ui.ScrollIntoViewOptions{NearestContainer: true})
@@ -225,7 +282,7 @@ func (v *executionView) node(i int, node workbench.Node, last bool, state func()
 					s.When(func() bool { return state() == model.Running }, s.Background(soft))).OnClick(toggle).Children(func() {
 					ui.Column().Style(flex, s.Gap(4)).Children(func() {
 						ui.Text(name).Style(caption, s.SingleLine(true))
-						ui.Text(summary).Style(muted, s.SingleLine(true))
+						ui.Text(detail).Style(muted, s.SingleLine(true)).Tooltip(detail)
 					})
 					stateText(state)
 					ui.Text(func() string {
@@ -236,15 +293,24 @@ func (v *executionView) node(i int, node workbench.Node, last bool, state func()
 					}).Style(muted, s.FontSize(16))
 				})
 			})
-			ui.Show(expanded, func() { nodeConfiguration(node, spec) })
+			ui.Show(expanded, func() { v.nodeConfiguration(node, spec, live) })
 		})
 	})
+	return header
 }
 
-func nodeConfiguration(node workbench.Node, spec catalog.Spec) {
+func (v executionPanel) nodeConfiguration(node workbench.Node, spec catalog.Spec, live func() workbench.Node) {
 	task := node.Task
 	ui.Column().Style(s.NoShrink(true), s.Padding(10, 10, 15, 10), s.Gap(9)).Children(func() {
-		ui.Text(spec.Title+" · 本次配置（只读）").Style(caption, s.TextColor(ink))
+		ui.Row().Style(s.Gap(6), s.NoShrink(true), s.Wrap(true)).Children(func() {
+			ui.Text(spec.Title+" · 本次配置（只读）").Style(caption, s.TextColor(ink))
+			if v.edit != nil {
+				if open := v.edit(task); open != nil {
+					ui.Spacer()
+					ui.Button("去队列编辑").Style(smallButton, s.Padding(0, 7)).Tooltip("编辑下次运行的配置，本次执行不受影响").OnClick(open)
+				}
+			}
+		})
 		field := func(name, value string) {
 			ui.Row().Style(s.Align(s.Start), s.Gap(8), s.NoShrink(true)).Children(func() {
 				ui.Text(name).Style(muted, s.Width(s.Percent(43)))
@@ -256,6 +322,13 @@ func nodeConfiguration(node workbench.Node, spec catalog.Spec) {
 		} else {
 			field("周计划", daySummary(task.Days))
 		}
+		if task.Kind == "Infrast" {
+			ui.DynamicOn(func() int { return live().ShiftNumber }, func(number int) {
+				if number > 0 {
+					field("本次选中", fmt.Sprintf("第 %d 班", number))
+				}
+			})
+		}
 		other := maps.Clone(task.Params)
 		for _, f := range spec.Fields {
 			value, ok := task.Params[f.Key]
@@ -264,11 +337,32 @@ func nodeConfiguration(node workbench.Node, spec catalog.Spec) {
 			}
 			delete(other, f.Key)
 			text := catalog.Display(f, value)
-			if b, ok := value.(bool); ok {
-				text = "关闭"
-				if b {
-					text = "开启"
+			switch {
+			case f.Type == "bool":
+				if b, ok := value.(bool); ok {
+					text = "关闭"
+					if b {
+						text = "开启"
+					}
 				}
+			case f.Key == "facility":
+				rooms := listValues(text)
+				for i, room := range rooms {
+					rooms[i] = facilityName(room)
+				}
+				text = strings.Join(rooms, "、")
+			case f.Key == "plan_index":
+				if task.Params["plan_by_time"] == true {
+					continue
+				}
+				if task.Params["cycle_plan"] == true {
+					f.Title = "轮换起始班次"
+				}
+				if i, err := strconv.ParseInt(text, 10, 32); err == nil && i >= 0 {
+					text = fmt.Sprintf("第 %d 班", i+1)
+				}
+			case f.Type == "int" || f.Type == "text":
+				text = optionName(task.Kind, f.Key, func(key string) string { return paramValue(task.Params, key) })
 			}
 			field(f.Title, text)
 		}
@@ -280,23 +374,13 @@ func nodeConfiguration(node workbench.Node, spec catalog.Spec) {
 
 func (v *executionView) logs(run func() *workbench.Execution, compact bool) {
 	ui.Column().Style(panel, flex, s.Basis(0)).Children(func() {
-		ui.Row().Style(panelHead, s.Height(48), s.Padding(0, 12), s.Gap(7)).Children(func() {
-			ui.Text("运行日志").Style(title)
-			if !compact {
-				ui.Text(func() string { return fmt.Sprintf("本次共 %d 条", len(run().Lines)) }).Style(muted)
+		searching, query := v.searching, v.query
+		last := query.Peek()
+		ui.Watch(query.Get, func(next, _ string) {
+			if next != last {
+				v.log.ScrollTo(0, 0)
+				last = next
 			}
-			ui.Spacer()
-			ui.Button("回到最新").Style(smallButton).OnClick(func() { v.log.ScrollTo(0, 0) })
-			ui.Button(func() string {
-				if v.copied.Get() == len(run().Lines) {
-					return "已复制"
-				}
-				return "复制全部"
-			}).Style(smallButton).Disabled(func() bool { return len(run().Lines) == 0 }).OnClick(func() {
-				lines := run().Lines
-				ui.Current().WriteClipboard(strings.Join(lines, "\n"))
-				v.copied.Set(len(lines))
-			})
 		})
 		// Keys are chronological positions. New rows at the top leave a
 		// scrolled reader anchored even for identical messages and timestamps.
@@ -304,6 +388,16 @@ func (v *executionView) logs(run func() *workbench.Execution, compact bool) {
 		var ids []int
 		rows := ui.NewMemoFunc(func() []int {
 			n := count.Get()
+			if needle := strings.ToLower(strings.TrimSpace(query.Get())); needle != "" {
+				lines := ui.Untrack(run).Lines
+				var matches []int
+				for i := n - 1; i >= 0; i-- {
+					if strings.Contains(strings.ToLower(lines[i]), needle) {
+						matches = append(matches, i)
+					}
+				}
+				return matches
+			}
 			// Grow at the front without reversing the whole log on every update.
 			if n > len(ids) {
 				ids = make([]int, max(n, 2*len(ids), 64))
@@ -313,6 +407,36 @@ func (v *executionView) logs(run func() *workbench.Execution, compact bool) {
 			}
 			return ids[len(ids)-n:]
 		}, slices.Equal)
+		ui.Row().Style(panelHead, s.Height(48), s.Padding(0, 10), s.Gap(5)).Children(func() {
+			ui.Show(searching, func() {
+				ui.SearchField(query).Placeholder("搜索本次日志").Label("筛选日志").AutoFocus().Style(searchInput, flex)
+				ui.Text(func() string { return fmt.Sprintf("%d 条", len(rows.Get())) }).Style(muted)
+				ui.Button("完成").Label("退出日志搜索").Style(smallButton).OnClick(func() { query.Set(""); searching.Set(false) })
+			}, func() {
+				label := ui.Text("运行日志").Style(title, s.SingleLine(true))
+				button := smallButton
+				if compact {
+					label.Style(s.FontSize(14))
+					button = s.Of(smallButton, s.Padding(0, 6))
+				}
+				if !compact {
+					ui.Text(func() string { return fmt.Sprintf("本次共 %d 条", len(run().Lines)) }).Style(muted)
+				}
+				ui.Spacer()
+				iconButton("搜索本次日志", magnify, func() { searching.Set(true) })
+				ui.Button("回到最新").Style(button).OnClick(func() { v.log.ScrollTo(0, 0) })
+				ui.Button(func() string {
+					if v.copied.Get() == len(run().Lines) {
+						return "已复制"
+					}
+					return "复制全部"
+				}).Style(button).Disabled(func() bool { return len(run().Lines) == 0 }).OnClick(func() {
+					lines := run().Lines
+					ui.Current().WriteClipboard(strings.Join(lines, "\n"))
+					v.copied.Set(len(lines))
+				})
+			})
+		})
 		ui.List(rows, func(i int) int { return i }, func(i int, _ ui.ListRow) {
 			line := ui.Untrack(run).Lines[i]
 			stamp, text, ok := strings.Cut(line, "\t")
@@ -322,9 +446,29 @@ func (v *executionView) logs(run func() *workbench.Execution, compact bool) {
 				stamp = stamp[len(stamp)-8:]
 			}
 			ui.Row().Style(s.Padding(7, 14), s.Gap(12), s.Align(s.Start)).Children(func() {
-				ui.Text(stamp).Style(muted, s.Width(60), s.NoShrink(true))
-				ui.Text(text).Selectable().Style(s.FontSize(13), flex, s.Basis(0))
+				if stamp != "" {
+					ui.Text(stamp).Style(muted, s.Width(60), s.NoShrink(true))
+				}
+				message := ui.Text(text).Selectable().Style(s.FontSize(13), flex, s.Basis(0))
+				switch {
+				case strings.Contains(text, "失败"), strings.HasPrefix(text, "错误"):
+					message.Style(s.TextColor(s.Palette.Danger))
+				case strings.Contains(text, "跳过"), strings.Contains(text, "已停止"):
+					message.Style(s.TextColor(s.Palette.Warning))
+				case strings.HasPrefix(text, "执行完成"), strings.Contains(text, " · 结束 · 耗时"):
+					message.Style(s.TextColor(ink))
+				}
 			})
-		}).EstimatedRowHeight(32).KeepOffset(func() bool { return v.log.Y() == 0 }).TrackScroll(v.log).Label("本次执行日志").Style(flex)
+		}).EstimatedRowHeight(32).KeepOffset(func() bool { return v.log.Y() == 0 }).TrackScroll(v.log).Label("本次执行日志").Style(flex).Children(func() {
+			ui.Text(func() string {
+				if strings.TrimSpace(query.Get()) != "" {
+					return "没有匹配的日志"
+				}
+				if run().State == model.Running {
+					return "等待执行日志…"
+				}
+				return "本次没有日志"
+			}).Style(muted, s.Padding(12))
+		})
 	})
 }

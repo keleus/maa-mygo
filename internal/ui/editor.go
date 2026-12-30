@@ -69,6 +69,9 @@ func (a *desktop) inspector(doc *document, q *queue, d *taskDraft, editing *ui.S
 		}
 		return 14
 	})).Children(func() {
+		ui.Show(a.trackingRun, func() {
+			ui.Text("正在编辑下次运行的配置，本次执行不受影响。").Style(muted, s.TextColor(ink), s.NoShrink(true))
+		})
 		ui.Row().Style(s.Gap(12)).Children(func() {
 			label := ui.Text("任务别名").Style(caption)
 			a.textField(d.name).Placeholder(d.kind.Name).Label("任务别名").LabelledBy(label).Style(input, flex)

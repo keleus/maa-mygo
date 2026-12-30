@@ -118,7 +118,7 @@ func (a *desktop) pageContent(doc *document, q *queue, where page, compact bool,
 				a.timers(doc, q)
 				return
 			case executionPage:
-				a.executionPage(compact)
+				a.executionPage(q, compact, editing)
 				return
 			case historyPage:
 				a.history(compact)

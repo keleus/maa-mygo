@@ -112,6 +112,9 @@ func (a *desktop) header(doc *document, compact bool, dirty *ui.Memo[bool]) {
 		if !compact || len(doc.queues) == 0 {
 			ui.Spacer()
 		}
+		if !compact && doc.settings != nil {
+			a.activity(false)
+		}
 		ui.DynamicOn(doc.dark.Get, func(dark bool) {
 			symbol, label := moon, "切换到深色模式"
 			if dark {
@@ -261,11 +264,11 @@ func (a *desktop) list(doc *document, q *queue, editing *ui.Signal[bool]) {
 }
 
 func (a *desktop) footer(doc *document, compact bool) {
-	foot := ui.Row().Style(s.Height(50), s.NoShrink(true), s.Gap(9), s.Padding(0, 23))
+	foot := ui.Row().Style(s.Height(40), s.NoShrink(true), s.Gap(9), s.Padding(0, 18))
 	if compact {
 		foot.Style(s.Height(42), s.Padding(0, 12), s.Gap(6))
 	}
-	foot.Children(func() {
+	normal := func() {
 		color, label := ink, doc.base.CoreLabel
 		if !doc.base.CoreReady {
 			color, label = s.Palette.Warning, "核心不可用，仍可编辑和保存"
@@ -296,11 +299,19 @@ func (a *desktop) footer(doc *document, compact bool) {
 				}
 				if doc.settings != nil && doc.queue() != nil {
 					form := doc.settings.profiles[doc.queue().profile.ID]
-					return form.text["client"].Get() + " · " + form.text["address"].Get()
+					return gameClientName(form.text["client"].Get()) + " · " + form.text["address"].Get()
 				}
 				return "就绪"
 			}).Style(muted, s.SingleLine(true), s.MaxWidth(s.Percent(54)))
 		})
+	}
+	foot.Children(func() {
+		if compact && doc.settings != nil {
+			ui.Show(func() bool { return a.trackingRun() && !a.status.Get().failed }, func() { a.activity(true) }, normal)
+		} else {
+			normal()
+		}
+
 	})
 }
 

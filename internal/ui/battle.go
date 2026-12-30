@@ -312,8 +312,7 @@ func (a *desktop) battleLog(profileID string, compact bool) {
 				ui.Spacer()
 				ui.Button("查看流程").Style(smallButton).OnClick(func() { a.page.Set(executionPage) })
 			})
-			view := executionView{log: ui.NewScrollState(), copied: ui.NewSignal(-1)}
-			view.logs(run, true)
+			a.executionViewFor(id).logs(run, true)
 		})
 	})
 }
@@ -423,7 +422,7 @@ func (a *desktop) builtinDialog(panel ui.Element) {
 	panel.Label("内置作业").Style(dialogWidth(580), s.Height(490), s.Gap(14))
 	query := ui.NewSignal("")
 	ui.Text("内置作业").Style(title)
-	ui.SearchField(query).Placeholder("搜索关卡或作业名称").Label("搜索内置作业").Style(s.Height(34), s.NoShrink(true))
+	ui.SearchField(query).Placeholder("搜索关卡或作业名称").Label("搜索内置作业").Style(searchInput, s.NoShrink(true))
 	items := ui.NewMemoFunc(func() []workbench.Result { return a.actions.Builtins(strings.TrimSpace(query.Get())) }, slices.Equal)
 	ui.List(items, func(item workbench.Result) string { return item.Path }, func(item workbench.Result, row ui.ListRow) {
 		ui.Button("").Label("载入 "+item.Name).Disabled(a.noAction).Style(s.Background(tint), s.BorderWidth(0), s.Padding(0, 12), s.Height(s.Fill)).

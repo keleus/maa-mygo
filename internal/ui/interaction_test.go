@@ -240,6 +240,87 @@ func TestTargetFormsAndCancellation(t *testing.T) {
 	}
 }
 
+func TestExecutionProgressSearchAndReturn(t *testing.T) {
+	b := newService()
+	run := exampleRun()
+	run.ProfileID = b.settings.Profiles[0].ID
+	run.Nodes[1].Task.ID = b.settings.Profiles[0].Tasks[1].ID
+	run.Nodes[0].State = model.Skipped
+	p := progressOf(run)
+	if p.processed() != 1 || p.completed != 0 || p.skipped != 1 || p.next != "公开招募" || p.current != 2 {
+		t.Fatal(p)
+	}
+	run.Started = time.Now().Add(-time.Minute)
+	b.status.Execution, b.status.Busy = run, true
+	a, tt := mount(t, b.snapshot(), b.actions())
+	tt.Advance(time.Second)
+	tt.Resize(360, 600)
+	checkWidth(t, tt, 360)
+	click(t, tt, "定位当前或失败步骤")
+	click(t, tt, "搜索本次日志")
+	tt.Type("设备")
+	if !tt.HasText("设备已连接") || tt.HasText("理智消耗") {
+		t.Fatal(tt.Texts())
+	}
+	tt.Resize(1060, 660)
+	click(t, tt, "返回任务队列")
+	click(t, tt, "查看执行进度")
+	tt.Resize(360, 600)
+	if !tt.HasText("设备已连接") || tt.HasText("理智消耗") || !tt.HasText("退出日志搜索") {
+		t.Fatal("leaving the run or resizing cleared log search", tt.Texts())
+	}
+	replace(t, tt, "筛选日志", "找不到的行")
+	if !tt.HasText("没有匹配的日志") {
+		t.Fatal(tt.Texts())
+	}
+	click(t, tt, "退出日志搜索")
+	click(t, tt, "复制全部")
+	if tt.Clipboard() != strings.Join(run.Lines, "\n") {
+		t.Fatal("search altered copied log")
+	}
+	click(t, tt, "返回任务队列")
+	if !tt.HasExactText("执行中") {
+		t.Fatal("running row missing", tt.Texts())
+	}
+	next := *run
+	next.ProfileID = "other"
+	b.status.Execution = &next
+	a.statusChanged()
+	tt.Advance(time.Second)
+	if tt.HasExactText("执行中") {
+		t.Fatal("different profile marked as running")
+	}
+	click(t, tt, "查看执行进度")
+	if a.page.Peek() != executionPage {
+		t.Fatal("return button ignored")
+	}
+}
+
+func TestExecutionDisplaysResolvedShiftInsteadOfConfiguredIndex(t *testing.T) {
+	b := newService()
+	run := exampleRun()
+	run.Nodes = run.Nodes[3:4]
+	r := &run.Nodes[0]
+	r.State = model.Running
+	r.Task.Params["mode"], r.Task.Params["filename"], r.Task.Params["plan_index"], r.Task.Params["cycle_plan"] = 10000, "shift.json", 0, true
+	b.status.Execution, b.status.Busy = run, true
+	a, tt := mount(t, b.snapshot(), b.actions())
+	tt.Advance(time.Second)
+	click(t, tt, "节点 1")
+	if tt.HasText("本次选中") || !tt.HasText("轮换起始班次") {
+		t.Fatal(tt.Texts())
+	}
+	next := *run
+	next.Nodes = slices.Clone(run.Nodes)
+	next.Nodes[0].ShiftNumber = 3
+	b.status.Execution = &next
+	a.statusChanged()
+	tt.Advance(time.Second)
+	if !tt.HasText("本次第 3 班 · 成功后轮换") || !tt.HasText("本次选中") || !tt.HasExactText("第 3 班") || !tt.HasExactText("第 1 班") {
+		t.Fatal("missed active plan or lost starting index", tt.Texts())
+	}
+}
+
 func TestTimerScopeTracksServerDayAndEnabledTasks(t *testing.T) {
 	b := newService()
 	doc := load(b.snapshot())
@@ -314,6 +395,51 @@ func TestTimerClockAndSelectionShortcuts(t *testing.T) {
 	got := b.settings.Profiles[0].Timers[1]
 	if got.Enabled || got.Time != "00:05" || daySummary(got.Days) != "周末" || got.TaskIDs == nil || len(*got.TaskIDs) != 5 {
 		t.Fatal(got)
+	}
+}
+
+func TestExecutionEditMatchingTaskAcrossLayouts(t *testing.T) {
+	b := newService()
+	p := &b.settings.Profiles[0]
+	p.Tasks = []model.Task{model.NewTask("Fight"), model.NewTask("Fight")}
+	p.Tasks[0].Name, p.Tasks[1].Name = "同名", "同名"
+	// Source order and current order differ, with duplicate labels.
+	run := exampleRun()
+	run.ProfileID = p.ID
+	run.Started = time.Now().Add(-5 * time.Minute)
+	run.Nodes = run.Nodes[1:2]
+	run.Nodes[0].Task.ID = p.Tasks[1].ID
+	run.Nodes[0].Task.Name = "同名"
+	run.Nodes[0].Started = time.Now().Add(-2 * time.Minute)
+	b.status.Busy, b.status.Execution = true, run
+	a, tt := mount(t, b.snapshot(), b.actions())
+	tt.Advance(time.Second)
+	tt.Resize(360, 600)
+	click(t, tt, "节点 1")
+	checkWidth(t, tt, 360)
+	if !tt.HasText("02:") || !tt.HasText("已用 05:") || !tt.HasExactText("CE-6") {
+		t.Fatal(tt.Texts())
+	}
+	click(t, tt, "去队列编辑")
+	if a.doc.Peek().queue().current().task.ID != p.Tasks[1].ID || !tt.HasText("返回队列") {
+		t.Fatal("opened wrong task", tt.Texts())
+	}
+	replace(t, tt, "任务别名", "下次作战")
+	click(t, tt, "保存")
+	click(t, tt, "查看执行进度")
+	if tt.HasText("下次作战") || !tt.HasText("本次配置（只读）") {
+		t.Fatal("edited an execution snapshot", tt.Texts())
+	}
+	tt.Resize(1100, 700)
+	checkWidth(t, tt, 1100)
+	next := *run
+	next.ID, next.ProfileID = model.NewID(), model.NewID()
+	b.status.Execution = &next
+	a.statusChanged()
+	tt.Advance(time.Second)
+	click(t, tt, "节点 1")
+	if tt.HasText("去队列编辑") {
+		t.Fatal("offered to edit another profile's task")
 	}
 }
 
