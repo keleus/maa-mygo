@@ -40,6 +40,17 @@ func writeSettings(t *testing.T, s *Settings) string {
 	return string(b)
 }
 
+func TestLocalCompilationRequiresOptIn(t *testing.T) {
+	s := readSettings(t, `{"core_channel":"alpha","auto_core":true,"auto_resource":true}`)
+	if s.AutoCoreML {
+		t.Fatal("automatic compilation enabled by a legacy profile")
+	}
+	s.AutoCoreML = true
+	if !readSettings(t, writeSettings(t, s)).AutoCoreML {
+		t.Fatal("lost explicit opt-in")
+	}
+}
+
 func TestSettingsDefaultsAndLegacyIDs(t *testing.T) {
 	s := readSettings(t, `{"app_repo":"old/repo","auto_client":true,"VERSION":99,"unknown":1,"unknown":2}`)
 	if s.Version != 1 || s.Selected != 0 || s.CoreChannel != "stable" || s.Onboarding != "welcome" ||

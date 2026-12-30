@@ -138,7 +138,7 @@ WebGPU 文字候选包的 P95 依次为 378.13、254.75、0.91、1.56、4.00 毫
 | 干员血条 | MLProgram，内部 FP16，输入输出 FP32 | ANE 235 个算子 |
 | 文字检测和识别 | 原有 WebGPU 或 CPU 推理，未加入候选模型包 | 沿用当前运行库 |
 
-上表来自 [Placement.swift](../experiments/recognition/Placement.swift) 对最终模型的 [MLComputePlan](https://developer.apple.com/documentation/coreml/mlcomputeplan) 查询。该值代表模型在本机的首选设备分配，不能当作实时硬件利用率。计数器另外验证每个战斗样本确实调用了 Core ML。实验还测了技能 MLProgram 版本，将固定批次的 Flatten 改成等价 Reshape。文字实验只接管形状吻合的输入，长文本、其他尺寸和未验证的模型仍可走原模型。
+上表来自 [Placement.swift](../internal/update/localbuilder/Placement.swift) 对最终模型的 [MLComputePlan](https://developer.apple.com/documentation/coreml/mlcomputeplan) 查询。该值代表模型在本机的首选设备分配，不能当作实时硬件利用率。计数器另外验证每个战斗样本确实调用了 Core ML。实验还测了技能 MLProgram 版本，将固定批次的 Flatten 改成等价 Reshape。文字实验只接管形状吻合的输入，长文本、其他尺寸和未验证的模型仍可走原模型。
 
 每个模型独立延迟加载。加载异常、输出维度或布局错误、存在非有限值时，本进程停用对应模型并走原路径。启用 Core ML 的战斗模型跳过对应的 WebGPU 预热，同时保留按需创建原会话的能力。测试故意移走全部模型，分别检查 CPU 和 WebGPU 的回退。每个启用的缺失模型只尝试一次，之后的分类及文字结果都通过对照。
 
@@ -147,6 +147,28 @@ WebGPU 文字候选包的 P95 依次为 378.13、254.75、0.91、1.56、4.00 毫
 本仓库 `experiments/recognition` 下的研究构建带 `-mygo-perf` 后缀，仅在 `.maamac-test` 隔离环境内启用 Core ML。可独立分发的版本在 [maa-core-delta](https://github.com/keleus/maa-core-delta/tree/main/coreml) 构建，以 `+mygo.coreml.1` 为版本后缀。它在运行时按实际生效的 ONNX 权重、编译后文件逐模型核对摘要。单模型被资源层覆盖时可回到上游推理路径。启动前设置 `MAA_MYGO_DISABLE_COREML=1` 可以关闭全部战斗加速。
 
 客户端仍默认下载官方构建，设备设置中的 GPU 开关控制 WebGPU。独立包使用 ad-hoc 签名，未做 Developer ID 签名和公证。还需补测不同代际的 Apple Silicon、正式支持的 macOS 版本、各区服的实际界面与连续真机画面。
+
+### 本机编译与增量缓存
+
+在「更新中心」选择「在本机编译」，或开启默认关闭的「战斗权重更新后尝试本机优化」。客户端使用[固定提交的构建器](https://github.com/keleus/maa-core-delta/tree/35bc6e2195abc0de7255666f82d7bf9b22f6dafa/coreml)，按安装清单中的核心、资源、活动层顺序查找生效的三份 ONNX。普通更新先通过加载检查并提交，随后再尝试优化。新核心单独存放，版本后缀 `+mygo.coreml.local.<摘要>` 包含构建器、上游提交和三份权重的指纹。失败或取消时，刚才提交的更新仍能使用。详见[安装与回退](client-update.md#本机-core-ml-加速)。
+
+下表的编译与链接时间取自 CMake 配置开始至 Ninja 构建完成。缓存会区分 Clang、SDK、系统版本、架构和依赖。ccache 逐一检查源文件、头文件和编译参数，链接器另存 ThinLTO 缓存。构建时把版本号和时间戳放到独立源文件，避免每次更新都让绝大部分编译单元失效。
+
+| 测试环境与输入 | 首轮编译与链接 | 第二轮编译与链接 | 第二轮对象命中 |
+| --- | ---: | ---: | ---: |
+| M4，分别检出 Alpha 19805 和 19806 | 123.43 秒 | 3.78 秒 | 276/278 |
+| M4，客户端为 Alpha 19806 更新一份技能权重，两轮独立测试 | 116.44–120.40 秒 | 4.57–4.92 秒 | 275/278 |
+| GitHub Actions，同一 Alpha 19806 的[首次编译](https://github.com/keleus/maa-core-delta/actions/runs/52684728192)和[复用缓存](https://github.com/keleus/maa-core-delta/actions/runs/52688266265) | 504.82 秒 | 18.27 秒 | 276/278 |
+
+客户端两轮测试均已缓存源码和下载依赖，每轮开始前清空测试副本中的模型、对象和 Swift 模块缓存。从发起本机编译到切换完成分别用了 143.19 和 148.21 秒。随后在独立资源层中把技能分类器的一个浮点权重增加 0.00001，模拟上游权重变化。从检测变化、单模型转换、编译、回放到切换分别用了 22.98 和 22.60 秒。朝向和血条模型均复用。以上不含首次联网下载或云端排队时间，也没有测整场战斗速度。
+
+两次构建均通过 ONNX、Core ML、单模型覆盖和模型缺失四种回放。原生回放分别记录技能 3 次、朝向 2 次和血条 1 次 Core ML 调用。切换时原始 ONNX 仍保存在底包，后续由客户端加载资源层。另用模拟设备回放 10 项基建和战斗规则、3 个技能选格决策、公招四格和宿舍时钟，并检查技能调用计数。计算计划只表示设备偏好，不能据此推断实时 ANE 使用率。
+
+[本机验收脚本](../scripts/verify-local-coreml.py) 需要一个专用的测试快照，包含记录完整 `ci_commit` 的安装清单、匹配的官方 Alpha 通用版以及已备齐源码、依赖和回放图的 `coreml-cache/`。脚本只在临时副本内构建，结束后自动清理。`--cold` 只清空副本内的编译结果，`--skill` 指定兼容的测试权重，省略时仅更改模型说明以测试摘要变化。`--samples` 会额外下载 7 张校验过的公开图，在切回官方核心再回退后验证新权重。
+
+```sh
+uv run --python 3.13 scripts/verify-local-coreml.py --seed "$ALPHA_FIXTURE" --cold --skill "$TEST_SKILL_ONNX" --samples
+```
 
 ### 验证独立加速包
 

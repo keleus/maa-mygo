@@ -106,6 +106,42 @@ func (b *fakeService) expect(t *testing.T, want string) {
 	}
 }
 
+func TestLocalCoreMLRequiresConfirmationAndSupportsOfficialSwitch(t *testing.T) {
+	b := newService()
+	b.settings.CoreChannel = "alpha"
+	view := b.snapshot()
+	view.AlphaReady, view.LocalCoreML = true, true
+	view.CoreLabel = "内测版 #42 · 本机 Core ML"
+	actions := b.actions()
+	actions.Refresh = func() workbench.Snapshot { return view }
+	a, tt := mount(t, view, actions)
+	click(t, tt, "更新中心")
+	a.live.Set(workbench.Status{Busy: true, Automatic: true, CompileMessage: "6/7 · 离线回放中"})
+	tt.Frame()
+	if !tt.HasText("6/7 · 离线回放中") || !tt.HasText("取消编译") {
+		t.Fatal("automatic builds need visible stages and cancellation")
+	}
+	a.live.Set(workbench.Status{Busy: true, Automatic: true, CompileDone: 42, CompileTotal: 280})
+	tt.Frame()
+	if !tt.HasText("编译与链接 · 42 / 280") {
+		t.Fatal("missing live compile progress")
+	}
+	a.live.Set(b.status)
+	tt.Frame()
+	click(t, tt, "在本机编译")
+	click(t, tt, "取消")
+	if len(b.requests) != 0 {
+		t.Fatal("unexpected build before confirmation")
+	}
+	click(t, tt, "在本机编译")
+	click(t, tt, "开始编译")
+	waitForCheck(t, a, tt)
+	b.expect(t, "build-coreml ")
+	click(t, tt, "切回官方核心")
+	waitForCheck(t, a, tt)
+	b.expect(t, "use-official-core ")
+}
+
 func TestProductionDeviceAndUpdates(t *testing.T) {
 	b := newService()
 	b.ready = false
@@ -115,11 +151,15 @@ func TestProductionDeviceAndUpdates(t *testing.T) {
 		t.Fatal(tt.Texts())
 	}
 	click(t, tt, "内测版 Alpha")
+	if !tt.HasText("战斗权重更新后尝试本机优化") || tt.HasText("在本机编译") {
+		t.Fatal("need installed Alpha before compiling")
+	}
+	click(t, tt, "战斗权重更新后尝试本机优化")
 	click(t, tt, "按所选渠道自动更新 MaaCore")
 	click(t, tt, "安装核心并同步资源")
 	waitForCheck(t, a, tt)
 	b.expect(t, "setup ")
-	if b.settings.CoreChannel != "alpha" || !b.settings.AutoCore {
+	if b.settings.CoreChannel != "alpha" || !b.settings.AutoCore || !b.settings.AutoCoreML {
 		t.Fatal("setup ignored saved channel or automatic updates")
 	}
 	click(t, tt, "安装并重启")

@@ -40,6 +40,7 @@ type runtimeConfig struct {
 	allowHTTP          bool
 	now                func() time.Time
 	client             *http.Client
+	localBuilder       func(context.Context, string, localBuild) error
 }
 
 var configForRun = runtimeConfig{

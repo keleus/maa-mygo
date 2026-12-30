@@ -87,6 +87,8 @@ func TestAlphaResolutionAndArtifactExtractionRequireTrustedWorkflow(t *testing.T
 			"repository": repository, "head_repository": repository,
 		}
 		switch r.URL.Path {
+		case "/repos/" + upstreamRepository + "/commits/" + commit[:10]:
+			writeJSON(w, map[string]string{"sha": commit})
 		case "/repos/" + upstreamRepository + "/actions/workflows/ci.yml/runs":
 			writeJSON(w, map[string]any{"workflow_runs": []any{run}})
 		case "/repos/" + upstreamRepository + "/actions/runs/123/artifacts":
@@ -145,9 +147,18 @@ func TestAlphaResolutionAndArtifactExtractionRequireTrustedWorkflow(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	if state.Active.Core != version || state.Active.Base != "2026-02-01 00:00:00" ||
+	if state.Active.Core != version || state.Active.CICommit != commit || state.Active.Base != "2026-02-01 00:00:00" ||
 		state.Active.CIRun == nil || *state.Active.CIRun != 77 || state.Previous == nil || state.Previous.Core != old.Core {
 		t.Fatalf("unexpected activation: %#v", state)
+	}
+	legacy := state.Active
+	legacy.CICommit = ""
+	if got, err := u.sourceCommit(legacy); err != nil || got != commit {
+		t.Fatal("old manifest did not resolve its own run", got, err)
+	}
+	legacy.CIRun = &oldRun
+	if _, err := u.sourceCommit(legacy); err == nil {
+		t.Fatal("accepted a different Alpha run")
 	}
 	root := filepath.Join(u.home, "runtime", version)
 	for _, name := range []string{"libopencv_world4.4.12.0.dylib", "libonnxruntime.1.29.0.dylib"} {

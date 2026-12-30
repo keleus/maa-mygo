@@ -87,6 +87,7 @@ func newSettingsDraft(s *model.Settings) *settingsDraft {
 	f.boolean("prevent_sleep", s.PreventSleep, func(s *model.Settings, v bool) { s.PreventSleep = v })
 	f.boolean("auto_resource", s.AutoResource, func(s *model.Settings, v bool) { s.AutoResource = v })
 	f.boolean("auto_core", s.AutoCore, func(s *model.Settings, v bool) { s.AutoCore = v })
+	f.boolean("auto_coreml", s.AutoCoreML, func(s *model.Settings, v bool) { s.AutoCoreML = v })
 	f.boolean("auto_client", s.AutoClient, func(s *model.Settings, v bool) { s.AutoClient = v })
 	f.boolean("auto_install_client", s.AutoInstallClient, func(s *model.Settings, v bool) { s.AutoInstallClient = v })
 	f.string("channel", s.CoreChannel, func(s *model.Settings, v string) { s.CoreChannel = v })

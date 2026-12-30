@@ -72,7 +72,8 @@ def build(home, env, fp16, mac_only=False):
             print(log.read()[-4000:], file=sys.stderr)
             raise
     run(sys.executable, "-B", HERE / "compile_models.py")
-    run("xcrun", "swift", HERE / "Placement.swift", *sorted((home / "apple").glob("*.mlmodelc")))
+    run("xcrun", "swift", HERE.parents[1] / "internal/update/localbuilder/Placement.swift",
+        *sorted((home / "apple").glob("*.mlmodelc")))
     return home / "build/bin"
 
 

@@ -44,7 +44,7 @@ type service struct {
 	release          client.Release
 	prepared         *client.Prepared
 	autoBlocked      bool
-	update           func(context.Context, string, string, string, func(string)) error
+	update           func(context.Context, string, string, string, update.Options, func(string)) error
 	performRun       func(context.Context, model.Profile, string, *rest.Revisit, func(string)) error
 	performHost      func(context.Context, string, map[string]any) error
 }
@@ -67,7 +67,7 @@ func newService(home string, file *store.SettingsFile, settings *model.Settings,
 		}
 		return runner.Verify(ctx, rt, p, log)
 	}
-	s := &service{editor: c, runner: runner, ctx: ctx, cancel: cancel, wake: make(chan struct{}, 1), maintenance: make(maintenance), update: update.Run, performHost: host.Perform}
+	s := &service{editor: c, runner: runner, ctx: ctx, cancel: cancel, wake: make(chan struct{}, 1), maintenance: make(maintenance), update: update.RunWithOptions, performHost: host.Perform}
 	s.changes = make(chan struct{}, 1)
 	s.journal.notify = s.notify
 	s.performRun = s.execute
@@ -176,6 +176,7 @@ var labels = map[string]string{
 	"run": "执行任务队列", "run-one": "单项运行", "run-from": "从此项运行", "scheduled": "定时运行", "rest": "智能休息",
 	"connect": "测试连接", "detect-adb": "检测 ADB", "launch-game": "启动游戏", "verify": "离线验证",
 	"check": "检查核心版本", "setup": "安装核心并同步资源", "install": "安装核心", "resources": "同步资源", "rollback": "回退运行库",
+	"build-coreml": "本机编译 Core ML", "use-official-core": "切回官方核心",
 	"check-client": "检查客户端更新", "download-client": "下载客户端", "install-client": "安装客户端",
 	"auto-core": "自动更新核心", "auto-resources": "自动同步资源", "auto-client": "自动检查客户端",
 	"import": "导入配置", "export": "导出配置", "daily": "作战日报", "import-daily": "导入日报", "import-roster": "导入名册",
@@ -224,6 +225,7 @@ func (s *service) finish(op *operation, err error) {
 		s.maintenance.deferAction(op.name)
 	}
 	s.status.Title = title
+	s.status.CompileMessage, s.status.CompileDone, s.status.CompileTotal = "", 0, 0
 	s.active = nil
 	s.status.Completed++
 	s.notify()
@@ -291,6 +293,16 @@ func (s *service) manual(ctx context.Context, name string, report func(string), 
 	return err
 }
 
+func (s *service) updateRuntime(ctx context.Context, name string, cfg *model.Settings, log func(string)) error {
+	options := update.Options{AutoCoreML: cfg.AutoCoreML, CompileProgress: func(message string, done, total int) {
+		s.mu.Lock()
+		s.status.CompileMessage, s.status.CompileDone, s.status.CompileTotal = message, done, total
+		s.mu.Unlock()
+		s.notify()
+	}}
+	return s.update(ctx, s.editor.home, name, cfg.CoreChannel, options, log)
+}
+
 func (s *service) perform(ctx context.Context, name, arg string, log func(string)) error {
 	if _, ok := labels[name]; !ok {
 		return fmt.Errorf("不支持的操作 %q", name)
@@ -318,11 +330,11 @@ func (s *service) perform(ctx context.Context, name, arg string, log func(string
 				s.journal.beginRun(p, name)
 			}
 			return s.performRun(ctx, p, mode, nil, log)
-		case "check", "setup", "install", "resources", "rollback":
-			if store.TestMode() && name != "rollback" {
+		case "check", "setup", "install", "resources", "rollback", "build-coreml", "use-official-core":
+			if store.TestMode() && name != "rollback" && name != "use-official-core" {
 				return errors.New("测试模式禁止联网更新运行库")
 			}
-			if err := s.update(ctx, s.editor.home, name, cfg.CoreChannel, log); err != nil {
+			if err := s.updateRuntime(ctx, name, cfg, log); err != nil {
 				return err
 			}
 			if (name == "setup" || name == "install") && cfg.Onboarding != "complete" {

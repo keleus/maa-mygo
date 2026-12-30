@@ -15,11 +15,11 @@ import subprocess
 import sys
 
 sys.dont_write_bytecode = True
-from test_support import completion_adb, go_test, isolated_test
+from coreml_replay import replay
+from test_support import go_test, isolated_test
 
 REPO = "keleus/maa-core-delta"
 TAG = re.compile(r"coreml-r([1-9][0-9]*)-(v[0-9]+\.[0-9]+\.[0-9]+(?:-(?:beta|rc)\.[0-9]+)?|alpha-[0-9]+-[0-9]+)")
-RULES = {"or-a", "or-b", "ep-b", "base-a", "base-b", "staff", "stage"}
 
 
 def download(env, path, url, limit):
@@ -117,42 +117,7 @@ def verify(args):
             digest = "sha256:" + args.sha256.removeprefix("sha256:")
         version = stage(args.local or snapshot, snapshot, env, digest, args.tag)
         regions(snapshot, version, cache, args.webgpu)
-        jobs = [("maacore", "TestIsolatedMaaCore", "fixture"), ("vision", "TestRecruitTiming", "recruit")]
-        if args.samples or args.stress:
-            sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "experiments/recognition"))
-            import cv2
-            from fixtures import public_frames
-            frames = snapshot / "frames"
-            frames.mkdir()
-            rows = []
-            for row, pixels in public_frames(env, snapshot, None if args.stress else RULES):
-                rows.append(row)
-                if row["name"] in RULES:
-                    (frames / (row["name"] + ".png")).write_bytes(cv2.imencode(".png", pixels)[1].tobytes())
-                if args.stress:
-                    (frames / (row["name"] + ".bgr")).write_bytes(pixels.tobytes())
-                if row["name"] == "staff":
-                    (snapshot / "staff.bgr").write_bytes(pixels.tobytes())
-            if args.stress:
-                from replay import compare_stress
-                compare_stress(snapshot, rows, "mac-only" if args.webgpu else "mac-only-cpu")
-            jobs.extend([("maacore", "TestRecognitionRules", "recognition-rules"), ("rest", "TestClockTiming", "clocks")])
-        for package, test, mode in jobs:
-            with isolated_test(source=snapshot) as (home, child):
-                _, commands = completion_adb(home)
-                child.update(cache, MAA_MAC_CORE_TEST=mode, MYGO_BENCH_NATIVE_SKILL="1",
-                             MYGO_BENCH_WEBGPU=str(int(args.webgpu)), MYGO_BENCH_CACHED="1")
-                if mode == "recognition-rules":
-                    shutil.copytree(frames, home / "frames", ignore=shutil.ignore_patterns("*.bgr"))
-                if mode == "clocks":
-                    shutil.copyfile(snapshot / "staff.bgr", home / "staff.bgr")
-                log = go_test(package, test, child)
-                adb = commands.read_text()
-                if "input " in adb or (mode == "recognition-rules" and adb.count("screencap -p") < 13):
-                    raise RuntimeError("unexpected simulated controller traffic")
-                for line in log.splitlines():
-                    if any(key in line for key in ("PASS:", "rules ", "median")):
-                        print(line.strip(), flush=True)
+        replay(snapshot, env, cache, samples=args.samples, stress=args.stress, webgpu=args.webgpu)
 
 
 if __name__ == "__main__":

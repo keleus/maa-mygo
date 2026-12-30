@@ -256,7 +256,7 @@ func (s *service) background(op *operation, cfg *model.Settings, p model.Profile
 	case "auto-client", "download-client":
 		err = s.clientAction(op.ctx, op.name, "auto", log)
 	default:
-		err = s.update(op.ctx, s.editor.home, op.name, cfg.CoreChannel, log)
+		err = s.updateRuntime(op.ctx, op.name, cfg, log)
 	}
 }
 

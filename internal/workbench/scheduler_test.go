@@ -10,6 +10,7 @@ import (
 
 	"github.com/keleus/maa-mygo/internal/model"
 	"github.com/keleus/maa-mygo/internal/rest"
+	"github.com/keleus/maa-mygo/internal/update"
 	"github.com/keleus/maa-mygo/internal/worker"
 )
 
@@ -120,11 +121,16 @@ func TestMaintenanceUsesConfiguredChannelEvenWithAlpha(t *testing.T) {
 	s.editor.saved.Profiles[0].Timers = nil
 	s.editor.saved.AutoCore = true
 	s.editor.saved.AutoResource = true
+	s.editor.saved.AutoCoreML = true
 	s.editor.saved.CoreChannel = "stable"
 	var calls []string
-	s.update = func(ctx context.Context, h, name, channel string, log func(string)) error {
-		if h != home || channel != "stable" {
+	s.update = func(ctx context.Context, h, name, channel string, opts update.Options, log func(string)) error {
+		if h != home || channel != "stable" || !opts.AutoCoreML {
 			t.Error("did not follow current settings")
+		}
+		opts.CompileProgress("编译 MaaCore", 140, 280)
+		if live := s.snapshot(); live.CompileMessage != "编译 MaaCore" || live.CompileDone != 140 || live.CompileTotal != 280 {
+			t.Error("lost build progress")
 		}
 		calls = append(calls, name)
 		return errors.New("offline")
@@ -135,6 +141,9 @@ func TestMaintenanceUsesConfiguredChannelEvenWithAlpha(t *testing.T) {
 	}
 	if len(calls) != 2 || calls[0] != "auto-core" || calls[1] != "auto-resources" {
 		t.Fatal(calls)
+	}
+	if live := s.snapshot(); live.CompileMessage != "" || live.CompileDone != 0 || live.CompileTotal != 0 {
+		t.Fatal("stale build progress after failed update")
 	}
 	s.editor.saved.AutoCore = false
 	s.tick(now.Add(8 * time.Hour))

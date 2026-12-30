@@ -30,6 +30,7 @@ type packageKind uint8
 const (
 	corePackage packageKind = iota
 	resourcePackage
+	builderPackage
 )
 
 func safeArchiveName(name string) bool {
@@ -120,6 +121,9 @@ func unpackArchive(ctx context.Context, archivePath, destination string, kind pa
 		}
 		selected := false
 		switch kind {
+		case builderPackage:
+			selected = strings.HasPrefix(relative, "coreml/") || relative == "scripts/test_support.py" ||
+				relative == "alpha.py" || relative == "publish.py" || relative == "delta.py"
 		case resourcePackage:
 			selected = strings.HasPrefix(relative, "resource/")
 		case corePackage:

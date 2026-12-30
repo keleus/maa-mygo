@@ -13,8 +13,10 @@ func device(_ usage: MLComputePlan.DeviceUsage?) -> String {
     }
 }
 
+let structured = CommandLine.arguments.dropFirst().first == "--json"
 if #available(macOS 14.4, *) {
-    for path in CommandLine.arguments.dropFirst() {
+    var devices: [String: [String: Int]] = [:]
+    for path in CommandLine.arguments.dropFirst(structured ? 2 : 1) {
         let url = URL(fileURLWithPath: path)
         let name = url.deletingPathExtension().lastPathComponent
         let config = MLModelConfiguration()
@@ -34,8 +36,15 @@ if #available(macOS 14.4, *) {
             }
         default: fatalError("Unrecognized Core ML graph")
         }
-        print("\(name) preferred devices \(counts)")
+        devices[name] = counts
+        if !structured {
+            print("\(name) preferred devices \(counts)")
+        }
+    }
+    if structured {
+        let data = try JSONEncoder().encode(devices)
+        print(String(decoding: data, as: UTF8.self))
     }
 } else {
-    print("MLComputePlan unavailable before macOS 14.4")
+    print(structured ? "null" : "MLComputePlan unavailable before macOS 14.4")
 }
