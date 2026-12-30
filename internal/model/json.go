@@ -43,6 +43,7 @@ func (s *Settings) UnmarshalJSON(data []byte) error {
 	if err := jsondoc.Fields(data, map[string]any{
 		"version": &version, "profiles": &v.Profiles, "selected": &selected,
 		"onboarding": &v.Onboarding, "auto_resource": &v.AutoResource, "auto_core": &v.AutoCore,
+		"auto_coreml":  &v.AutoCoreML,
 		"core_channel": &v.CoreChannel, "auto_client": &v.AutoClient, "auto_install_client": &v.AutoInstallClient,
 		"dark": &v.Dark, "menu_bar": &v.MenuBar, "prevent_sleep": &v.PreventSleep,
 		"update_hours": &v.UpdateHours, "update_lead_minutes": &v.UpdateLeadMinutes,

@@ -315,12 +315,8 @@ func (q *queueRun) runRecruit(source model.Task) error {
 	if err := q.batch([]model.Task{nativeTask(q.profile, plan.RecruitBegin(source))}, source.Kind, nil); err != nil {
 		return err
 	}
-	var states [4]string
-	if png, err := q.core.BorrowCachedFrame("png"); err == nil {
-		client, _ := q.profile.Device["client"].(string)
-		ocr, _ := q.core.(vision.Evaluator)
-		states = vision.CoreRecruit(q.ctx, ocr, png, client)
-	}
+	client, _ := q.profile.Device["client"].(string)
+	states := vision.CachedRecruit(q.ctx, q.core, client)
 	probes := plan.RecruitProbes(source)
 	var native []model.Task
 	for i := range probes {
@@ -499,6 +495,14 @@ func (d restDevice) EvalOCR(ctx context.Context, png []byte) ([]maacore.OCRText,
 		return nil, errors.New("当前核心不支持单帧识别")
 	}
 	return ocr.EvalOCR(ctx, png)
+}
+
+func (d restDevice) EvalOCRLines(ctx context.Context, frame maacore.LineFrame, regions [][4]int) ([]maacore.OCRText, error) {
+	ocr, ok := d.q.core.(vision.LineEvaluator)
+	if !ok {
+		return nil, errors.New("当前核心不支持单行文字识别")
+	}
+	return ocr.EvalOCRLines(ctx, frame, regions)
 }
 
 func (d restDevice) BorrowBGR() ([]byte, error) { return d.q.core.BorrowCachedFrame("bgr") }

@@ -70,6 +70,7 @@ def run_worker(case, tasks, *, action="shutdown", mode="Queue", cancel=False):
             def inherit_lock_on_fd3():
                 if lock.fileno() != 3:
                     os.dup2(lock.fileno(), 3)
+                    os.close(lock.fileno())
                 os.set_inheritable(3, True)
 
             with output_path.open("w+") as output, subprocess.Popen(
@@ -80,7 +81,9 @@ def run_worker(case, tasks, *, action="shutdown", mode="Queue", cancel=False):
                 stdin=subprocess.PIPE,
                 stdout=output,
                 stderr=subprocess.STDOUT,
-                pass_fds=(lock.fileno(),),
+                # macOS system Python can already hold fd 3. Preserve the
+                # destination when subprocess closes fds after preexec_fn.
+                pass_fds=tuple(sorted({3, lock.fileno()})),
                 preexec_fn=inherit_lock_on_fd3,
             ) as child:
                 try:

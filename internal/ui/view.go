@@ -46,6 +46,9 @@ func (a *desktop) header(doc *document, compact bool, dirty *ui.Memo[bool]) {
 				if job := a.job.Get(); job != nil && job.action == "verify" {
 					return "取消验证"
 				}
+				if job := a.job.Get(); a.live.Get().CompileMessage != "" || job != nil && job.action == "build-coreml" {
+					return "取消编译"
+				}
 				return "停止"
 			}).Style(control, s.TextColor(s.Palette.Danger)).Disabled(a.stopping).OnClick(a.stop)
 		}, func() {

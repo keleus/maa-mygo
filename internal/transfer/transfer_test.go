@@ -261,6 +261,7 @@ func TestImportedLocalSettingsNewIDsSanitizationAndGlobalIsolation(t *testing.T)
 	original := model.Default()
 	foreign := model.Default()
 	foreign.AutoCore = true
+	foreign.AutoCoreML = true
 	foreign.AutoInstallClient = true
 	fp := &foreign.Profiles[0]
 	fp.Timers[0].Enabled = true
@@ -308,7 +309,7 @@ func TestImportedLocalSettingsNewIDsSanitizationAndGlobalIsolation(t *testing.T)
 			if !strings.Contains(note, "已导入 1 套配置") || strings.Contains(note, "Windows") {
 				t.Fatalf("unexpected note: %s", note)
 			}
-			if result.AutoCore || result.AutoInstallClient {
+			if result.AutoCore || result.AutoCoreML || result.AutoInstallClient {
 				t.Fatalf("global preferences leaked from foreign settings")
 			}
 			p := result.Profiles[result.Selected]

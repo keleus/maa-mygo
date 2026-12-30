@@ -60,6 +60,7 @@ func TestAlphaDeltaAuthenticatesOuterArtifactAndFallsBack(t *testing.T) {
 		index, patch, full int32
 	}{
 		{"success", 1, 1, 0},
+		{"local-coreml", 1, 1, 0},
 		{"wrong-digest", 1, 0, 1},
 		{"no-base", 1, 0, 1},
 		{"corrupt-patch", 1, 1, 1},
@@ -81,6 +82,10 @@ func TestAlphaDeltaAuthenticatesOuterArtifactAndFallsBack(t *testing.T) {
 				seedRuntime(t, home, rt, []byte("BAD"))
 			} else {
 				seedRuntime(t, home, rt, []byte("XYZ"))
+				if tc.name == "local-coreml" {
+					rt.Core += store.LocalCoreMLSuffix + "abc"
+					seedRuntime(t, home, rt, []byte("local arm64"))
+				}
 			}
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()

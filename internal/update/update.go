@@ -27,6 +27,8 @@ const (
 	actionInstall       = "install"
 	actionResources     = "resources"
 	actionRollback      = "rollback"
+	actionBuildCoreML   = "build-coreml"
+	actionOfficialCore  = "use-official-core"
 	actionAutoCore      = "auto-core"
 	actionAutoResources = "auto-resources"
 	actionAutoAll       = "auto-all"
@@ -34,11 +36,20 @@ const (
 
 var runMu sync.Mutex
 
+type Options struct {
+	AutoCoreML      bool                                  // Explicit user preference. Never inferred from an update channel.
+	CompileProgress func(message string, done, total int) // Only Ninja reports a numerical total.
+}
+
 // Run performs one runtime update operation.  home must be the already chosen
 // MaaMac data directory; Run never reads settings.json and never updates the
 // MaaMac client.  Cancellation is honored through metadata requests, downloads,
 // extraction, delta reconstruction, and the runtime probe.
 func Run(ctx context.Context, home, action, channel string, log func(string)) error {
+	return RunWithOptions(ctx, home, action, channel, Options{}, log)
+}
+
+func RunWithOptions(ctx context.Context, home, action, channel string, opts Options, log func(string)) error {
 	if ctx == nil {
 		return errors.New("更新上下文不能为空")
 	}
@@ -64,17 +75,17 @@ func Run(ctx context.Context, home, action, channel string, log func(string)) er
 	runMu.Lock()
 	defer runMu.Unlock()
 
-	u := updater{ctx: ctx, home: clean, channel: channel, log: log, cfg: configForRun}
+	u := updater{ctx: ctx, home: clean, channel: channel, log: log, cfg: configForRun, autoCoreML: opts.AutoCoreML, compileProgress: opts.CompileProgress}
 	return u.run(action)
 }
 
 func validateAction(action string) error {
 	switch action {
 	case actionCheck, actionSetup, actionInstall, actionResources, actionRollback,
-		actionAutoCore, actionAutoResources, actionAutoAll:
+		actionAutoCore, actionAutoResources, actionAutoAll, actionBuildCoreML, actionOfficialCore:
 		return nil
 	default:
-		return errors.New("更新操作应为 check、setup、install、resources、rollback、auto-core、auto-resources 或 auto-all")
+		return fmt.Errorf("不支持的运行库更新操作 %q", action)
 	}
 }
 
@@ -103,11 +114,13 @@ func validateHome(home string) (string, error) {
 }
 
 type updater struct {
-	ctx     context.Context
-	home    string
-	channel string
-	log     func(string)
-	cfg     runtimeConfig
+	ctx             context.Context
+	home            string
+	channel         string
+	log             func(string)
+	cfg             runtimeConfig
+	autoCoreML      bool
+	compileProgress func(string, int, int)
 }
 
 func (u *updater) run(action string) error {
@@ -123,6 +136,15 @@ func (u *updater) run(action string) error {
 	defer tx.finish()
 	next := cloneRuntime(state.Active)
 	switch action {
+	case actionBuildCoreML:
+		if err := u.buildCoreML(&next, &tx); err != nil {
+			return err
+		}
+	case actionOfficialCore:
+		if next.OfficialCore() == next.Core {
+			return errors.New("当前未使用本机编译的核心")
+		}
+		next.Core = next.OfficialCore()
 	case actionRollback:
 		if state.Previous == nil {
 			return errors.New("暂无可回退版本")
@@ -190,6 +212,11 @@ func (u *updater) run(action string) error {
 	tx.commit()
 	u.cleanup(next, state.Active)
 	u.log(fmt.Sprintf("已就绪 · %s / %s", runtimeLabel(next), runtimeResourceVersion(next)))
+	if u.autoCoreML && next.CIRun != nil && action != actionRollback && action != actionBuildCoreML && action != actionOfficialCore {
+		// Start a separate transaction. A bad model or cancelled build must never
+		// roll back the just-verified official update.
+		return u.optimizeChangedWeights(state.Active, next)
+	}
 	return nil
 }
 
@@ -391,10 +418,7 @@ func runtimeChannel(rt store.Runtime) string {
 }
 
 func runtimeLabel(rt store.Runtime) string {
-	if rt.CIRun != nil {
-		return fmt.Sprintf("内测版 #%d · %s", *rt.CIRun, rt.Core)
-	}
-	return channelLabel(runtimeChannel(rt)) + " · " + rt.Core
+	return rt.Label()
 }
 
 func channelLabel(channel string) string {
@@ -424,6 +448,7 @@ func (u *updater) cleanup(active, previous store.Runtime) {
 	for _, rt := range []store.Runtime{active, previous} {
 		if rt.Core != "" {
 			keep["runtime"][rt.Core] = true
+			keep["runtime"][rt.OfficialCore()] = true
 		}
 		if rt.Resource != "" {
 			keep["resources"][rt.Resource] = true

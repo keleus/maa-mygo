@@ -20,16 +20,18 @@ type Profile struct {
 }
 
 type Snapshot struct {
-	Settings  *model.Settings // detached, read only. Use Configure for non-queue changes.
-	Profiles  []Profile
-	Selected  int    // profile index
-	TaskID    string // remembered task in the selected profile
-	Dark      bool
-	CoreLabel string // human-readable, e.g. "内测版 #123 · v6.23.5"
-	CoreReady bool
-	CoreError string // reason when unavailable
-	Warning   string // non-fatal failure after committing settings
-	Kinds     []Kind
+	Settings    *model.Settings // detached, read only. Use Configure for non-queue changes.
+	Profiles    []Profile
+	Selected    int    // profile index
+	TaskID      string // remembered task in the selected profile
+	Dark        bool
+	CoreLabel   string // human-readable, e.g. "内测版 #123 · v6.23.5"
+	CoreReady   bool
+	AlphaReady  bool
+	LocalCoreML bool
+	CoreError   string // reason when unavailable
+	Warning     string // non-fatal failure after committing settings
+	Kinds       []Kind
 }
 
 type Kind struct {
@@ -70,16 +72,18 @@ type Stage struct {
 }
 
 type Status struct {
-	Execution      *Execution // latest admitted queue, independent of general history
-	Automatic      bool
-	Busy           bool
-	Title          string
-	Lines          []string // immutable snapshot, shared until the next journal change
-	Completed      uint64   // detect jobs that started and finished between UI updates
-	Next           string
-	Client         string
-	CanDownload    bool
-	CanInstall     bool
-	CanAutoInstall bool
-	Restart        bool
+	CompileMessage            string
+	CompileDone, CompileTotal int        // Actual Ninja progress while building an Alpha.
+	Execution                 *Execution // latest admitted queue, independent of general history
+	Automatic                 bool
+	Busy                      bool
+	Title                     string
+	Lines                     []string // immutable snapshot, shared until the next journal change
+	Completed                 uint64   // detect jobs that started and finished between UI updates
+	Next                      string
+	Client                    string
+	CanDownload               bool
+	CanInstall                bool
+	CanAutoInstall            bool
+	Restart                   bool
 }

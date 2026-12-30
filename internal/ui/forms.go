@@ -251,6 +251,43 @@ func (a *desktop) updates(doc *document) {
 		})
 		a.flag(f.flag["auto_resource"], "自动更新游戏资源与活动关卡")
 		a.flag(f.flag["auto_core"], "按所选渠道自动更新 MaaCore")
+		ui.Show(func() bool { return doc.base.AlphaReady || f.text["channel"].Get() == "alpha" }, func() {
+			ui.Column().Style(s.NoShrink(true), s.Gap(8), s.Padding(12), s.Background(tint), s.Radius(10)).Children(func() {
+				ui.Row().Style(s.NoShrink(true), s.Wrap(true), s.Gap(8)).Children(func() {
+					ui.Text("本机 Core ML 加速").Style(caption, s.TextColor(ink))
+					if doc.base.AlphaReady {
+						ui.Spacer()
+						ui.Button("在本机编译").Style(smallButton).Disabled(a.noAction).OnClick(func() {
+							a.ask("为当前 Alpha 编译加速版？", "将下载并编译对应源码，离线回放战斗和基建样本。通过后自动切换，官方核心会保留。首次可能需要几分钟，可随时取消。", "开始编译", func() { a.perform("build-coreml", "") })
+						})
+						if doc.base.LocalCoreML {
+							a.action("切回官方核心", "use-official-core")
+						}
+					}
+				})
+				a.flag(f.flag["auto_coreml"], "战斗权重更新后尝试本机优化")
+				ui.Show(func() bool { return a.live.Get().CompileTotal > 0 }, func() {
+					ui.Text(func() string {
+						live := a.live.Get()
+						return fmt.Sprintf("编译与链接 · %d / %d", live.CompileDone, live.CompileTotal)
+					}).Style(caption, s.TextColor(ink))
+					ui.ProgressBar(func() float64 {
+						live := a.live.Get()
+						return float64(live.CompileDone) / float64(max(1, live.CompileTotal))
+					}).Label("MaaCore 编译进度").Style(s.Height(5))
+				}, func() {
+					ui.Text(func() string {
+						if phase := a.live.Get().CompileMessage; phase != "" {
+							return phase
+						}
+						if job := a.job.Get(); job != nil && job.action == "build-coreml" {
+							return a.status.Get().text
+						}
+						return "需安装 Alpha 和 Xcode 命令行工具。编译会下载并执行源码与工具，失败时保留已验证的更新。"
+					}).Selectable().Style(muted)
+				})
+			})
+		})
 		a.numberOption(f.text["hours"], "检查间隔", "1 至 168 小时")
 		a.numberOption(f.text["lead"], "定时任务前检查", "0 至 60 分钟，填 0 关闭")
 	})

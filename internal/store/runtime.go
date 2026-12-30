@@ -17,6 +17,7 @@ import (
 type Runtime struct {
 	Core     string  `json:"core"`
 	CIRun    *uint64 `json:"ci_run,omitempty"`
+	CICommit string  `json:"ci_commit,omitempty"`
 	Base     string  `json:"base"`
 	Resource string  `json:"resource"`
 	OTA      string  `json:"ota"`
@@ -32,7 +33,7 @@ type Installation struct {
 func (rt *Runtime) UnmarshalJSON(data []byte) error {
 	var next Runtime
 	if err := jsondoc.Fields(data, map[string]any{
-		"core": &next.Core, "ci_run": &next.CIRun, "base": &next.Base,
+		"core": &next.Core, "ci_run": &next.CIRun, "ci_commit": &next.CICommit, "base": &next.Base,
 		"resource": &next.Resource, "ota": &next.OTA,
 	}, "core"); err != nil {
 		return err
@@ -58,8 +59,24 @@ var ErrNoCore = errors.New("尚未安装 MaaCore，仍可编辑任务")
 // git-describe versions used by CI builds. No path component is user-chosen.
 var coreVersion = regexp.MustCompile(`^v?(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$`)
 var layerVersion = regexp.MustCompile(`^[0-9 _:-]*$`)
+var commitID = regexp.MustCompile(`^[0-9a-f]{40}$`)
+
+const LocalCoreMLSuffix = "+mygo.coreml.local."
+
+// OfficialCore identifies the immutable universal files used for Alpha deltas.
+func (rt Runtime) OfficialCore() string {
+	if rt.CIRun != nil {
+		if base, _, ok := strings.Cut(rt.Core, LocalCoreMLSuffix); ok {
+			return base
+		}
+	}
+	return rt.Core
+}
 
 func (rt Runtime) Validate() error {
+	if rt.CICommit != "" && (rt.CIRun == nil || !commitID.MatchString(rt.CICommit)) {
+		return errors.New("安装清单中的内测源码提交无效")
+	}
 	parts := coreVersion.FindStringSubmatch(rt.Core)
 	if parts == nil {
 		return errors.New("安装清单中的核心版本无效")
@@ -86,6 +103,9 @@ func (rt Runtime) Validate() error {
 
 func (rt Runtime) Label() string {
 	if rt.CIRun != nil {
+		if base := rt.OfficialCore(); base != rt.Core {
+			return fmt.Sprintf("内测版 #%d · %s · 本机 Core ML", *rt.CIRun, base)
+		}
 		return fmt.Sprintf("内测版 #%d · %s", *rt.CIRun, rt.Core)
 	}
 	if rt.Core == "" {

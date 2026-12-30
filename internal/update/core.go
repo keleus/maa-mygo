@@ -61,6 +61,10 @@ func (u *updater) updateCore(next *store.Runtime, automatic bool, tx *transactio
 	candidateRuntime := cloneRuntime(*next)
 	candidateRuntime.Core = version
 	candidateRuntime.CIRun = run
+	candidateRuntime.CICommit = ""
+	if candidate.build != nil {
+		candidateRuntime.CICommit = candidate.build.commit
+	}
 	candidateRuntime.Base = base
 	if candidateRuntime.Resource <= candidateRuntime.Base {
 		candidateRuntime.Resource = ""

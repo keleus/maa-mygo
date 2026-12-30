@@ -247,6 +247,12 @@ func (c *Core) Connect() error {
 		if info, err := os.Stat(d.adb); err != nil || !info.Mode().IsRegular() {
 			return errors.New("找不到 ADB，请检查设备设置")
 		}
+		// CompatMac and Compatible substitute [Adb] directly into a shell
+		// command. MaaFw takes the literal executable path. Only quote the
+		// validated local copy, leaving the saved path usable for exec.
+		if d.touch != "MaaFwAdb" && strings.ContainsAny(d.adb, " \t()[]*?\\{}") {
+			d.adb = "'" + d.adb + "'"
+		}
 	}
 	if c.api.connect(c.handle, d.adb, d.address, d.connectionConfig()) == 0 {
 		return errors.New("连接失败，请检查设备地址、游戏窗口及截图权限")

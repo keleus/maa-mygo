@@ -47,6 +47,7 @@ func TestRecruitTiming(t *testing.T) {
 	check(err)
 	p := model.BlankProfile("测试")
 	p.Device["touch"], p.Device["address"], p.Device["adb"] = "adb", "fixture", adb
+	p.Device["gpu"] = os.Getenv("MYGO_BENCH_WEBGPU") == "1"
 	source := model.NewTask("Recruit")
 	source.Params["recruit_limit"] = 2
 	p.Tasks = []model.Task{source}
@@ -82,6 +83,9 @@ func TestRecruitTiming(t *testing.T) {
 		_, err = core.Screenshot(ctx, "png")
 		check(err)
 		methods := []string{"MaaCore-OCR", "Vision", "Custom"}
+		if os.Getenv("MYGO_BENCH_CACHED") == "1" {
+			methods = []string{"MaaCore-OCR"}
+		}
 		totals := map[string][]time.Duration{}
 		for round := 0; round < 6; round++ {
 			for _, method := range methods {
@@ -89,12 +93,12 @@ func TestRecruitTiming(t *testing.T) {
 				var states [4]string
 				start := time.Now()
 				if method != "Custom" {
-					png, err := core.BorrowCachedFrame("png")
-					check(err)
 					if method == "Vision" {
+						png, err := core.BorrowCachedFrame("png")
+						check(err)
 						states = Recruit(ctx, png, "Official")
 					} else {
-						states = CoreRecruit(ctx, core, png, "Official")
+						states = CachedRecruit(ctx, core, "Official")
 						if states != want {
 							t.Errorf("single frame OCR got %q, want %q", states, want)
 						}
@@ -129,6 +133,9 @@ func TestRecruitTiming(t *testing.T) {
 					}
 				}
 				elapsed := time.Since(start)
+				if method == "MaaCore-OCR" && shots() != before {
+					t.Fatal("unexpected recapture during single-frame OCR")
+				}
 				t.Logf("%v %d %s raw=%q %v total=%v shots=%d result=%q", locked, round, method, raw, base.Round(time.Millisecond), elapsed.Round(time.Millisecond), shots()-before, states)
 				if states != want {
 					t.Errorf("expected %q", want)

@@ -1,12 +1,12 @@
 # 公招识别路径与离线测量
 
-基建、战斗截图和不同精度 ONNX 模型的对照见[运行库精简实验](core-lite.md)。
+Apple Silicon 上的同版本对照见 [Mac 识别性能与准确率](recognition-mac.md)。基建、战斗截图和不同精度 ONNX 模型的对照见[运行库精简实验](core-lite.md)。
 
 默认公招直接提交 MaaCore 的 `Recruit` 任务。[Windows 客户端](https://github.com/MaaAssistantArknights/MaaAssistantArknights/blob/1b82605302a9c041ea080f3e3093623d59b06de6/src/MaaWpfGui/Models/AsstTasks/AsstRecruitTask.cs#L25-L32) 和 [Mac 客户端](https://github.com/MaaAssistantArknights/MaaMacGui/blob/14b6f4db6da4d95ef1deea1b143eac30fc44188a/MeoAsstMac/Task%20Configurations/RecruitConfiguration.swift#L10-L23) 也采用这条路径。[MaaCore 的 times](https://github.com/MaaAssistantArknights/MaaAssistantArknights/blob/1b82605302a9c041ea080f3e3093623d59b06de6/src/MaaCore/Task/Interface/RecruitTask.cpp#L47-L99) 控制本轮新开次数。
 
-MaaMyGO 在同时招募上限和新开次数都大于 0 时才额外识别四格。进入公招后读取缓存帧，调用 [AsstEvalOcr](https://github.com/MaaAssistantArknights/MaaAssistantArknights/blob/1b82605302a9c041ea080f3e3093623d59b06de6/src/MaaCore/Vision/Miscellaneous/OcrEvaluator.cpp) 一次分析整张图。该入口按请求加载独立模型并接收文件路径，工作进程将 PNG 写入私有临时文件，调用结束即删除。根据页标题、语言、位置和置信度判断状态。未识别或矛盾的格子由 MaaCore 的无操作 Custom 任务补查。缺少单帧接口时直接走四格补查。
+MaaMyGO 在同时招募上限和新开次数都大于 0 时才额外识别四格。进入公招后读取缓存帧。支持 `MaaMyGOFrameOcrV1` 的加速核心直接读取内存中的 BGR 帧。官方核心通过 [AsstEvalOcr](https://github.com/MaaAssistantArknights/MaaAssistantArknights/blob/1b82605302a9c041ea080f3e3093623d59b06de6/src/MaaCore/Vision/Miscellaneous/OcrEvaluator.cpp) 一次分析整张图。文件接口按请求加载独立模型并接收文件路径，工作进程将 PNG 写入私有临时文件，调用结束即删除。根据页标题、语言、位置和置信度判断状态。未识别或矛盾的格子由 MaaCore 的无操作 Custom 任务补查。缺少单帧接口时直接走四格补查。
 
-宿舍倒计时使用同一个单帧入口。为避免核心拉伸文字，客户端先把各行倒计时按比例放入 1280 × 720 画布。旧核心缺少接口或调用出错时，宿舍保留 Apple Vision 兼容路径。
+宿舍倒计时按原比例放入 1280 × 720 画布。安排下次检查时会优先识别固定位置的单行文字，实际轮换前一律走完整识别。支持内存接口的加速核心直接读 RGB，官方核心只在时钟明亮、对比度高时通过一次 `AsstEvalOcr` 传入多个区域。任意一行缺失、位置错误、置信度低于 0.99、格式异常或为零，整页回到原来的完整识别。检测到满心情条或接近纯色的图块也直接用完整识别。旧核心缺少接口或调用出错时，宿舍保留 Apple Vision 兼容路径。
 
 ## 可重复测试
 

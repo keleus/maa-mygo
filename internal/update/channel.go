@@ -452,6 +452,7 @@ func (u *updater) fetchCandidate(c candidate, current store.Runtime, folder stri
 	// outer ZIP. Its size and SHA-256 come from the trusted workflow, never
 	// from the patch repository. The same extraction checks apply both ways.
 	patched := false
+	current.Core = current.OfficialCore()
 	if current.CIRun != nil && *current.CIRun < c.build.number && u.coreReady(current) {
 		tag := fmt.Sprintf("alpha-%d-%d", c.build.number, c.build.id)
 		mirror := u.cfg.deltaBase + "/" + deltaRepository + "/releases/download/" + tag

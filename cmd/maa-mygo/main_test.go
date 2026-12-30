@@ -9,6 +9,14 @@ import (
 )
 
 func TestArgumentsAndBundle(t *testing.T) {
+	for _, op := range []string{"--build-coreml", "--use-official-core"} {
+		if got, arg, err := arguments([]string{op}); got != op || arg != "" || err != nil {
+			t.Fatal(op, err)
+		}
+		if _, _, err := arguments([]string{op, "alpha"}); err == nil {
+			t.Fatal("unexpected channel override", op)
+		}
+	}
 	for _, args := range [][]string{{"--worker", "other"}, {"--install", "foo"}, {"--verify-task"}, {"--init", "x"}, {"--unknown"}, {"--config", " "}, {"--control", "a", "b"}} {
 		if _, _, err := arguments(args); err == nil {
 			t.Fatal(args)
