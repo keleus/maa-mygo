@@ -306,7 +306,7 @@ func (a *desktop) weekdays(d *taskDraft) {
 		}
 		return n
 	})
-	button := ui.Button("周计划").Style(smallButton,
+	button := ui.Button("周计划").Tooltip(func() string { return "执行日 · " + daySummary(d.days.Get()) }).Style(smallButton,
 		s.When(func() bool { return count.Get() != 7 }, s.TextColor(ink), s.Background(soft), s.BorderColor(soft))).
 		Disabled(a.editorLocked).OnClick(func() { open.Set(!open.Peek()) })
 	ui.Popover(button, open, func(panel ui.Element) {
@@ -325,12 +325,7 @@ func (a *desktop) weekdays(d *taskDraft) {
 					})
 			}
 		})
-		ui.Row().Style(s.Gap(12)).Children(func() {
-			ui.Text("至少选择一天").Style(muted)
-			ui.Spacer()
-			ui.Button("每天").Style(smallButton).OnClick(func() {
-				d.days.Set([7]bool{true, true, true, true, true, true, true})
-			})
-		})
+		ui.Row().Style(s.Gap(8)).Children(func() { dayPresets(d.days, a.editorLocked) })
+		ui.Text("按游戏区服凌晨 4 点换日。").Style(muted)
 	})
 }

@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"slices"
@@ -9,6 +10,7 @@ import (
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/keleus/maa-mygo/internal/calendar"
 	"github.com/keleus/maa-mygo/internal/model"
 	"github.com/keleus/maa-mygo/internal/schedule"
 )
@@ -22,16 +24,37 @@ func daySummary(days [7]bool) string {
 			picked = append(picked, weekdays[i])
 		}
 	}
+	if len(picked) == 0 {
+		return ""
+	}
 	if len(picked) == 7 {
 		return "每天"
 	}
 	if days == [7]bool{true, true, true, true, true} {
 		return "工作日"
 	}
+	if days == [7]bool{false, false, false, false, false, true, true} {
+		return "周末"
+	}
 	return "周" + strings.Join(picked, "、")
 }
 
-func timerSummary(p model.Profile, t model.Timer) string {
+func currentMinute() *ui.Signal[time.Time] {
+	ctx := ui.Current()
+	now := ui.NewSignal(time.Now().Truncate(time.Minute))
+	var cancel func()
+	var next func()
+	next = func() {
+		at := time.Now()
+		now.Set(at.Truncate(time.Minute))
+		cancel = ctx.After(time.Minute-at.Sub(at.Truncate(time.Minute)), next)
+	}
+	cancel = ctx.After(time.Until(now.Peek().Add(time.Minute)), next)
+	ui.OnCleanup(func() { cancel() })
+	return now
+}
+
+func timerSummary(p model.Profile, t model.Timer, now time.Time) string {
 	label := "全部已启用任务"
 	if t.TaskIDs != nil {
 		label = fmt.Sprintf("指定 %d 项任务", len(*t.TaskIDs))
@@ -42,26 +65,54 @@ func timerSummary(p model.Profile, t model.Timer) string {
 	if !schedule.HasTasksFor(p, t) {
 		return label + " · 无可执行任务"
 	}
-	if at, ok := schedule.NextTimer(t, time.Now()); ok {
+	if at, ok := schedule.NextTimer(t, now); ok {
 		return label + " · 下次 " + at.Format("01/02 15:04")
 	}
 	return label
 }
 
+// Show only the saved scope. The timer fires in local time, and task
+// weekdays are evaluated separately against the server's 04:00 game day.
+func timerScope(doc *document, p model.Profile, t model.Timer, now time.Time) string {
+	at, scheduled := schedule.NextTimer(t, now)
+	client, _ := p.Device["client"].(string)
+	day := calendar.Weekday(at, client)
+	var tasks []string
+	for _, job := range p.Tasks {
+		if t.Includes(job) && (!scheduled || job.Days[day]) {
+			tasks = append(tasks, cmp.Or(strings.TrimSpace(job.Name), doc.kind(job.Kind).Name))
+		}
+	}
+	if len(tasks) == 0 {
+		if scheduled && schedule.HasTasksFor(p, t) {
+			return "下次触发时，任务周计划均不匹配。"
+		}
+		return "范围内没有已启用的任务。"
+	}
+	if scheduled {
+		return "下次符合周计划 · " + strings.Join(tasks, " → ")
+	}
+	return strings.Join(tasks, " → ")
+}
+
 func (a *desktop) timers(doc *document, q *queue) {
 	p := doc.base.Settings.Profiles[doc.current.Peek()]
 	f := doc.settings.profiles[p.ID]
+	now := currentMinute()
 	settingsPanel("定时计划", func() {
 		ui.Button("添加定时").Style(smallButton).Disabled(a.cannotConfigure).OnClick(func() { a.editTimer(p.ID, "") })
 	}, func() {
-		ui.Text("本地时间 · "+p.Name).Style(muted, s.SingleLine(true))
+		ui.Text("本机时间 · "+p.Name).Style(muted, s.SingleLine(true))
+		ui.Show(q.changed, func() {
+			ui.Text("下方按已保存的任务显示。编辑定时前会先保存队列更改。").Style(muted, s.TextColor(s.Palette.Warning))
+		})
 		if len(p.Timers) == 0 {
 			ui.Text("还没有定时。点击「添加定时」选择时间、星期和任务范围。").Style(muted)
 		}
 		for i, t := range p.Timers {
 			ui.Column().Style(s.NoShrink(true), s.Radius(10), s.Background(tint), s.Padding(13), s.Gap(9)).Children(func() {
 				ui.Row().Style(s.Gap(7)).Children(func() {
-					ui.Text(t.Time).Style(s.FontSize(19), s.FontWeight(s.Semibold))
+					ui.Text(t.Time).Style(s.FontSize(19), s.FontWeight(s.Semibold), s.When(func() bool { return t.Enabled }, s.TextColor(ink)))
 					repeat := "每周重复"
 					if t.Once {
 						repeat = "仅下次"
@@ -79,14 +130,16 @@ func (a *desktop) timers(doc *document, q *queue) {
 					iconButton(fmt.Sprintf("删除第 %d 个定时", i+1), trash, func() { a.deleteTimer(p.ID, t) }).Disabled(a.cannotConfigure)
 				})
 				ui.Text(daySummary(t.Days)).Style(caption)
-				ui.Text(timerSummary(p, t)).Style(muted, s.When(func() bool { return t.Enabled }, s.TextColor(ink)))
+				ui.Text(func() string { return timerSummary(p, t, now.Get()) }).Style(muted, s.When(func() bool { return t.Enabled }, s.TextColor(ink)))
+				scope := ui.NewMemo(func() string { return timerScope(doc, p, t, now.Get()) })
+				ui.Text(scope.Get).Style(muted, s.MaxLines(3)).Tooltip(scope.Get)
 			})
 		}
 	})
 	settingsPanel("执行策略", nil, func() {
 		a.choices(f.text["scheduled_start"], "到点时已有任务", choice{"queue", "排队等待"}, choice{"skip", "跳过本次"}, choice{"interrupt", "中断当前任务并优先执行"})
 		a.numberOption(f.text["reminder"], "提前提醒", "0 至 120 分钟，填 0 关闭")
-		ui.Text("到点时按队列顺序执行已启用的任务，并应用每项任务自己的周计划。相同时间的定时会合并。").Style(muted)
+		ui.Text("定时按本机时间触发。任务周计划按游戏区服凌晨 4 点换日。同一配置的定时同时触发时，合并后按队列顺序执行。").Style(muted)
 		section("运行条件")
 		ui.Text("请保持 " + appName + " 正在运行。可在配置与偏好中开启菜单栏驻留，关窗后继续执行定时。").Style(muted)
 		ui.Show(func() bool { return f.text["power"].Get() != "none" }, func() {
@@ -100,6 +153,7 @@ func (a *desktop) timers(doc *document, q *queue) {
 
 type timerTask struct {
 	id, label string
+	enabled   bool
 	selected  *ui.Signal[bool]
 }
 
@@ -159,7 +213,7 @@ func (a *desktop) editTimer(profileID, timerID string) {
 		if t.TaskIDs != nil {
 			selected = slices.Contains(*t.TaskIDs, task.ID)
 		}
-		d.tasks = append(d.tasks, timerTask{task.ID, fmt.Sprintf("%02d  %s", i+1, name), ui.NewSignal(selected)})
+		d.tasks = append(d.tasks, timerTask{task.ID, fmt.Sprintf("%02d  %s", i+1, name), task.Enabled, ui.NewSignal(selected)})
 	}
 	a.timerEdit.Set(d)
 }
@@ -169,12 +223,27 @@ func (a *desktop) timerDialog(d *timerDialog, panel ui.Element) {
 	if d.new {
 		name = "添加定时"
 	}
-	panel.Label(name).Style(dialogWidth(490), s.MaxHeight(s.Percent(94)), s.Gap(14))
+	panel.Label(name).Style(dialogWidth(490), s.MaxHeight(s.Percent(96)), s.Gap(11), s.Padding(16))
 	ui.Text(name).Style(title)
 	ui.Row().Style(s.NoShrink(true), s.Wrap(true), s.Gap(10), s.Justify(s.SpaceBetween)).Children(func() {
 		ui.Row().Style(s.Gap(12)).Children(func() {
 			ui.Text("本地时间").Style(caption)
-			a.textField(d.clock).Placeholder("08:00").Label("定时时间").Style(input, s.Width(94))
+			a.textField(d.clock).Placeholder("08:00").Label("定时时间").Style(input, s.Width(82))
+			for _, step := range []int{-15, 15} {
+				label := "−15"
+				if step > 0 {
+					label = "+15"
+				}
+				ui.Button(label).Style(smallButton, s.Padding(0, 7)).Label("定时" + label + "分钟").Disabled(a.busy).OnClick(func() {
+					clock, err := time.Parse("15:04", timerClock(d.clock.Peek()))
+					if err != nil {
+						d.problem.Set("时间请写作 HH:MM")
+						return
+					}
+					d.clock.Set(clock.Add(time.Duration(step) * time.Minute).Format("15:04"))
+					d.problem.Set("")
+				})
+			}
 		})
 		ui.Row().Style(s.Gap(12)).Children(func() {
 			ui.Switch(d.once, "仅下次").Disabled(a.busy)
@@ -196,18 +265,35 @@ func (a *desktop) timerDialog(d *timerDialog, panel ui.Element) {
 			}
 		})
 		ui.Row().Style(s.Gap(6)).Children(func() {
-			ui.Button("工作日").Style(smallButton).Disabled(a.busy).OnClick(func() { d.days.Set([7]bool{true, true, true, true, true}) })
-			ui.Button("每天").Style(smallButton).Disabled(a.busy).OnClick(func() { d.days.Set([7]bool{true, true, true, true, true, true, true}) })
+			dayPresets(d.days, a.busy)
 		})
 	})
 	a.flag(d.custom, "只运行指定任务")
 	ui.Show(d.custom, func() {
-		ui.ScrollView().Style(s.MaxHeight(185), s.Padding(8), s.Gap(10), s.Radius(8), s.Background(tint)).Children(func() {
+		ui.Row().Style(s.NoShrink(true), s.Gap(5)).Children(func() {
+			ui.Text(func() string {
+				n := 0
+				for _, row := range d.tasks {
+					if row.selected.Get() {
+						n++
+					}
+				}
+				return fmt.Sprintf("已选 %d / %d", n, len(d.tasks))
+			}).Style(muted, s.TextColor(ink), flex)
+			for _, label := range []string{"全选", "仅已启用", "清空"} {
+				ui.Button(label).Style(smallButton, s.Padding(0, 7)).Disabled(a.busy).OnClick(func() {
+					for _, row := range d.tasks {
+						row.selected.Set(label == "全选" || label == "仅已启用" && row.enabled)
+					}
+				})
+			}
+		})
+		ui.ScrollView().Style(s.MaxHeight(168), s.MinHeight(44), s.Padding(8), s.Gap(10), s.Radius(8), s.Background(tint)).Children(func() {
 			if len(d.tasks) == 0 {
 				ui.Text("请先在队列中添加任务").Style(muted)
 			}
 			for _, t := range d.tasks {
-				ui.Checkbox(t.selected, t.label).Disabled(a.busy).Style(s.NoShrink(true))
+				ui.Checkbox(t.selected, t.label).Disabled(a.busy).Style(s.NoShrink(true), s.MinWidth(0)).Tooltip(t.label)
 			}
 		})
 		ui.Text("未启用的任务不会执行。之后添加的任务需在这里单独勾选。").Style(muted)
@@ -224,6 +310,28 @@ func (a *desktop) timerDialog(d *timerDialog, panel ui.Element) {
 			d.problem.Set(a.status.Peek().text)
 		}
 	})
+}
+
+func timerClock(input string) string {
+	text := strings.ReplaceAll(strings.TrimSpace(input), "：", ":")
+	if (len(text) == 3 || len(text) == 4) && !strings.Contains(text, ":") {
+		text = text[:len(text)-2] + ":" + text[len(text)-2:]
+	}
+	if clock, err := time.Parse("15:04", text); err == nil {
+		return clock.Format("15:04")
+	}
+	return text
+}
+
+func dayPresets(days *ui.Signal[[7]bool], disabled func() bool) {
+	for _, set := range [][7]bool{
+		{true, true, true, true, true},
+		{false, false, false, false, false, true, true},
+		{true, true, true, true, true, true, true},
+	} {
+		ui.Button(daySummary(set)).Style(chip).Checked(func() bool { return days.Get() == set }).
+			Disabled(disabled).OnClick(func() { days.Set(set) })
+	}
 }
 
 func (d *timerDialog) apply(s *model.Settings) error {
@@ -245,7 +353,7 @@ func (d *timerDialog) apply(s *model.Settings) error {
 	if d.new || d.enabled.Peek() != d.original.Enabled {
 		t.Enabled = d.enabled.Peek()
 	}
-	t.Time, t.Days, t.Once = strings.TrimSpace(d.clock.Peek()), d.days.Peek(), d.once.Peek()
+	t.Time, t.Days, t.Once = timerClock(d.clock.Peek()), d.days.Peek(), d.once.Peek()
 	t.TaskIDs = nil
 	if d.custom.Peek() {
 		ids := []string{}
