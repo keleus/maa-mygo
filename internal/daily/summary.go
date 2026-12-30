@@ -407,13 +407,13 @@ func Summary(home, profileID, client string, now time.Time, days int) ([]string,
 			fmt.Sprintf("实际 %d 场（%d 次结算）", r.total.Times, r.total.Rounds),
 			fmt.Sprintf("理智 %d", r.total.Sanity),
 		}
-		if sup := formatSupplies(r.total); sup != "" {
+		if sup := FormatSupplies(r.total); sup != "" {
 			parts = append(parts, sup)
 		}
 		if st := formatStages(r.stages); st != "" {
 			parts = append(parts, "关卡 "+st)
 		}
-		if dr := formatDrops(r.total.Drops, 5); dr != "" {
+		if dr := FormatCounts(r.total.Drops, 5); dr != "" {
 			parts = append(parts, "掉落 "+dr)
 		}
 		if r.total.Open > 0 {
@@ -421,7 +421,7 @@ func Summary(home, profileID, client string, now time.Time, days int) ([]string,
 		}
 		lines = append(lines, strings.Join(parts, " · "))
 	}
-	if dr := formatDrops(overall.Drops, 10); dr != "" {
+	if dr := FormatCounts(overall.Drops, 10); dr != "" {
 		lines = append(lines, "累计掉落 · "+dr)
 	}
 	lines = append(lines, warnings...)
@@ -433,11 +433,11 @@ func formatTotalsSummary(t Totals) string {
 		fmt.Sprintf("实际 %d 场（%d 次结算）", t.Times, t.Rounds),
 		fmt.Sprintf("消耗理智 %d", t.Sanity),
 	}
-	if sup := formatSupplies(t); sup != "" {
+	if sup := FormatSupplies(t); sup != "" {
 		parts = append(parts, sup)
 	}
 	if avg, ok := t.Average(); ok {
-		parts = append(parts, "均耗时 "+formatDuration(avg))
+		parts = append(parts, "均耗时 "+FormatDuration(avg))
 	}
 	if t.Open > 0 {
 		parts = append(parts, fmt.Sprintf("进行中 %d", t.Open))
@@ -445,7 +445,8 @@ func formatTotalsSummary(t Totals) string {
 	return strings.Join(parts, " · ")
 }
 
-func formatSupplies(t Totals) string {
+// FormatSupplies describes only supplies actually used.
+func FormatSupplies(t Totals) string {
 	var parts []string
 	if med := t.Medicine + t.Expiring; med > 0 {
 		if t.Expiring > 0 {
@@ -460,7 +461,8 @@ func formatSupplies(t Totals) string {
 	return strings.Join(parts, "，")
 }
 
-func formatDuration(sec uint64) string {
+// FormatDuration formats elapsed time to the two largest units.
+func FormatDuration(sec uint64) string {
 	if sec >= 3600 {
 		return fmt.Sprintf("%d 小时 %d 分", sec/3600, sec%3600/60)
 	}
@@ -495,7 +497,8 @@ func formatStages(stages map[string]uint64) string {
 	return strings.Join(parts, "、")
 }
 
-func formatDrops(drops map[string]uint64, limit int) string {
+// FormatCounts lists positive counts by descending quantity, breaking ties by label.
+func FormatCounts(drops map[string]uint64, limit int) string {
 	if len(drops) == 0 {
 		return ""
 	}

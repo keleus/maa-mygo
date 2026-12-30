@@ -1,5 +1,5 @@
 // Package push sends external completion notices to Bark and Webhook endpoints.
-// Only a short, locally constructed summary leaves the Mac. Worker output can
+// Only a short, locally constructed summary leaves the Mac. Worker logs can
 // contain device addresses, paths and IDs.
 package push
 
@@ -317,15 +317,22 @@ func (d Delivery) GoString() string {
 
 // Prepare validates the target and builds a short summary payload for event.
 func (c Channel) Prepare(target, profile, event string) (*Delivery, error) {
+	return c.prepare(target, profile, Notice{event: event})
+}
+
+func (c Channel) prepare(target, profile string, notice Notice) (*Delivery, error) {
 	u, err := c.normalizeURL(target)
 	if err != nil {
 		return nil, err
 	}
-	status, summary, err := eventSummary(event)
+	status, summary, err := eventSummary(notice.event)
 	if err != nil {
 		return nil, err
 	}
-	body := fmt.Sprintf("%s · %s", profile, summary)
+	body := notice.body
+	if body == "" {
+		body = fmt.Sprintf("%s · %s", profile, summary)
+	}
 	var payload map[string]any
 	switch c {
 	case Bark:
@@ -502,6 +509,10 @@ func Dispatch(ctx context.Context, run model.Profile, current *model.Settings, e
 }
 
 func (c *Client) Dispatch(ctx context.Context, run model.Profile, current *model.Settings, event string, log func(string)) (sent, failed int) {
+	return c.dispatch(ctx, run, current, Notice{event: event}, log)
+}
+
+func (c *Client) dispatch(ctx context.Context, run model.Profile, current *model.Settings, notice Notice, log func(string)) (sent, failed int) {
 	if current == nil || run.ID == "" {
 		return
 	}
@@ -541,7 +552,7 @@ func (c *Client) Dispatch(ctx context.Context, run model.Profile, current *model
 			slots <- struct{}{}
 			wg.Go(func() {
 				defer func() { <-slots }()
-				delivery, err := ch.Prepare(d.Target, run.Name, event)
+				delivery, err := ch.prepare(d.Target, run.Name, notice)
 				if err == nil {
 					err = c.Send(ctx, delivery)
 				}

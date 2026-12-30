@@ -243,6 +243,7 @@ type queueRun struct {
 	log          func(string)
 	batches      int
 	missingEntry bool
+	recruitLevel int
 	device       bool
 	lastDevice   string
 	layers       []string
@@ -255,6 +256,11 @@ func (q *queueRun) observe(extra observer) observer {
 	return func(e maacore.Event) error {
 		if e.Code == 20003 && e.Data["taskchain"] == "Fight" && e.Data["what"] == "AnnihilationEntryNotFound" {
 			q.missingEntry = true
+		}
+		if e.Code == 20003 && e.Data["taskchain"] == "Recruit" && e.Data["what"] == "RecruitResult" {
+			if level := intParam(eventDetails(e)["level"]); level >= 1 && level <= 6 {
+				q.recruitLevel = max(q.recruitLevel, level)
+			}
 		}
 		if err := q.daily.Observe(e); err != nil && q.log != nil {
 			q.log("作战日报保存失败 · " + err.Error())
@@ -537,6 +543,12 @@ func (q *queueRun) runInfrast(source model.Task) error {
 		return err
 	}
 	tasks[len(tasks)-1] = cycle.Task
+	if intParam(source.Params["mode"]) == 10000 {
+		number := intParam(cycle.Task.Params["plan_index"]) + 1
+		if q.progress != nil {
+			q.progress(worker.Progress{ID: source.ID, State: model.Running, ShiftNumber: number})
+		}
+	}
 	rooms := 0
 	observe := func(e maacore.Event) error {
 		rooms = max(rooms, dormRooms(e))
@@ -630,6 +642,7 @@ func (q *queueRun) finish() error {
 type Events struct {
 	Rest      func(rest.Plan) error
 	Progress  func(worker.Progress)
+	Session   func(daily.Session)
 	positions map[string]int // queue positions before day and interval filtering
 }
 
@@ -657,6 +670,7 @@ func (e *Events) filtered(before, after []model.Task) {
 
 func executePrepared(ctx context.Context, home string, layers []string, p model.Profile, mode string, v plan.Verification, c controller, now time.Time, log func(string), events Events) (err error) {
 	collector := daily.NewCollector(home, p)
+	collector.OnSession = events.Session
 	q := &queueRun{ctx: ctx, home: home, profile: p, mode: mode, core: c, groups: groupTasks(v), results: newResults(home, p), daily: collector, log: log, layers: layers, emitRest: events.Rest, progress: events.Progress, now: now}
 	defer func() {
 		if closeErr := collector.Close(); closeErr != nil && log != nil {
@@ -676,6 +690,7 @@ func executePrepared(ctx context.Context, home string, layers []string, p model.
 		}
 		position = cmp.Or(events.positions[source.ID], position+1)
 		q.missingEntry = false
+		q.recruitLevel = 0
 		events.update(source.ID, model.Running)
 		spec, _ := catalog.Lookup(source.Kind)
 		label := fmt.Sprintf("[%d/%d] %s", position, total, cmp.Or(source.Name, spec.Title, source.Kind))
@@ -684,18 +699,21 @@ func executePrepared(ctx context.Context, home string, layers []string, p model.
 		}
 		started, before := time.Now(), q.batches
 		err := q.runEntry(source, now)
-		state, result := model.Completed, "结束"
+		update := worker.Progress{ID: source.ID, State: model.Completed, RecruitLevel: q.recruitLevel}
+		result := "结束"
 		switch {
 		case errors.Is(err, context.Canceled):
-			state, result = model.Stopped, "已停止"
+			update.State, result = model.Stopped, "已停止"
 		case errors.Is(err, context.DeadlineExceeded):
-			state, result = model.Failed, "超时"
+			update.State, update.TimedOut, result = model.Failed, true, "超时"
 		case errors.Is(err, worker.ErrSkipped), err == nil && (q.batches == before || source.Kind == "Fight" && q.missingEntry):
-			state, result = model.Skipped, "已跳过"
+			update.State, result = model.Skipped, "已跳过"
 		case err != nil:
-			state, result = model.Failed, "失败"
+			update.State, result = model.Failed, "失败"
 		}
-		events.update(source.ID, state)
+		if events.Progress != nil {
+			events.Progress(update)
+		}
 		if log != nil {
 			log(label + " · " + result + " · 耗时 " + time.Since(started).Round(time.Millisecond).String())
 		}

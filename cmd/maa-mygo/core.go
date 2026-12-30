@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/keleus/maa-mygo/internal/control"
+	"github.com/keleus/maa-mygo/internal/daily"
 	"github.com/keleus/maa-mygo/internal/device"
 	"github.com/keleus/maa-mygo/internal/execution"
 	"github.com/keleus/maa-mygo/internal/maacore"
@@ -44,10 +45,16 @@ func serve(home string) error {
 		if req.Mode == execution.Rest {
 			return execution.Revisit(ctx, home, req.Runtime, req.Profile, req.Rooms, req.Before, logLine, emit)
 		}
-		events := execution.Events{Rest: emit, Progress: func(update worker.Progress) {
-			data, _ := json.Marshal(update)
-			fmt.Fprintln(os.Stdout, worker.ProgressPrefix+string(data))
-		}}
+		events := execution.Events{
+			Rest: emit,
+			Progress: func(update worker.Progress) {
+				data, _ := json.Marshal(update)
+				fmt.Fprintln(os.Stdout, worker.ProgressPrefix+string(data))
+			},
+		}
+		if req.Sessions {
+			events.Session = func(session daily.Session) { worker.WriteSession(os.Stdout, session) }
+		}
 		return execution.ExecuteWithEvents(ctx, home, req.Runtime, req.Profile, req.Mode, logLine, events)
 	}, os.Exit)
 }

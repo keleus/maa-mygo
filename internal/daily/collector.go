@@ -17,6 +17,10 @@ import (
 // Collector observes MaaCore Fight chain callbacks and persists combat history
 // to the profile's DailyReport directory.
 type Collector struct {
+	// OnSession receives each nonempty session once, after the last settlement
+	// or a stage/day change. Set it before Observe and do not reenter the collector.
+	OnSession func(Session)
+
 	mu        sync.Mutex
 	home      string
 	profileID string
@@ -27,6 +31,7 @@ type Collector struct {
 }
 
 type activeChain struct {
+	onSession   func(Session)
 	home        string
 	profileID   string
 	client      string
@@ -102,6 +107,7 @@ func (c *Collector) Observe(e maacore.Event) error {
 	case 10001:
 		if _, exists := c.active[taskID]; !exists {
 			c.active[taskID] = &activeChain{
+				onSession: c.OnSession,
 				home:      c.home,
 				profileID: c.profileID,
 				client:    c.client,
@@ -207,8 +213,15 @@ func (a *activeChain) save() error {
 
 func (a *activeChain) finish(now time.Time) error {
 	a.collectSupplies()
+	return a.endSession(now)
+}
+
+func (a *activeChain) endSession(now time.Time) error {
 	end := now.UTC().Round(0)
 	a.session.EndTime = &end
+	if a.onSession != nil && !a.session.Empty() {
+		a.onSession(a.session.clone())
+	}
 	return a.save()
 }
 
@@ -240,10 +253,8 @@ func (a *activeChain) settle(data map[string]any, now time.Time) error {
 		if !changed {
 			next.Stage = a.session.Stage
 		}
-		end := round.start
-		a.session.EndTime = &end
 		// Medicine and stones consumed before this settlement belong to the new stage/day.
-		prevErr = a.save()
+		prevErr = a.endSession(round.start)
 		a.index = -1
 		a.session = next
 	}

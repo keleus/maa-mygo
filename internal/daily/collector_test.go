@@ -157,6 +157,8 @@ func TestCollectorSkipsEmptyChainsOtherChainsAndFlushesOnClose(t *testing.T) {
 	p := model.BlankProfile("作战")
 	now := time.Date(2026, 12, 1, 3, 0, 0, 0, time.UTC)
 	c := NewCollectorWithClock(home, p, func() time.Time { return now })
+	var published []Session
+	c.OnSession = func(s Session) { published = append(published, s) }
 
 	if err := c.Observe(fightEvent(1, 10001, "", nil)); err != nil {
 		t.Fatal(err)
@@ -195,6 +197,9 @@ func TestCollectorSkipsEmptyChainsOtherChainsAndFlushesOnClose(t *testing.T) {
 	if err := c.Close(); err != nil {
 		t.Fatalf("second Close failed: %v", err)
 	}
+	if len(published) != 1 || published[0].MedicinesUsed != 2 || published[0].EndTime == nil {
+		t.Fatalf("expected just one finalized refill: %+v", published)
+	}
 
 	b := loadGameDayReport(t, home, p, now)
 	if b.Total.Medicine != 2 || b.Total.Times != 0 || b.Total.Sanity != 0 || b.Total.Open != 0 {
@@ -222,6 +227,8 @@ func TestCollectorRolloverAcross04ServerReset(t *testing.T) {
 			reset := time.Date(2026, 12, 1, sv.resetHour, 0, 0, 0, time.UTC)
 			now := reset
 			c := NewCollectorWithClock(home, p, func() time.Time { return now })
+			var published []Session
+			c.OnSession = func(s Session) { published = append(published, s) }
 
 			step := func(offsetSec int, code int32, what string, details map[string]any) {
 				t.Helper()
@@ -238,6 +245,10 @@ func TestCollectorRolloverAcross04ServerReset(t *testing.T) {
 			step(60, 20003, "StageDrops", stageDetails("1-7", 6))
 			step(90, 20003, "StageDrops", stageDetails("1-7", 8))
 			step(91, 10002, "", nil)
+			if len(published) != 2 || published[0].Drops["30012"] != 3 || published[1].Drops["30012"] != 5 ||
+				published[0].Times != 2 || published[1].Times != 3 {
+				t.Fatalf("expected each finalized session once: %+v", published)
+			}
 
 			yesterday := loadGameDayReport(t, home, p, reset.Add(-time.Minute))
 			today := loadGameDayReport(t, home, p, reset)

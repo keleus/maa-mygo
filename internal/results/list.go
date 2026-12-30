@@ -43,7 +43,7 @@ func List(home, profileID string, layers []string) ([]Result, error) {
 			return itemNames, nil
 		}
 		var loadErr error
-		itemNames, loadErr = loadItemIndex(layers)
+		itemNames, loadErr = LoadItemIndex(layers)
 		if loadErr != nil {
 			return nil, loadErr
 		}

@@ -69,7 +69,8 @@ func (a *desktop) preferences(doc *document, q *queue) {
 		section("通知与推送")
 		a.flag(f.flag["notify"], "发送本地通知")
 		a.action("申请通知权限", "request-notifications")
-		ui.Text("每台 Bark 设备填写一个密钥或推送链接。队列结束后分别发送，相同地址只发一次。").Style(muted)
+		ui.Text("完整队列结束后发送用时、任务进度和本次作战收获。失败时标出任务位置，不附运行日志。").Style(muted)
+		ui.Text("每台 Bark 设备填写一个密钥或推送链接，相同地址只发一次。").Style(muted)
 		ui.DynamicOnFunc(f.bark.Get, func(rows []*barkDevice) {
 			for i, row := range rows {
 				name := fmt.Sprintf("Bark 设备 %d", i+1)

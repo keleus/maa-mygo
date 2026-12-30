@@ -265,20 +265,16 @@ func run(args []string) error {
 		if err != nil {
 			return err
 		}
+		var report *push.Run
 		if mode == "Run" {
+			report = push.Track(&runner, p, mode)
 			if err = copilot.Prepare(ctx, home, p.WithoutPush(), log); err != nil {
 				return err
 			}
 		}
 		err = runner.Execute(ctx, state.Active, p.WithoutPush(), mode, log)
-		if mode == "Run" && !store.TestMode() && !errors.Is(err, worker.ErrSkipped) {
-			event := push.EventSuccess
-			if errors.Is(err, context.Canceled) {
-				event = push.EventStopped
-			} else if err != nil {
-				event = push.EventFailed
-			}
-			push.Dispatch(context.Background(), p, s, event, log)
+		if report != nil && !store.TestMode() && !errors.Is(err, worker.ErrSkipped) {
+			report.Finish(err, home, state.Active).Dispatch(context.Background(), p, s, log)
 		}
 		return err
 	}

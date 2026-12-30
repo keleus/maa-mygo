@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/keleus/maa-mygo/internal/daily"
 	"github.com/keleus/maa-mygo/internal/model"
 	"github.com/keleus/maa-mygo/internal/rest"
 	"github.com/keleus/maa-mygo/internal/store"
@@ -57,12 +58,20 @@ func child(mode string) int {
 		fmt.Fprintln(os.Stdout, "@maa received")
 		switch mode {
 		case "progress":
+			if !req.Sessions {
+				return errors.New("combat events not requested")
+			}
 			id := req.Profile.Tasks[0].ID
 			for _, progress := range []Progress{{ID: id, State: model.Running}, {ID: id, State: model.Running, CopilotRow: 3}, {ID: id, State: model.Completed}} {
 				data, _ := json.Marshal(progress)
 				fmt.Fprintln(os.Stdout, ProgressPrefix+string(data))
 			}
 			fmt.Fprintln(os.Stdout, ProgressPrefix+"invalid")
+			end := time.Now().UTC()
+			WriteSession(os.Stdout, daily.Session{Stage: "1-7", EndTime: &end, Times: 6, Drops: map[string]uint32{"30012": 8}})
+			WriteSession(os.Stdout, daily.Session{Stage: "unfinished", Times: 7})
+			WriteSession(os.Stdout, daily.Session{Stage: strings.Repeat("x", maxLogLine), EndTime: &end, Times: 1})
+			fmt.Fprintln(os.Stdout, sessionPrefix+"invalid")
 		case "cancel":
 			<-ctx.Done()
 			return ctx.Err()
@@ -322,10 +331,15 @@ func TestQueueProgressIsSeparateFromDisplayLogs(t *testing.T) {
 	t.Setenv(fixtureFlag, "progress")
 	var events []Progress
 	r.OnProgress = func(p Progress) { events = append(events, p) }
+	var sessions []daily.Session
+	r.OnSession = func(s daily.Session) { sessions = append(sessions, s) }
 	var lines []string
 	err := r.Execute(t.Context(), req.Runtime, req.Profile, "Scheduled", func(s string) { lines = append(lines, s) })
 	id := req.Profile.Tasks[0].ID
 	if err != nil || len(events) != 3 || events[0] != (Progress{ID: id, State: model.Running}) || events[1] != (Progress{ID: id, State: model.Running, CopilotRow: 3}) || events[2] != (Progress{ID: id, State: model.Completed}) || len(lines) != 1 || lines[0] != "received" {
 		t.Fatal(err, events, lines)
+	}
+	if len(sessions) != 1 || sessions[0].Stage != "1-7" || sessions[0].Times != 6 || sessions[0].Drops["30012"] != 8 {
+		t.Fatal(sessions)
 	}
 }

@@ -16,17 +16,19 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/keleus/maa-mygo/internal/daily"
 	"github.com/keleus/maa-mygo/internal/model"
 	"github.com/keleus/maa-mygo/internal/rest"
 	"github.com/keleus/maa-mygo/internal/store"
 )
 
 type Request struct {
-	Runtime store.Runtime `json:"runtime"`
-	Profile model.Profile `json:"profile"`
-	Mode    string        `json:"mode"`
-	Rooms   int           `json:"rooms,omitempty"`
-	Before  *time.Time    `json:"before,omitempty"`
+	Runtime  store.Runtime `json:"runtime"`
+	Profile  model.Profile `json:"profile"`
+	Mode     string        `json:"mode"`
+	Sessions bool          `json:"sessions,omitempty"`
+	Rooms    int           `json:"rooms,omitempty"`
+	Before   *time.Time    `json:"before,omitempty"`
 }
 
 const (
@@ -52,16 +54,31 @@ var modes = map[string]bool{
 }
 
 const ProgressPrefix = "@maamac:node:"
+const sessionPrefix = "@maamac:session:"
+
+// WriteSession publishes final combat totals, never individual callbacks.
+// An oversized optional summary must not invalidate an otherwise successful job.
+func WriteSession(w io.Writer, session daily.Session) {
+	if data, err := json.Marshal(session); err == nil && len(sessionPrefix)+len(data) <= maxLogLine {
+		fmt.Fprintln(w, sessionPrefix+string(data))
+	}
+}
 
 type Progress struct {
 	// One-based row in the submitted Copilot book. Zero means the whole task.
-	CopilotRow int             `json:"copilot_row,omitempty"`
-	ID         string          `json:"id"`
-	State      model.TaskState `json:"state"`
+	CopilotRow int `json:"copilot_row,omitempty"`
+	// One-based Infrast plan, after resolving the time or rotation cursor.
+	ShiftNumber int `json:"shift_number,omitempty"`
+	// Terminal updates can include observed results, never raw callback text.
+	RecruitLevel int             `json:"recruit_level,omitempty"`
+	TimedOut     bool            `json:"timed_out,omitempty"`
+	ID           string          `json:"id"`
+	State        model.TaskState `json:"state"`
 }
 
 type Runner struct {
 	OnProgress func(Progress)
+	OnSession  func(daily.Session)
 	Binary     string
 	Lock       *os.File
 	OnRest     func(rest.Plan)
@@ -83,7 +100,7 @@ func (r Runner) Execute(ctx context.Context, rt store.Runtime, p model.Profile, 
 		ctx, cancel = context.WithTimeout(ctx, 120*time.Second)
 		defer cancel()
 	}
-	req := Request{Runtime: rt, Profile: p.WithoutPush(), Mode: mode}
+	req := Request{Runtime: rt, Profile: p.WithoutPush(), Mode: mode, Sessions: r.OnSession != nil}
 	cmd := exec.Command(r.Binary, "--worker")
 	if r.Lock == nil {
 		return errors.New("缺少实例锁")
@@ -131,6 +148,7 @@ func InheritedLock(home string) (*os.File, error) {
 // forward the app's own status lines, never arbitrary native stderr.
 type output struct {
 	progress      func(Progress)
+	session       func(daily.Session)
 	line          []byte
 	bad, ok, skip bool
 	log           func(string)
@@ -175,6 +193,11 @@ func (o *output) Write(p []byte) (int, error) {
 						o.progress(update)
 					}
 				}
+			case strings.HasPrefix(line, sessionPrefix) && o.session != nil:
+				var session daily.Session
+				if json.Unmarshal([]byte(strings.TrimPrefix(line, sessionPrefix)), &session) == nil && session.EndTime != nil && !session.Empty() {
+					o.session(session)
+				}
 			case strings.HasPrefix(line, rest.Prefix):
 				if len(o.rests) >= maxRest {
 					o.protocol = errors.New("工作进程返回的智能休息计划过多")
@@ -214,7 +237,7 @@ func (r Runner) supervise(ctx context.Context, cmd *exec.Cmd, req Request, log f
 		return err
 	}
 	defer stdin.Close()
-	out := &output{log: log, progress: r.OnProgress}
+	out := &output{log: log, progress: r.OnProgress, session: r.OnSession}
 	cmd.Stdout = out
 	cmd.Stderr = io.Discard
 	cmd.WaitDelay = grace

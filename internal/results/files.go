@@ -280,9 +280,9 @@ func loadKnownChars(layers []string) (map[string]struct{}, error) {
 	return nil, nil
 }
 
-// loadItemIndex merges resource/item_index.json across layers in order
+// LoadItemIndex merges resource/item_index.json across layers in order
 // (later layers override earlier ones).
-func loadItemIndex(layers []string) (map[string]string, error) {
+func LoadItemIndex(layers []string) (map[string]string, error) {
 	var items map[string]string
 	for _, layer := range layers {
 		data, exists, err := readLayerResource(layer, "item_index.json", maxResourceBytes)

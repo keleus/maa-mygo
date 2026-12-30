@@ -30,6 +30,12 @@ func (s *service) execute(ctx context.Context, p model.Profile, mode string, vis
 	if mode == "Scheduled" {
 		p.AfterQueue = schedule.ScheduledActions(p)
 	}
+	runner := s.runner
+	runner.OnProgress = s.journal.progress
+	var report *push.Run
+	if queue {
+		report = push.Track(&runner, p, mode)
+	}
 	if queue || mode == "Run" || mode == "Verify" {
 		if err := copilot.Prepare(ctx, s.editor.home, p.WithoutPush(), log); err != nil {
 			return err
@@ -45,8 +51,6 @@ func (s *service) execute(ctx context.Context, p model.Profile, mode string, vis
 		})
 		s.mu.Unlock()
 	}
-	runner := s.runner
-	runner.OnProgress = s.journal.progress
 	var plans []rest.Plan
 	runner.OnRest = func(plan rest.Plan) { plans = append(plans, plan) }
 	release := host.PreventSleep(ctx, cfg.PreventSleep && mode != "Verify")
@@ -83,18 +87,15 @@ func (s *service) execute(ctx context.Context, p model.Profile, mode string, vis
 	if !queue || store.TestMode() {
 		return err
 	}
-	event, summary := push.EventSuccess, "执行完成"
-	if errors.Is(err, context.Canceled) {
-		event, summary = push.EventStopped, "已停止"
-	} else if err != nil {
-		event, summary = push.EventFailed, "执行失败"
-	}
-	if p.Notify && slices.ContainsFunc(current.Profiles, func(q model.Profile) bool { return q.ID == p.ID && q.Notify }) {
-		if e := host.Notify(s.ctx, p.Name+" · "+summary); e != nil {
-			log("通知失败 · " + e.Error())
+	if report != nil {
+		notice := report.Finish(err, s.editor.home, inst.Active)
+		if p.Notify && slices.ContainsFunc(current.Profiles, func(q model.Profile) bool { return q.ID == p.ID && q.Notify }) {
+			if e := host.Notify(s.ctx, notice.Body()); e != nil {
+				log("通知失败 · " + e.Error())
+			}
 		}
+		notice.Dispatch(s.ctx, p, current, log)
 	}
-	push.Dispatch(s.ctx, p, current, event, log)
 	return s.finishActions(ctx, p, mode, err, log)
 }
 

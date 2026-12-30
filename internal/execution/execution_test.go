@@ -243,6 +243,19 @@ func TestRunLimitDistinguishesProfileDeadlineFromParentCancellation(t *testing.T
 	}
 }
 
+func TestQueueReportsTimeoutAsStructuredFailure(t *testing.T) {
+	p := executionProfile("Fight")
+	c := &fakeCore{hang: true}
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	var last worker.Progress
+	err := executePrepared(ctx, t.TempDir(), nil, p, Queue, plan.Verification{Tasks: p.Tasks}, c, time.Now(), nil,
+		Events{Progress: func(u worker.Progress) { last = u }})
+	if !errors.Is(err, context.DeadlineExceeded) || last.State != model.Failed || !last.TimedOut {
+		t.Fatalf("timeout got %v, %+v", err, last)
+	}
+}
+
 func newQueueForTest(t *testing.T, home string, p model.Profile, mode string, core *fakeCore, groups map[string][]model.Task) *queueRun {
 	t.Helper()
 	return &queueRun{
@@ -464,6 +477,50 @@ func TestQueueProgressKeepsCompositeEntryAndReportsSkippedTasks(t *testing.T) {
 	}
 	if err == nil || len(core.all) != 3 || !slices.Equal(updates, want) {
 		t.Fatal(err, updates)
+	}
+}
+
+func TestQueuePublishesOnlyFinalCombatAndBestRecruitmentLevel(t *testing.T) {
+	p := executionProfile("Fight")
+	p.Tasks = append(p.Tasks, model.NewTask("Recruit"), model.NewTask("Award"))
+	core := &fakeCore{failKind: "Award", extra: func(a appended) []maacore.Event {
+		event := func(what string, details map[string]any) maacore.Event {
+			return maacore.Event{Code: 20003, Data: map[string]any{
+				"taskid": json.Number(strconv.Itoa(int(a.id))), "taskchain": a.kind, "what": what, "details": details,
+			}}
+		}
+		switch a.kind {
+		case "Fight":
+			drop := func(qty int) maacore.Event {
+				return event("StageDrops", map[string]any{
+					"stage": map[string]any{"stageCode": "1-7"},
+					"stats": []any{map[string]any{"itemId": "30012", "quantity": qty}},
+				})
+			}
+			return []maacore.Event{event("FightTimes", map[string]any{"series": 3, "sanity_cost": 18}), drop(4), drop(6)}
+		case "Recruit":
+			return []maacore.Event{
+				event("RecruitResult", map[string]any{"level": json.Number("5"), "tags": []any{"private"}}),
+				event("RecruitResult", map[string]any{"level": json.Number("4")}),
+				event("RecruitResult", map[string]any{"level": json.Number("99")}),
+			}
+		default:
+			return []maacore.Event{event("RecruitResult", map[string]any{"level": json.Number("6")})}
+		}
+	}}
+	var sessions []daily.Session
+	var updates []worker.Progress
+	err := executePrepared(t.Context(), t.TempDir(), nil, p, Scheduled, plan.Verification{Tasks: p.Tasks}, core, time.Now(), nil, Events{
+		Session:  func(s daily.Session) { sessions = append(sessions, s) },
+		Progress: func(p worker.Progress) { updates = append(updates, p) },
+	})
+	if err == nil || len(sessions) != 1 || sessions[0].EndTime == nil || sessions[0].Times != 4 ||
+		sessions[0].Sanity != 18 || sessions[0].Drops["30012"] != 6 {
+		t.Fatalf("settlements lost or counted twice on failure: %+v, %v", sessions, err)
+	}
+	if len(updates) != 6 || updates[3] != (worker.Progress{ID: p.Tasks[1].ID, State: model.Completed, RecruitLevel: 5}) ||
+		updates[5] != (worker.Progress{ID: p.Tasks[2].ID, State: model.Failed}) {
+		t.Fatalf("incorrect recruitment progress: %+v", updates)
 	}
 }
 
