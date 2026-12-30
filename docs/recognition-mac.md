@@ -162,7 +162,23 @@ uv run --python 3.13 scripts/verify-coreml.py --local "$ARTIFACT_DIR" --sha256 "
 
 只对信任的来源执行验包。使用本地文件时，应独立核对运行库 ZIP 的摘要。`--samples` 下载 7 张带摘要的公开图，再验证 10 个基建和战斗任务判断、3 个技能选格决策、Core ML 技能命中与宿舍两行和三行时钟。`--webgpu` 额外启用 WebGPU 文字路径。
 
-`--stress` 包含 `--samples`，使用全部 35 张公开图生成扰动样本。在同一压缩包的两个独立进程里分别关闭、启用 Core ML，对比技能和方向分类结果、血条框配对及回退次数。发布包始终保留边界复核。本机 M4 对稳定版 v6.23.5 和 Alpha 19806 的本地打包结果复测时，10,947 次技能分类、440 次朝向判断与对应 ONNX 路径相同，319 帧的 964 个血条框全部配对，最低 IoU 为 0.874。技能复核 89 次，血条复核 1 帧。
+`--stress` 包含 `--samples`，使用全部 35 张公开图生成扰动样本。在同一压缩包的两个独立进程里分别关闭、启用 Core ML，对比技能和方向分类结果、血条框配对及回退次数。发布包始终保留边界复核。
+
+### 首次公开发布验收
+
+2026-12-30 从 [main 构建](https://github.com/keleus/maa-core-delta/actions/runs/52673156639)的三个预发布页面重新下载 ZIP 和清单。三份包均通过 Go 更新器解压、签名校验、模拟设备、公招、宿舍和 13 项基建及战斗判断。公测版和 Alpha 使用各自附带的六区服测试图。稳定版未附带这些图片，另用官方公测包的 5 张 PNG 和预期文本补测，保留稳定版自身资源及模型，官服、B 服、繁中、英语、日语、韩语共命中 42/42 行。
+
+| 公开加速包 | 10,947 次技能分类，ONNX | 开启 Core ML 和临界复核 |
+| --- | ---: | ---: |
+| [稳定版 v6.23.5](https://github.com/keleus/maa-core-delta/releases/tag/coreml-r1-v6.23.5) | 6.41 秒 | 3.03 秒 |
+| [公测版 v6.24.0-beta.1](https://github.com/keleus/maa-core-delta/releases/tag/coreml-r1-v6.24.0-beta.1) | 6.28 秒 | 3.03 秒 |
+| [Alpha 19806](https://github.com/keleus/maa-core-delta/releases/tag/coreml-r1-alpha-19806-18060138559) | 6.31 秒 | 3.04 秒 |
+
+本机 M4 上，三份公开包的技能分类和 440 次朝向判断各自与 ONNX 一致。每轮均有 89 次技能复核、1 帧血条复核，319 帧的 964 个框全部配对，最低 IoU 为 0.874。表内累计耗时包括首次分类，不含截图、图块准备和任务执行。
+
+三份包的原始 ONNX 权重摘要相同。稳定版复用了 Alpha 的血条模型，公测版独立编译的 `weight.bin` 和 `model.mil` 摘要不同。按名称逐一核对后，127 份张量的形状和内容均相同，存储偏移量发生变化。去掉偏移量并按名称整理常量后，545 条常量声明一致，计算指令及顺序也一致。每个包仍严格校验自己的编译文件摘要。
+
+重跑原有定时镜像后，[稳定版和公测版检查](https://github.com/keleus/maa-core-delta/actions/runs/52676579942)与 [Alpha 检查](https://github.com/keleus/maa-core-delta/actions/runs/52674730422)均自动触发，确认已发布的版本后跳过 Mac 构建。原镜像的 10 个附件 ID、大小和 SHA-256 保持一致，`latest` 仍指向官方稳定版。GitHub 的 Mac 构建机供给会影响出包时间，本次遇到排队取消后单独重试了失败任务。
 
 ## 复测
 
