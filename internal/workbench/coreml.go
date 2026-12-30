@@ -14,6 +14,10 @@ import (
 func (s *service) startCompile(automatic bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.startCompileLocked(automatic)
+}
+
+func (s *service) startCompileLocked(automatic bool) error {
 	if s.closing || s.status.Restart {
 		return context.Canceled
 	}
@@ -26,7 +30,9 @@ func (s *service) startCompile(automatic bool) error {
 	ctx, cancel := context.WithCancel(s.ctx)
 	op := &operation{name: "build-coreml", started: time.Now(), ctx: ctx, cancel: cancel, done: make(chan struct{})}
 	s.build = op
+	s.initialCompileTried = true
 	s.status.Compiling = true
+	s.status.CanAutoInstall = false
 	s.status.CompileMessage, s.status.CompileResult = "正在准备后台编译…", ""
 	s.wg.Add(1)
 	go s.compile(op)

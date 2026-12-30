@@ -2,6 +2,7 @@ package update
 
 import (
 	"archive/zip"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/keleus/maa-mygo/assets"
+	"github.com/keleus/maa-mygo/internal/ghrelease"
 	"github.com/keleus/maa-mygo/internal/store"
 )
 
@@ -130,7 +132,7 @@ func compatibilityTag(rt store.Runtime) string {
 	return rt.Core
 }
 
-func (u *updater) resolveCandidate() (candidate, error) {
+func (u *updater) resolveCandidate(current store.Runtime) (candidate, error) {
 	switch u.channel {
 	case "stable":
 		release, err := u.stableRelease()
@@ -151,12 +153,13 @@ func (u *updater) resolveCandidate() (candidate, error) {
 		}
 		return candidate{release: &release}, nil
 	case "alpha":
-		b, err := u.latestBuild()
+		b, err := u.latestBuild(current)
 		if err != nil {
 			var unavailable *githubUnavailable
 			if !errors.As(err, &unavailable) {
 				return candidate{}, err
 			}
+			u.log("内测构建查询失败 · " + err.Error())
 			b, err = u.backupBuild()
 			if err != nil {
 				return candidate{}, unavailable
@@ -168,13 +171,71 @@ func (u *updater) resolveCandidate() (candidate, error) {
 	}
 }
 
-func (u *updater) stableRelease() (githubRelease, error) {
+// Stable follows the official latest redirect. Beta gets its exact tag
+// from MAA's feed. Both use GitHub's own asset list, never a CDN's digest.
+func (u *updater) releasePage(tag string) (githubRelease, error) {
+	ctx, cancel := context.WithTimeout(u.ctx, 15*time.Second)
+	defer cancel()
+	src := ghrelease.Source{Base: u.cfg.releaseBase, Repo: upstreamRepository, Client: u.httpClient()}
+	if tag == "" {
+		var err error
+		tag, _, err = src.Latest(ctx)
+		if err != nil {
+			return githubRelease{}, err
+		}
+	}
+	v, err := parseVersion(tag)
+	if err != nil {
+		return githubRelease{}, err
+	}
+	name := "MAA-" + tag + "-macos-runtime-universal.zip"
+	digest, err := src.AssetDigest(ctx, tag, name)
+	if err != nil {
+		return githubRelease{}, err
+	}
+	size, err := src.Size(ctx, tag, name)
+	if err != nil {
+		return githubRelease{}, err
+	}
+	base := src.Base + "/" + src.Repo + "/releases/"
+	return githubRelease{TagName: tag, HTMLURL: base + "tag/" + tag, Prerelease: len(v.pre) > 0,
+		Assets: []githubAsset{{Name: name, Size: size, Digest: digest, BrowserDownloadURL: base + "download/" + tag + "/" + name}}}, nil
+}
+
+func (u *updater) releaseMetadata(tag string) (githubRelease, error) {
+	endpoint := "latest"
+	if tag != "" {
+		endpoint = "tags/" + tag
+	}
+	raw := u.cfg.githubAPI + "/repos/" + upstreamRepository + "/releases/" + endpoint
 	var release githubRelease
-	err := u.getJSON(u.cfg.githubAPI+"/repos/"+upstreamRepository+"/releases/latest", maxMetadata, true, &release)
+	data, cliErr := ghrelease.Metadata(u.ctx, raw, maxMetadata)
+	if data != nil {
+		err := decodeMetadata(data, &release)
+		return release, err
+	}
+	var limit *ghrelease.LimitError
+	if cliErr != nil && !errors.As(cliErr, &limit) {
+		return release, cliErr
+	}
+	page, err := u.releasePage(tag)
+	if err == nil {
+		return page, nil
+	}
+	if cliErr != nil || errors.As(err, &limit) {
+		return release, errors.Join(cliErr, err)
+	}
+	// The CLI was already tried. Use anonymous HTTP only if the page failed.
+	err = u.getJSON(raw, maxMetadata, false, &release)
+	return release, err
+}
+
+func (u *updater) stableRelease() (githubRelease, error) {
+	release, err := u.releaseMetadata("")
 	if err == nil {
 		return release, nil
 	}
-	if contextError(u.ctx) != nil {
+	if u.ctx.Err() != nil {
 		return githubRelease{}, contextError(u.ctx)
 	}
 	return u.mirroredRelease("stable")
@@ -185,16 +246,12 @@ func (u *updater) betaRelease() (githubRelease, error) {
 	if err != nil {
 		return githubRelease{}, fmt.Errorf("无法获取官网公测版本: %w", err)
 	}
-	var release githubRelease
-	err = u.getJSON(u.cfg.githubAPI+"/repos/"+upstreamRepository+"/releases/tags/"+tag, maxMetadata, true, &release)
+	release, err := u.releaseMetadata(tag)
 	if err != nil {
-		if contextError(u.ctx) != nil {
+		if u.ctx.Err() != nil {
 			return githubRelease{}, contextError(u.ctx)
 		}
-		release, err = u.releaseFromMirror(info, tag)
-		if err != nil {
-			return githubRelease{}, err
-		}
+		return u.releaseFromMirror(info, tag)
 	}
 	if release.TagName != tag {
 		return githubRelease{}, errors.New("GitHub 的版本与官网公测清单不一致")
@@ -363,7 +420,7 @@ func isHex(value string) bool {
 	return value != ""
 }
 
-func (u *updater) latestBuild() (build, error) {
+func (u *updater) latestBuild(current store.Runtime) (build, error) {
 	base := u.cfg.githubAPI + "/repos/" + upstreamRepository + "/actions"
 	var runs workflowRuns
 	query := base + "/workflows/ci.yml/runs?branch=" + alphaBranch + "&event=push&status=success&per_page=5"
@@ -378,6 +435,10 @@ func (u *updater) latestBuild() (build, error) {
 	}
 	if selected == nil {
 		return build{}, errors.New("未找到符合条件的官方 macOS 内测构建")
+	}
+	// No asset will be fetched when the installed runtime is already current.
+	if current.CIRun != nil && *current.CIRun >= selected.RunNumber && u.coreReady(current) {
+		return build{number: selected.RunNumber, commit: selected.HeadSHA}, nil
 	}
 	var artifacts artifactsResponse
 	if err := u.getJSON(fmt.Sprintf("%s/runs/%d/artifacts", base, selected.ID), maxMetadata, true, &artifacts); err != nil {

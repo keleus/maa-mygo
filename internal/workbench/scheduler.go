@@ -165,6 +165,7 @@ func (s *service) tick(now time.Time) (deadline time.Time) {
 	s.catalog.expire(now)
 	s.journal.expire(now)
 	s.mu.Lock()
+	completed := s.status.Completed
 	skip := s.closing || s.status.Restart || s.active != nil && s.active.name == "install-client"
 	s.mu.Unlock()
 	if skip {
@@ -175,15 +176,24 @@ func (s *service) tick(now time.Time) (deadline time.Time) {
 		earlier(now.Add(5 * time.Second))
 	}
 	var layers []string
-	if cfg.Onboarding == "complete" && (cfg.AutoCore || cfg.AutoResource) ||
+	var firstBuild bool
+	if cfg.Onboarding == "complete" && (cfg.AutoCore || cfg.AutoResource || cfg.AutoCoreML) ||
 		slices.ContainsFunc(jobs, func(p model.Profile) bool { return p.ScheduledStart == "interrupt" }) {
-		_, layers = activeResources(s.editor.home)
+		if state, err := store.ReadInstallation(s.editor.home); err == nil {
+			layers, err = state.Active.Layers(s.editor.home)
+			firstBuild = err == nil && cfg.Onboarding == "complete" && cfg.AutoCoreML &&
+				state.Active.CIRun != nil && !state.HasBuiltCoreML() &&
+				(!cfg.AutoCore || cfg.CoreChannel == "alpha")
+		}
 	}
 	s.enqueue(jobs, layers, now)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closing || s.status.Restart {
 		return
+	}
+	if !cfg.AutoCoreML {
+		s.initialCompileTried = false
 	}
 	prevNext, prevAuto := s.status.Next, s.status.CanAutoInstall
 	defer func() {
@@ -231,6 +241,14 @@ func (s *service) tick(now time.Time) (deadline time.Time) {
 			return
 		}
 		name = "rest"
+	case firstBuild && !s.initialCompileTried && s.build == nil && completed == s.status.Completed &&
+		(name == "" || name == "auto-client"):
+		// Wait for pending runtime updates, but never require them to succeed.
+		// A completion during the manifest read already scheduled a fresh tick.
+		_ = s.startCompileLocked(true)
+		if name == "" {
+			return
+		}
 	case name == "" && auto && s.prepared == nil && s.release.Downloadable() && !s.editing:
 		name = "download-client"
 	case name == "":

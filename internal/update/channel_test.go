@@ -51,7 +51,7 @@ func TestBetaResolutionBindsOfficialFeedTagAndReleaseAsset(t *testing.T) {
 	cfg.allowHTTP = true
 	cfg.client = server.Client()
 	u := updater{ctx: context.Background(), home: t.TempDir(), channel: "beta", cfg: cfg, log: func(string) {}}
-	candidate, err := u.resolveCandidate()
+	candidate, err := u.resolveCandidate(store.Runtime{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,7 +113,7 @@ func TestAlphaResolutionAndArtifactExtractionRequireTrustedWorkflow(t *testing.T
 	useFixtureConfig(t, server)
 	configForRun.now = func() time.Time { return time.Date(2026, 12, 29, 0, 0, 0, 0, time.UTC) }
 	u := updater{ctx: context.Background(), home: t.TempDir(), channel: "alpha", cfg: configForRun, log: func(string) {}}
-	candidate, err := u.resolveCandidate()
+	candidate, err := u.resolveCandidate(store.Runtime{})
 	if err != nil {
 		t.Fatal(err)
 	}

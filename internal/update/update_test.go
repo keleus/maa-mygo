@@ -150,6 +150,7 @@ func useFixtureConfig(t *testing.T, server *httptest.Server) {
 	configForRun.deltaBase = server.URL
 	configForRun.otaAPI = server.URL + "/api"
 	configForRun.resourceVersionURL = server.URL + "/resource-version"
+	configForRun.resourceVersionCDN = server.URL + "/resource-version-cdn"
 	configForRun.resourceArchiveURL = server.URL + "/resource.zip"
 	configForRun.resourceRelayURL = server.URL + "/resource-relay.zip"
 	configForRun.resourceTreeURL = server.URL + "/resource-tree"

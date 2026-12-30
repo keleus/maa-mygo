@@ -8,6 +8,7 @@ require (
 	github.com/ebitengine/purego v0.11.1
 	github.com/egoist/mygo v1.0.0-beta.17
 	github.com/jetbrains/go-dmg-writer v0.0.0-20260914114223-48284c0071ae
+	golang.org/x/net v0.59.0
 	golang.org/x/sys v0.50.0
 	golang.org/x/text v0.43.0
 )

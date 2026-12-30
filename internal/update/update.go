@@ -193,6 +193,10 @@ func (u *updater) run(action string) error {
 	if err := contextError(u.ctx); err != nil {
 		return err
 	}
+	// The desktop checks for a first build after pending maintenance, even
+	// when offline. A short-lived CLI invocation has no scheduler.
+	auto := u.autoCoreML && next.CIRun != nil && action != actionRollback && action != actionBuildCoreML && action != actionOfficialCore
+	first := auto && u.queueCoreML == nil && !state.HasBuiltCoreML()
 	if runtimeEqual(next, state.Active) {
 		// A same-version repair changes directory contents without changing the
 		// pointer.  It must still pass the exact probe, and a failure must swap
@@ -208,6 +212,9 @@ func (u *updater) run(action string) error {
 		}
 		u.log("运行库已是最新")
 		tx.commit()
+		if first {
+			return u.optimizeChangedWeights(store.Runtime{}, next)
+		}
 		return nil
 	}
 	u.log("正在验证核心和资源兼容性…")
@@ -217,7 +224,10 @@ func (u *updater) run(action string) error {
 	tx.commit()
 	u.cleanup(next, state.Active)
 	u.log(fmt.Sprintf("已就绪 · %s / %s", runtimeLabel(next), runtimeResourceVersion(next)))
-	if u.autoCoreML && next.CIRun != nil && action != actionRollback && action != actionBuildCoreML && action != actionOfficialCore {
+	if first {
+		return u.optimizeChangedWeights(store.Runtime{}, next)
+	}
+	if auto {
 		// Start a separate transaction. A bad model or cancelled build must never
 		// roll back the just-verified official update.
 		return u.optimizeChangedWeights(state.Active, next)
@@ -235,7 +245,7 @@ func (u *updater) installation() (store.Installation, error) {
 
 func (u *updater) check(current store.Runtime) error {
 	u.log("正在检查 MaaCore " + channelLabel(u.channel) + "…")
-	candidate, err := u.resolveCandidate()
+	candidate, err := u.resolveCandidate(current)
 	if err != nil {
 		return err
 	}
@@ -284,7 +294,8 @@ func (u *updater) activate(old store.Installation, next store.Runtime) error {
 		copy := cloneRuntime(old.Active)
 		previous = &copy
 	}
-	state := store.Installation{Active: cloneRuntime(next), Previous: previous}
+	state := store.Installation{Active: cloneRuntime(next), Previous: previous,
+		CoreMLBuilt: old.HasBuiltCoreML() || next.Core != next.OfficialCore()}
 	data, err := json.MarshalIndent(state, "", "  ")
 	if err != nil {
 		return err

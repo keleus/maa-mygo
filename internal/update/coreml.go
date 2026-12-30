@@ -105,7 +105,11 @@ func (u *updater) optimizeChangedWeights(before, after store.Runtime) error {
 			u.log("战斗权重未变化，跳过本机编译")
 			return contextError(u.ctx)
 		}
-		u.log("已更新" + strings.Join(changed, "、") + "权重，尝试在本机优化…")
+		if before.Core == "" {
+			u.log("首次编译，尝试在本机优化…")
+		} else {
+			u.log("已更新" + strings.Join(changed, "、") + "权重，尝试在本机优化…")
+		}
 		if u.queueCoreML != nil {
 			u.queueCoreML()
 			return contextError(u.ctx)
@@ -131,6 +135,13 @@ func (u *updater) sourceCommit(rt store.Runtime) (string, error) {
 			return "", errors.New("核心版本与内测源码提交不一致")
 		}
 		return rt.CICommit, nil
+	}
+	// Legacy installations predate ci_commit. Pin the exact successful
+	// upstream push for the pre-migration Alpha, even when the API is down.
+	// https://github.com/MaaAssistantArknights/MaaAssistantArknights/actions/runs/52319530823
+	const legacyCommit = "1b82605302a9c041ea080f3e3093623d59b06de6"
+	if rt.CIRun != nil && *rt.CIRun == 19806 && prefix == legacyCommit[:10] {
+		return legacyCommit, nil
 	}
 	base := u.cfg.githubAPI + "/repos/" + upstreamRepository
 	var commit struct {

@@ -31,22 +31,23 @@ type service struct {
 	journal history
 	catalog indexes
 	// I/O and user callbacks run without mu. Scheduler ticks run on one goroutine.
-	mu               sync.Mutex
-	active           *operation
-	build            *operation
-	waiting          []model.Profile
-	revisits         []*rest.Revisit
-	closing, editing bool
-	foreground       int
-	status           Status
-	maintenance      maintenance
-	lastMinute       time.Time
-	release          client.Release
-	prepared         *client.Prepared
-	autoBlocked      bool
-	update           func(context.Context, string, string, string, update.Options, func(string)) error
-	performRun       func(context.Context, model.Profile, string, *rest.Revisit, func(string)) error
-	performHost      func(context.Context, string, map[string]any) error
+	mu                  sync.Mutex
+	active              *operation
+	build               *operation
+	initialCompileTried bool
+	waiting             []model.Profile
+	revisits            []*rest.Revisit
+	closing, editing    bool
+	foreground          int
+	status              Status
+	maintenance         maintenance
+	lastMinute          time.Time
+	release             client.Release
+	prepared            *client.Prepared
+	autoBlocked         bool
+	update              func(context.Context, string, string, string, update.Options, func(string)) error
+	performRun          func(context.Context, model.Profile, string, *rest.Revisit, func(string)) error
+	performHost         func(context.Context, string, map[string]any) error
 }
 
 type operation struct {

@@ -15,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/keleus/maa-mygo/internal/ghrelease"
 )
 
 const (
@@ -78,21 +80,9 @@ func parse(b []byte) (Release, error) {
 	if err := json.Unmarshal(b, &data); err != nil || data.Draft == nil || *data.Draft || data.Prerelease == nil || *data.Prerelease || data.Assets == nil {
 		return Release{}, errors.New("客户端发布信息无效")
 	}
-	candidate, err := stable(data.Tag)
+	r, err := releaseInfo(data.Tag, data.Body)
 	if err != nil {
 		return Release{}, err
-	}
-	current, err := stable("v" + Version)
-	if err != nil {
-		return Release{}, err
-	}
-	body := []rune(strings.Join(strings.Fields(data.Body), " "))
-	r := Release{Tag: data.Tag, Notes: string(body[:min(len(body), 160)])}
-	for i, n := range candidate {
-		if n != current[i] {
-			r.Newer = n > current[i]
-			break
-		}
 	}
 	name := fmt.Sprintf("%s-%s-macos-aarch64.dmg", AppName, data.Tag)
 	want := "https://github.com/" + Repo + "/releases/download/" + data.Tag + "/" + name
@@ -113,14 +103,39 @@ func parse(b []byte) (Release, error) {
 	return r, nil
 }
 
+func releaseInfo(tag, notes string) (Release, error) {
+	candidate, err := stable(tag)
+	if err != nil {
+		return Release{}, err
+	}
+	current, err := stable("v" + Version)
+	if err != nil {
+		return Release{}, err
+	}
+	body := []rune(strings.Join(strings.Fields(notes), " "))
+	r := Release{Tag: tag, Notes: string(body[:min(len(body), 160)])}
+	for i, n := range candidate {
+		if n != current[i] {
+			r.Newer = n > current[i]
+			break
+		}
+	}
+	return r, nil
+}
+
 func get(ctx context.Context, url string) (*http.Response, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
 	}
 	request.Header.Set("User-Agent", AppName+"/"+Version)
-	client := &http.Client{
-		Timeout: 10 * time.Minute,
+	return httpClient().Do(request)
+}
+
+func httpClient() *http.Client {
+	return &http.Client{
+		Timeout:   10 * time.Minute,
+		Transport: ghrelease.RespectLimits(http.DefaultTransport),
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if req.URL.Scheme != "https" || len(via) > 5 {
 				return errors.New("更新地址重定向异常")
@@ -128,12 +143,65 @@ func get(ctx context.Context, url string) (*http.Response, error) {
 			return nil
 		},
 	}
-	return client.Do(request)
 }
 
 func Check(ctx context.Context) (Release, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
+	b, cliErr := ghrelease.Metadata(ctx, feed+"/latest", 2<<20)
+	if b != nil {
+		return parse(b)
+	}
+	var limit *ghrelease.LimitError
+	if cliErr != nil && !errors.As(cliErr, &limit) {
+		return Release{}, cliErr
+	}
+	pageCtx, stop := context.WithTimeout(ctx, 15*time.Second)
+	r, pageErr := checkPage(pageCtx, ghrelease.Source{Client: httpClient(), Base: "https://github.com", Repo: Repo})
+	stop()
+	if pageErr == nil {
+		return r, nil
+	}
+	if cliErr != nil {
+		return Release{}, errors.Join(cliErr, pageErr)
+	}
+	if errors.As(pageErr, &limit) {
+		return Release{}, pageErr
+	}
+	if ctx.Err() != nil {
+		return Release{}, ctx.Err()
+	}
+	r, err := checkAPI(ctx)
+	if err != nil {
+		return Release{}, fmt.Errorf("发布页不可用（%v），接口查询失败 · %w", pageErr, err)
+	}
+	return r, nil
+}
+
+func checkPage(ctx context.Context, src ghrelease.Source) (Release, error) {
+	tag, notes, err := src.Latest(ctx)
+	if err != nil {
+		return Release{}, err
+	}
+	r, err := releaseInfo(tag, notes)
+	if err != nil || !r.Newer {
+		return r, err
+	}
+	name := AppName + "-" + tag + "-macos-aarch64.dmg"
+	digest, err := src.AssetDigest(ctx, tag, name)
+	if err != nil {
+		return Release{}, err
+	}
+	size, err := src.Size(ctx, tag, name)
+	if err != nil {
+		return Release{}, err
+	}
+	r.URL = "https://github.com/" + Repo + "/releases/download/" + tag + "/" + name
+	r.Size, r.Digest = size, strings.TrimPrefix(digest, "sha256:")
+	return r, nil
+}
+
+func checkAPI(ctx context.Context) (Release, error) {
 	resp, err := get(ctx, feed+"/latest")
 	if err != nil {
 		return Release{}, err

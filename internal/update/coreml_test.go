@@ -126,6 +126,8 @@ func TestResourceRefreshOnlyBuildsChangedEffectiveWeights(t *testing.T) {
 			fixture, server := newUpdateFixture(t)
 			useFixtureConfig(t, server)
 			home, rt := localSeed(t)
+			// Exercise incremental updates independently of the first automatic build.
+			writeInstallation(t, home, store.Installation{Active: rt, CoreMLBuilt: true})
 			version := fixture.resourceVersion
 			files := map[string][]byte{
 				"base/resource/version.json":              []byte(fmt.Sprintf(`{"last_updated":%q}`, version)),

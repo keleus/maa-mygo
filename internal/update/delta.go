@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/keleus/maa-mygo/internal/ghrelease"
 	"github.com/keleus/maa-mygo/internal/store"
 )
 
@@ -49,6 +50,10 @@ func (u *updater) fetchReleaseArchive(current store.Runtime, release githubRelea
 		if contextError(u.ctx) != nil {
 			return contextError(u.ctx)
 		}
+		var limit *ghrelease.LimitError
+		if errors.As(err, &limit) {
+			return err
+		}
 		u.log("镜像不可用，改从官方发布下载完整包 · " + err.Error())
 	}
 	return u.fetchVerified(official, destination)
@@ -61,6 +66,10 @@ func (u *updater) preferDelta(current store.Runtime, target, mirror, name string
 	patched, err := u.tryDelta(current, target, mirror, name, official, destination)
 	if cancelled := contextError(u.ctx); cancelled != nil {
 		return false, cancelled
+	}
+	var limit *ghrelease.LimitError
+	if errors.As(err, &limit) {
+		return false, err
 	}
 	if err != nil {
 		u.log("增量包不可用，改用完整包 · " + err.Error())

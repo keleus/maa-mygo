@@ -64,7 +64,15 @@ func (u *updater) latestResourceVersion() (string, error) {
 		LastUpdated string `json:"last_updated"`
 	}
 	if err := u.getJSON(u.cfg.resourceVersionURL, maxMetadata, false, &document); err != nil {
-		return "", fmt.Errorf("无法查询 MaaResource: %w", err)
+		if u.ctx.Err() != nil || u.cfg.resourceVersionCDN == "" {
+			return "", fmt.Errorf("无法查询 MaaResource: %w", err)
+		}
+		// The CDN is a version hint only. Never install unverified relay bytes.
+		u.log("官方资源版本查询失败，尝试 jsDelivr 缓存（可能滞后）")
+		document.LastUpdated = ""
+		if fallback := u.getJSON(u.cfg.resourceVersionCDN, maxMetadata, false, &document); fallback != nil {
+			return "", fmt.Errorf("无法查询 MaaResource: %w", errors.Join(err, fallback))
+		}
 	}
 	return normalizeResourceTime(document.LastUpdated)
 }
@@ -88,23 +96,18 @@ func timeParseResource(value string) (string, error) {
 }
 
 func (u *updater) fetchResource(latest string, tx *transaction) (string, string, error) {
-	if u.cfg.proxyPrefix != "" {
-		u.log("正在通过 CDN 下载游戏资源…")
-		var tree gitTree
-		err := u.getJSON(u.cfg.resourceTreeURL, maxMetadata, true, &tree)
-		if err == nil {
-			var content, actual string
-			content, actual, err = u.fetchResourceAttempt(u.cfg.proxyPrefix+u.cfg.resourceRelayURL, latest, &tree, tx)
-			if err == nil {
-				return content, actual, nil
-			}
-		}
-		if contextError(u.ctx) != nil {
-			return "", "", contextError(u.ctx)
-		}
-		u.log("CDN 资源不可用，改从 GitHub 下载 · " + err.Error())
+	// The official archive needs no REST tree lookup. A relay still
+	// requires an independent, complete GitHub tree before activation.
+	content, actual, err := u.fetchResourceAttempt(u.cfg.resourceArchiveURL, latest, nil, tx)
+	if err == nil || u.cfg.proxyPrefix == "" || u.ctx.Err() != nil || errors.Is(err, errNoRelay) {
+		return content, actual, err
 	}
-	return u.fetchResourceAttempt(u.cfg.resourceArchiveURL, latest, nil, tx)
+	u.log("GitHub 资源下载失败，尝试核验 CDN 备用包 · " + err.Error())
+	var tree gitTree
+	if treeErr := u.getJSON(u.cfg.resourceTreeURL, maxMetadata, true, &tree); treeErr != nil {
+		return "", "", errors.Join(err, treeErr)
+	}
+	return u.fetchResourceAttempt(u.cfg.proxyPrefix+u.cfg.resourceRelayURL, latest, &tree, tx)
 }
 
 func (u *updater) fetchResourceAttempt(raw, latest string, tree *gitTree, tx *transaction) (string, string, error) {

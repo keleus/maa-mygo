@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/keleus/maa-mygo/internal/ghrelease"
 	"github.com/keleus/maa-mygo/internal/store"
 )
 
@@ -33,6 +34,7 @@ type runtimeConfig struct {
 	deltaBase          string
 	otaAPI             string
 	resourceVersionURL string
+	resourceVersionCDN string
 	resourceArchiveURL string
 	resourceRelayURL   string
 	resourceTreeURL    string
@@ -50,6 +52,7 @@ var configForRun = runtimeConfig{
 	deltaBase:          "https://github.com",
 	otaAPI:             "https://api.maa.plus/MaaAssistantArknights/api",
 	resourceVersionURL: "https://raw.githubusercontent.com/MaaAssistantArknights/MaaResource/main/resource/version.json",
+	resourceVersionCDN: "https://cdn.jsdelivr.net/gh/MaaAssistantArknights/MaaResource@main/resource/version.json",
 	resourceArchiveURL: "https://codeload.github.com/MaaAssistantArknights/MaaResource/zip/refs/heads/main",
 	resourceRelayURL:   "https://github.com/MaaAssistantArknights/MaaResource/archive/refs/heads/main.zip",
 	resourceTreeURL:    "https://api.github.com/repos/MaaAssistantArknights/MaaResource/git/trees/main?recursive=1",
@@ -64,7 +67,7 @@ var probeRuntimeForRun func(context.Context, string, store.Runtime) error
 type githubUnavailable struct{ cause error }
 
 func (e *githubUnavailable) Error() string {
-	return "GitHub 接口暂不可用或已限流，请稍后重试: " + e.cause.Error()
+	return "GitHub 接口暂不可用 · " + e.cause.Error()
 }
 func (e *githubUnavailable) Unwrap() error { return e.cause }
 
@@ -72,13 +75,8 @@ func (u *updater) httpClient() *http.Client {
 	if u.cfg.client != nil {
 		return u.cfg.client
 	}
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.DialContext = (&net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}).DialContext
-	transport.TLSHandshakeTimeout = 15 * time.Second
-	transport.ResponseHeaderTimeout = 30 * time.Second
-	transport.ExpectContinueTimeout = time.Second
 	return &http.Client{
-		Transport: transport,
+		Transport: runtimeTransport,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 10 {
 				return errors.New("下载重定向次数过多")
@@ -87,6 +85,15 @@ func (u *updater) httpClient() *http.Client {
 		},
 	}
 }
+
+var runtimeTransport = func() http.RoundTripper {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.DialContext = (&net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}).DialContext
+	transport.TLSHandshakeTimeout = 15 * time.Second
+	transport.ResponseHeaderTimeout = 30 * time.Second
+	transport.ExpectContinueTimeout = time.Second
+	return ghrelease.RespectLimits(transport)
+}()
 
 func (u *updater) validateRemoteURL(raw string) error {
 	parsed, err := url.Parse(raw)
@@ -119,6 +126,18 @@ func (u *updater) getJSON(raw string, limit int64, github bool, dst any) error {
 	}
 	ctx, cancel := context.WithTimeout(u.ctx, 45*time.Second)
 	defer cancel()
+	if github {
+		data, err := ghrelease.Metadata(ctx, raw, limit)
+		if err != nil {
+			if u.ctx.Err() != nil {
+				return contextError(u.ctx)
+			}
+			return &githubUnavailable{cause: err}
+		}
+		if data != nil {
+			return decodeMetadata(data, dst)
+		}
+	}
 	response, err := u.request(ctx, raw)
 	if err != nil {
 		if contextError(u.ctx) != nil {
@@ -150,6 +169,10 @@ func (u *updater) getJSON(raw string, limit int64, github bool, dst any) error {
 	if int64(len(data)) > limit || len(data) == 0 {
 		return errors.New("更新元数据为空或超出大小限制")
 	}
+	return decodeMetadata(data, dst)
+}
+
+func decodeMetadata(data []byte, dst any) error {
 	dec := json.NewDecoder(strings.NewReader(string(data)))
 	if err := dec.Decode(dst); err != nil {
 		return fmt.Errorf("更新元数据格式错误: %w", err)
@@ -217,20 +240,22 @@ func (u *updater) fetchVerified(asset releaseAsset, dest string) error {
 	}
 	attempts := []string{asset.url}
 	if u.cfg.proxyPrefix != "" {
-		attempts = append([]string{u.cfg.proxyPrefix + asset.url}, attempts...)
+		attempts = append(attempts, u.cfg.proxyPrefix+asset.url)
 	}
 	var last error
 	for i, raw := range attempts {
 		if err := contextError(u.ctx); err != nil {
 			return err
 		}
-		if i == 0 && len(attempts) > 1 {
-			u.log("正在通过 CDN 下载…")
-		} else if i > 0 {
-			u.log("CDN 不可用，改从官方地址下载…")
+		if i > 0 {
+			u.log("直连下载失败，改用备用 CDN…")
 		}
 		_ = os.Remove(dest)
 		if err := u.download(raw, dest, asset.size, &asset.size); err != nil {
+			var limit *ghrelease.LimitError
+			if errors.As(err, &limit) || errors.Is(err, errNoRelay) {
+				return err
+			}
 			last = err
 			continue
 		}
@@ -243,6 +268,8 @@ func (u *updater) fetchVerified(asset releaseAsset, dest string) error {
 	}
 	return fmt.Errorf("下载或校验发布包失败: %w", last)
 }
+
+var errNoRelay = errors.New("已跳过备用下载")
 
 // download creates dest exclusively and removes it on every failure. expected
 // is a cryptographically selected exact size; limit is only a safety cap when
@@ -265,6 +292,9 @@ func (u *updater) download(raw, dest string, limit int64, expected *int64) (err 
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		if response.StatusCode == 403 || response.StatusCode == 404 || response.StatusCode == 429 {
+			return fmt.Errorf("下载失败，服务器返回 HTTP %d · %w", response.StatusCode, errNoRelay)
+		}
 		return fmt.Errorf("下载失败，服务器返回 HTTP %d", response.StatusCode)
 	}
 	if response.ContentLength > limit {

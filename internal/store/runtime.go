@@ -24,8 +24,16 @@ type Runtime struct {
 }
 
 type Installation struct {
-	Active   Runtime  `json:"active"`
-	Previous *Runtime `json:"previous"`
+	Active      Runtime  `json:"active"`
+	Previous    *Runtime `json:"previous"`
+	CoreMLBuilt bool     `json:"coreml_built,omitempty"`
+}
+
+// Older clients only recorded the last two selected runtimes. Keep the
+// successful first build across rollbacks and explicit switches to official.
+func (s Installation) HasBuiltCoreML() bool {
+	return s.CoreMLBuilt || s.Active.Core != s.Active.OfficialCore() ||
+		s.Previous != nil && s.Previous.Core != s.Previous.OfficialCore()
 }
 
 // Reject ambiguous or partially corrupt installation pointers. In particular,
@@ -45,7 +53,7 @@ func (rt *Runtime) UnmarshalJSON(data []byte) error {
 func (s *Installation) UnmarshalJSON(data []byte) error {
 	var next Installation
 	if err := jsondoc.Fields(data, map[string]any{
-		"active": &next.Active, "previous": &next.Previous,
+		"active": &next.Active, "previous": &next.Previous, "coreml_built": &next.CoreMLBuilt,
 	}, "active"); err != nil {
 		return err
 	}

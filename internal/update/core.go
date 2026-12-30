@@ -16,7 +16,7 @@ func (u *updater) updateCore(next *store.Runtime, automatic bool, tx *transactio
 		return err
 	}
 	u.log("正在查询 MaaCore " + channelLabel(u.channel) + "…")
-	candidate, err := u.resolveCandidate()
+	candidate, err := u.resolveCandidate(*next)
 	if err != nil {
 		return err
 	}
