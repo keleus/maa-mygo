@@ -48,22 +48,22 @@ type operation struct {
 }
 
 type desktop struct {
-	followedRun  string
-	runView      *executionView
-	actions      workbench.Actions
-	doc          *ui.Signal[*document]
-	status       *ui.Signal[message]
-	live         *ui.Signal[workbench.Status]
-	job          *ui.Signal[*operation]
-	stopping     *ui.Signal[bool]
-	page         *ui.Signal[page]
-	historyQuery *ui.Signal[string]
-	builtins     *ui.Signal[bool]
-	stageValue   *ui.Signal[*ui.Signal[string]]
-	jobSource    *ui.Signal[string]
-	resultDetail *ui.Signal[*workbench.Result]
-	shiftPicker  *ui.Signal[*taskDraft]
-	shiftEdit    *ui.Signal[*shiftRequest]
+	followedRun          string
+	runView              *executionView
+	actions              workbench.Actions
+	doc                  *ui.Signal[*document]
+	status               *ui.Signal[message]
+	live                 *ui.Signal[workbench.Status]
+	job                  *ui.Signal[*operation]
+	stopping             *ui.Signal[bool]
+	page                 *ui.Signal[page]
+	historyQuery         *ui.Signal[string]
+	builtins, taskPicker *ui.Signal[bool]
+	stageValue           *ui.Signal[*ui.Signal[string]]
+	jobSource            *ui.Signal[string]
+	resultDetail         *ui.Signal[*workbench.Result]
+	shiftPicker          *ui.Signal[*taskDraft]
+	shiftEdit            *ui.Signal[*shiftRequest]
 
 	confirmDiscard, confirmClose, confirmStop, detail *ui.Signal[bool]
 	remove                                            *ui.Signal[*taskDraft]
@@ -99,7 +99,7 @@ func newDesktop(initial workbench.Snapshot, actions workbench.Actions) *desktop 
 		actions: actions, doc: ui.NewSignal(load(initial)), status: ui.NewSignal(message{}),
 		live: ui.NewSignalFunc(status, func(x, y workbench.Status) bool { return reflect.DeepEqual(x, y) }),
 		job:  ui.NewSignal[*operation](nil), stopping: ui.NewSignal(false),
-		page: ui.NewSignal(first), historyQuery: ui.NewSignal(""), builtins: ui.NewSignal(false),
+		page: ui.NewSignal(first), historyQuery: ui.NewSignal(""), builtins: ui.NewSignal(false), taskPicker: ui.NewSignal(false),
 		stageValue: ui.NewSignal[*ui.Signal[string]](nil), jobSource: ui.NewSignal(""), resultDetail: ui.NewSignal[*workbench.Result](nil),
 		shiftPicker: ui.NewSignal[*taskDraft](nil), shiftEdit: ui.NewSignal[*shiftRequest](nil),
 		confirmDiscard: ui.NewSignal(false), confirmClose: ui.NewSignal(false), confirmStop: ui.NewSignal(false),
@@ -157,6 +157,7 @@ func (a *desktop) open() *mygo.Window {
 			a.stageValue.Set(nil)
 			a.shiftPicker.Set(nil)
 			a.builtins.Set(false)
+			a.taskPicker.Set(false)
 			a.confirmClose.Set(true)
 		default:
 			return
@@ -182,7 +183,7 @@ func (a *desktop) finishClose() {
 func (a *desktop) modal() bool {
 	return a.picking.Peek() || a.confirmClose.Peek() || a.confirmStop.Peek() || a.confirmDiscard.Peek() ||
 		a.detail.Peek() || a.remove.Peek() != nil || a.question.Peek() != nil ||
-		a.timerEdit.Peek() != nil || a.targetEdit.Peek() != nil || a.profileEdit.Peek() != nil || a.shiftPicker.Peek() != nil || a.shiftEdit.Peek() != nil || a.stageValue.Peek() != nil || a.resultDetail.Peek() != nil || a.builtins.Peek()
+		a.timerEdit.Peek() != nil || a.targetEdit.Peek() != nil || a.profileEdit.Peek() != nil || a.shiftPicker.Peek() != nil || a.shiftEdit.Peek() != nil || a.stageValue.Peek() != nil || a.resultDetail.Peek() != nil || a.builtins.Peek() || a.taskPicker.Peek()
 }
 
 func (a *desktop) busy() bool { return a.job.Get() != nil || a.live.Get().Busy }

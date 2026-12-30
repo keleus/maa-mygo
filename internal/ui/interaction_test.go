@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -32,6 +33,126 @@ func checkWidth(t *testing.T, tt *ui.Tester, width float32) {
 		if r.X < -1 || r.X+r.W > width+1 || (!el.Offscreen && el.Bounds.W+1 < r.W) {
 			t.Errorf("%q clipped horizontally: %v vs %v", el.Name, r, el.Bounds)
 		}
+	}
+}
+
+func TestQueueTaskSearchAndEditingActions(t *testing.T) {
+	b := newService()
+	a, tt := mount(t, b.snapshot(), b.actions())
+	tt.Resize(360, 600)
+	click(t, tt, "添加任务")
+	if err := tt.ChooseMenuItem("搜索任务…"); err != nil {
+		t.Fatal(err)
+	}
+	checkWidth(t, tt, 360)
+	replace(t, tt, "搜索任务", "不存在的种类")
+	if !tt.HasText("没有匹配的任务") {
+		t.Fatal(tt.Texts())
+	}
+	replace(t, tt, "搜索任务", "infrast")
+	click(t, tt, "添加基建换班")
+	q := a.doc.Peek().queue()
+	d := q.current()
+	if d.enabled.Peek() || d.task.Kind != "Infrast" || a.modal() || !tt.HasText("返回队列") {
+		t.Fatal("new task did not open disabled", tt.Texts())
+	}
+	click(t, tt, "设施")
+	click(t, tt, "选择常用设施")
+	click(t, tt, "保存")
+	q = a.doc.Peek().queue()
+	if q.selected.Peek() != d.task.ID || q.current().tab.Peek() != 1 || !tt.HasText("已选 7 个设施") {
+		t.Fatal("save reset context", tt.Texts())
+	}
+	click(t, tt, "返回队列")
+	if !tt.HasText("智能排班 · 7 个设施") {
+		t.Fatal(tt.Texts())
+	}
+	if err := tt.RightClick("第 8 项 · 基建换班"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.ChooseMenuItem("移到最前"); err != nil {
+		t.Fatal(err)
+	}
+	if q.tasks.Peek()[0].task.ID != d.task.ID {
+		t.Fatal("wrong task moved")
+	}
+	if err := tt.RightClick("第 1 项 · 基建换班"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.ChooseMenuItem("复制任务"); err != nil {
+		t.Fatal(err)
+	}
+	if len(q.tasks.Peek()) != 9 || q.current().enabled.Peek() || q.current().task.ID == d.task.ID {
+		t.Fatal("copy reused identity or enabled state")
+	}
+}
+
+func TestQueueAfterActionsAndPowerConfirmation(t *testing.T) {
+	b := newService()
+	a, tt := mount(t, b.snapshot(), b.actions())
+	tt.Resize(360, 600)
+	click(t, tt, "队列完成后")
+	click(t, tt, "关闭游戏")
+	click(t, tt, "关闭模拟器")
+	click(t, tt, "睡眠")
+	checkWidth(t, tt, 360)
+	click(t, tt, "完成")
+	checkWidth(t, tt, 360)
+	if !a.doc.Peek().changed() || len(b.settings.Profiles[0].AfterQueue) > 0 {
+		t.Fatal("popover persisted prematurely")
+	}
+	click(t, tt, "运行队列")
+	if !tt.HasText("已设置任务完成后睡眠") {
+		t.Fatal("no power warning", tt.Texts())
+	}
+	click(t, tt, "取消")
+	if len(b.requests) != 0 {
+		t.Fatal("cancel started run")
+	}
+	click(t, tt, "保存")
+	if got := b.settings.Profiles[0].AfterQueue; !slices.Equal(got, model.Actions{"close_game", "close_emulator", "sleep"}) || b.settings.Profiles[0].ScheduledPower {
+		t.Fatal("wrong power settings", got)
+	}
+}
+
+func TestGroupedDraftRecruitmentAndShopping(t *testing.T) {
+	b := newService()
+	a, tt := mount(t, b.snapshot(), b.actions())
+	tt.Resize(1160, 820)
+	if !tt.HasText("3 次 · 自动确认 3、4 星") {
+		t.Fatal(tt.Texts())
+	}
+	click(t, tt, "第 3 项 · 公开招募")
+	click(t, tt, "增加招募次数")
+	if !tt.HasText("4 次 · 自动确认 3、4 星") {
+		t.Fatal("inactive row not subscribed after opening", tt.Texts())
+	}
+	click(t, tt, "时长")
+	click(t, tt, "3 星 7:40")
+	click(t, tt, "4 星 9:00")
+	click(t, tt, "标签")
+	if !tt.Checked("启用保留标签") {
+		t.Fatal("imported tags should be active by default")
+	}
+	click(t, tt, "搜索全部参数")
+	replace(t, tt, "搜索参数", "recruitment_time")
+	if !tt.HasText("7 小时 40 分") || !tt.HasText("9 小时 00 分") {
+		t.Fatal(tt.Texts())
+	}
+	click(t, tt, "返回分组")
+	got, err := a.doc.Peek().queue().current().params()
+	if err != nil || got["preserve_enabled"] != nil || !reflect.DeepEqual(got["recruitment_time"], map[string]any{"3": json.Number("460"), "4": json.Number("540")}) {
+		t.Fatal(got, err)
+	}
+	click(t, tt, "第 5 项 · 信用收支")
+	click(t, tt, "购物清单")
+	click(t, tt, "优先购买常用选项")
+	click(t, tt, "家具零件")
+	click(t, tt, "完成")
+	click(t, tt, "下移第 1 个优先购买项")
+	got, err = a.doc.Peek().queue().current().params()
+	if err != nil || got["blacklist"] != nil || !reflect.DeepEqual(got["buy_first"], []any{"龙门币", "招聘许可", "家具零件"}) {
+		t.Fatal(got, err)
 	}
 }
 

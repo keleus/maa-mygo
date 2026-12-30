@@ -59,13 +59,7 @@ func (a *desktop) preferences(doc *document, q *queue) {
 		a.numberOption(f.text["limit"], "最长执行时间", "0 至 10080 分钟，填 0 不限时")
 		a.flag(f.flag["back_home"], "任务间返回游戏主界面")
 		section("完整队列结束后")
-		a.flag(f.flag["close_game"], "关闭游戏")
-		a.flag(f.flag["close_emulator"], "关闭模拟器")
-		a.choices(f.text["power"], "电源操作", choice{"none", "无"}, choice{"sleep", "睡眠"}, choice{"shutdown", "关机"})
-		ui.Show(func() bool { return f.text["power"].Get() != "none" }, func() {
-			ui.Text("手动运行完整队列前将再次确认。电源操作有 30 秒倒计时，可点击停止取消。").Style(muted, s.TextColor(s.Palette.Warning))
-			a.flag(f.flag["scheduled_power"], "允许定时队列执行该电源操作")
-		})
+		a.afterQueueControls(f)
 		section("通知与推送")
 		a.flag(f.flag["notify"], "发送本地通知")
 		a.action("申请通知权限", "request-notifications")
@@ -218,5 +212,15 @@ func (a *desktop) deleteProfile(id, name string) {
 			s.Selected = min(s.Selected, len(s.Profiles)-1)
 			return nil
 		})
+	})
+}
+
+func (a *desktop) afterQueueControls(f *profileForm) {
+	a.flag(f.flag["close_game"], "关闭游戏")
+	a.flag(f.flag["close_emulator"], "关闭模拟器")
+	a.choices(f.text["power"], "电源操作", choice{"none", "无"}, choice{"sleep", "睡眠"}, choice{"shutdown", "关机"})
+	ui.Show(func() bool { return f.text["power"].Get() != "none" }, func() {
+		ui.Text("手动运行完整队列前将再次确认。电源操作有 30 秒倒计时，可点击停止取消。").Style(muted, s.TextColor(s.Palette.Warning))
+		a.flag(f.flag["scheduled_power"], "允许定时队列执行该电源操作")
 	})
 }

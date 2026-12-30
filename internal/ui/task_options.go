@@ -15,6 +15,10 @@ import (
 // Keep protocol values in the draft. Labels are only used for display, so
 // opening a menu never materializes defaults or rewrites imported values.
 func (d *taskDraft) fieldOptions(key string) []choice {
+	return taskOptions(d.task.Kind, key, d.value)
+}
+
+func taskOptions(kind, key string, value func(string) string) []choice {
 	numbered := func(start, end int, format string, opts ...choice) []choice {
 		for i := start; i <= end; i++ {
 			opts = append(opts, choice{strconv.Itoa(i), fmt.Sprintf(format, i)})
@@ -45,34 +49,34 @@ func (d *taskDraft) fieldOptions(key string) []choice {
 	case "target":
 		return []choice{{"3", "金色 · 3 胜"}, {"6", "彩色 · 6 胜"}}
 	case "theme":
-		switch d.task.Kind {
+		switch kind {
 		case "Reclamation":
 			return []choice{{"Tales", "沙洲遗闻"}, {"RelaunchAnchor", "重启锚点"}}
 		case "Roguelike":
 			return []choice{{"Phantom", "傀影与猩红血钻"}, {"Mizuki", "水月与深蓝之树"}, {"Sami", "探索者的银凇止境"}, {"Sarkaz", "萨卡兹的无终奇语"}, {"JieGarden", "岁的界园志异"}, {"BlackFlow", "黑流树海"}}
 		}
 	case "mode":
-		switch d.task.Kind {
+		switch kind {
 		case "Infrast":
 			return []choice{{"0", "智能排班"}, {"10000", "排班表"}, {"20000", "轮换"}}
 		case "StrongholdProtocol":
 			return []choice{{"score", "刷分"}, {"badge", "策略角标"}}
 		case "Reclamation":
-			if d.fields["theme"].text() == "RelaunchAnchor" {
+			if value("theme") == "RelaunchAnchor" {
 				return []choice{{"16", "RA-1"}, {"32", "RA-15"}, {"48", "RA-4"}}
 			}
 			return []choice{{"0", "无存档 · 进出关卡"}, {"1", "有存档 · 制造道具"}}
 		case "Roguelike":
 			names := map[int64]string{0: "刷分与奖励", 1: "投资源石锭", 4: "凹开局", 5: "刷坍缩范式", 6: "月度小队", 7: "深入调查", 10001: "速通第一层", 20001: "寻找常乐节点", 30001: "培育襁褓动物", 30003: "凹开局"}
 			var opts []choice
-			for _, mode := range catalog.RogueModes(d.fields["theme"].text()) {
+			for _, mode := range catalog.RogueModes(value("theme")) {
 				opts = append(opts, choice{strconv.FormatInt(mode, 10), names[mode]})
 			}
 			return opts
 		}
 	case "difficulty":
 		limit := 18
-		switch d.fields["theme"].text() {
+		switch value("theme") {
 		case "", "Phantom", "Sami":
 			limit = 15
 		case "BlackFlow":
@@ -80,10 +84,10 @@ func (d *taskDraft) fieldOptions(key string) []choice {
 		}
 		return numbered(0, limit, "难度 %d", choice{"-1", "不切换"}, choice{strconv.Itoa(math.MaxInt32), "已解锁最高难度"})
 	case "roles", "collectible_mode_roles", "squad", "collectible_mode_squad":
-		theme := d.fields["theme"].text()
+		theme := value("theme")
 		names := "先手必胜 稳扎稳打 取长补短 随心所欲"
 		if strings.HasSuffix(key, "squad") {
-			names = rogueSquads(theme, d.fields["mode"].text())
+			names = rogueSquads(theme, value("mode"))
 		} else if theme == "BlackFlow" || theme == "JieGarden" {
 			names += " 灵活部署 坚不可摧"
 		}
@@ -95,7 +99,7 @@ func (d *taskDraft) fieldOptions(key string) []choice {
 	case "find_playTime_target":
 		return []choice{{"1", "令 · 掷地有声"}, {"2", "黍 · 种因得果"}, {"3", "年 · 三缺一"}}
 	case "blackflow_strategy":
-		switch d.fields["mode"].text() {
+		switch value("mode") {
 		case "30001":
 			return []choice{{"baby_animal", "培育襁褓动物"}}
 		case "1":

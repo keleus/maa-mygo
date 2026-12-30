@@ -3,10 +3,10 @@ package ui
 import (
 	"fmt"
 	"slices"
-	"strings"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/keleus/maa-mygo/internal/model"
 )
 
 func (a *desktop) header(doc *document, compact bool, dirty *ui.Memo[bool]) {
@@ -135,11 +135,24 @@ func (a *desktop) list(doc *document, q *queue, editing *ui.Signal[bool]) {
 	} else {
 		box.Style(s.Width(s.Percent(35)), s.MinWidth(310), s.MaxWidth(450))
 	}
+	runningID := ui.NewMemo(func() string {
+		r := a.live.Get().Execution
+		if r != nil && r.State == model.Running && r.ProfileID == q.profile.ID && r.CopilotProfile == "" {
+			for _, n := range r.Nodes {
+				if n.State == model.Running {
+					return n.Task.ID
+				}
+			}
+		}
+		return ""
+	})
 	box.Children(func() {
 		ui.Row().Style(panelHead).Children(func() {
-			ui.Text("执行顺序").Style(title)
+			ui.Text("执行顺序").Style(title).Tooltip("拖动任务行调整顺序，右键查看更多操作")
 			ui.Spacer()
 			ui.MenuButton("添加任务", func(m *ui.Menu) {
+				m.Item("搜索任务…").OnClick(func() { a.taskPicker.Set(true) })
+				m.Separator()
 				for _, k := range doc.base.Kinds {
 					m.Item(k.Name).Tooltip(k.Description).OnClick(func() {
 						before := q.selected.Peek()
@@ -170,15 +183,35 @@ func (a *desktop) list(doc *document, q *queue, editing *ui.Signal[bool]) {
 						}
 						m.Item("只验证此项").Disabled(a.busy() || !doc.base.CoreReady || a.actions.Verify == nil).
 							OnClick(func() { a.verify(d.task.ID) })
+						if a.actions.NewID != nil {
+							i := slices.Index(q.tasks.Peek(), d)
+							locked := a.editorLocked()
+							m.Separator()
+							m.Item("复制任务").Disabled(locked).OnClick(func() { a.duplicate(q, d) })
+							m.Item("移到最前").Disabled(locked || i <= 0).OnClick(func() { a.moveToEdge(q, d, false) })
+							m.Item("移到最后").Disabled(locked || i == len(q.tasks.Peek())-1).OnClick(func() { a.moveToEdge(q, d, true) })
+							m.Item("移除任务…").Disabled(locked).OnClick(func() { a.remove.Set(d) })
+						}
 					})
 				ui.Row().Style(s.Height(s.Fill), s.Gap(10), s.Padding(0, 11), s.Radius(10),
 					s.Hover(s.Background(tint)), s.When(row.Selected, s.Background(soft), s.Hover(s.Background(soft)))).Children(func() {
 					ui.Text(func() string { return fmt.Sprintf("%02d", row.Index()+1) }).Style(
 						muted, s.Width(21), s.FontWeight(s.Medium), s.When(row.Selected, s.TextColor(ink)))
 					ui.Column().Style(flex, s.Gap(4)).Children(func() {
-						ui.Text(d.title).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.SingleLine(true),
-							s.When(row.Selected, s.TextColor(ink)))
-						ui.Text(d.summary).Style(muted, s.SingleLine(true))
+						ui.Row().Style(s.Gap(5)).Children(func() {
+							ui.Text(d.title).Style(flex, s.FontSize(14), s.FontWeight(s.Semibold), s.SingleLine(true),
+								s.When(row.Selected, s.TextColor(ink))).Tooltip(d.title)
+							ui.Show(func() bool { return runningID.Get() == d.task.ID }, func() {
+								ui.Text("执行中").Style(muted, s.TextColor(ink), s.FontWeight(s.Semibold), s.NoShrink(true))
+							})
+						})
+						summary := ui.NewMemo(func() string {
+							if row.Selected() {
+								d.prepareFields()
+							}
+							return d.summary()
+						})
+						ui.Text(summary.Get).Style(muted, s.SingleLine(true)).Tooltip(summary.Get)
 					})
 					ui.Switch(d.enabled, "").Label(func() string { return fmt.Sprintf("启用第 %d 项", row.Index()+1) }).Disabled(a.editorLocked)
 				})
@@ -216,41 +249,15 @@ func (a *desktop) list(doc *document, q *queue, editing *ui.Signal[bool]) {
 				return fmt.Sprintf("已启用 %d / %d", n, len(q.tasks.Get()))
 			}).Style(muted, s.TextColor(ink), s.FontWeight(s.Medium))
 			ui.Spacer()
-			if editing != nil {
+			if doc.settings != nil && a.actions.Configure != nil {
+				a.afterQueueButton(doc.settings.profiles[q.profile.ID])
+			} else if editing != nil {
 				ui.Text("点击编辑 · 拖动排序").Style(muted)
 			} else {
 				ui.Text("拖动排序 · 右键更多操作").Style(muted)
 			}
 		})
 	})
-}
-
-func (d *taskDraft) summary() string {
-	if d.rawMode.Get() {
-		return d.kind.Name + " · JSON"
-	}
-	if d.task.Kind != "Fight" {
-		if strings.TrimSpace(d.name.Get()) != "" {
-			return d.kind.Name
-		}
-		if d.kind.Description != "" {
-			return d.kind.Description
-		}
-		return d.task.Kind
-	}
-	rows := d.stages.rows.Get()
-	stage := stageLabel(strings.TrimSpace(rows[0].Get()))
-	if d.stages.alternate.Get() && len(rows) > 1 {
-		stage += fmt.Sprintf(" 等 %d 关", len(rows))
-	}
-	times := strings.TrimSpace(d.fields["times"].text())
-	if _, err := d.fields["times"].parse(true); err != nil {
-		return stage + " · 次数待修正"
-	}
-	if times == "" {
-		return stage + " · 不限次数"
-	}
-	return stage + " · " + times + " 次"
 }
 
 func (a *desktop) footer(doc *document, compact bool) {

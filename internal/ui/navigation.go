@@ -83,6 +83,7 @@ func (a *desktop) view() {
 			})
 		})
 	})
+	ui.Dialog(a.taskPicker, func(panel ui.Element) { a.taskLibrary(panel, editing) })
 	a.dialogs()
 	a.messageDialogs()
 }
