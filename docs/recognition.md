@@ -1,5 +1,7 @@
 # 公招识别路径与离线测量
 
+基建、战斗截图和不同精度 ONNX 模型的对照见[运行库精简实验](core-lite.md)。
+
 默认公招直接提交 MaaCore 的 `Recruit` 任务。[Windows 客户端](https://github.com/MaaAssistantArknights/MaaAssistantArknights/blob/1b82605302a9c041ea080f3e3093623d59b06de6/src/MaaWpfGui/Models/AsstTasks/AsstRecruitTask.cs#L25-L32) 和 [Mac 客户端](https://github.com/MaaAssistantArknights/MaaMacGui/blob/14b6f4db6da4d95ef1deea1b143eac30fc44188a/MeoAsstMac/Task%20Configurations/RecruitConfiguration.swift#L10-L23) 也采用这条路径。[MaaCore 的 times](https://github.com/MaaAssistantArknights/MaaAssistantArknights/blob/1b82605302a9c041ea080f3e3093623d59b06de6/src/MaaCore/Task/Interface/RecruitTask.cpp#L47-L99) 控制本轮新开次数。
 
 MaaMyGO 在同时招募上限和新开次数都大于 0 时才额外识别四格。进入公招后读取缓存帧，调用 [AsstEvalOcr](https://github.com/MaaAssistantArknights/MaaAssistantArknights/blob/1b82605302a9c041ea080f3e3093623d59b06de6/src/MaaCore/Vision/Miscellaneous/OcrEvaluator.cpp) 一次分析整张图。该入口按请求加载独立模型并接收文件路径，工作进程将 PNG 写入私有临时文件，调用结束即删除。根据页标题、语言、位置和置信度判断状态。未识别或矛盾的格子由 MaaCore 的无操作 Custom 任务补查。缺少单帧接口时直接走四格补查。
