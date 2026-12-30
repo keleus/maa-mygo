@@ -46,7 +46,7 @@ func switchRow(signal *ui.Signal[bool], label string) ui.Element {
 }
 
 func (a *desktop) flag(signal *ui.Signal[bool], label string) {
-	switchRow(signal, label).Disabled(a.busy)
+	switchRow(signal, label).Disabled(a.queueBlocked)
 }
 
 func (a *desktop) textOption(signal *ui.Signal[string], label, hint string) {
@@ -72,7 +72,7 @@ func (a *desktop) numberOption(signal *ui.Signal[string], label, hint string) {
 type choice struct{ value, name string }
 
 func (a *desktop) choices(signal *ui.Signal[string], label string, options ...choice) {
-	choiceButtons(signal, label, a.busy, options...)
+	choiceButtons(signal, label, a.queueBlocked, options...)
 }
 
 func choiceButtons(signal *ui.Signal[string], label string, disabled func() bool, options ...choice) {
@@ -88,7 +88,9 @@ func choiceButtons(signal *ui.Signal[string], label string, disabled func() bool
 	})
 }
 
-func (a *desktop) noAction() bool { return a.actions.Perform == nil || a.busy() || a.picking.Get() }
+func (a *desktop) noAction() bool {
+	return a.actions.Perform == nil || a.queueBlocked() || a.picking.Get()
+}
 
 func (a *desktop) action(label, action string) ui.Element {
 	return ui.Button(label).Style(smallButton).Disabled(a.noAction).OnClick(func() { a.perform(action, "") })
@@ -159,7 +161,7 @@ func (a *desktop) pathOption(signal *ui.Signal[string], label, placeholder strin
 		ui.Text(label).Style(caption)
 		ui.Row().Style(s.Gap(8)).Children(func() {
 			a.textField(signal).Placeholder(placeholder).Label(label).Style(input, flex)
-			ui.Button("选择…").Label("选择" + label).Style(smallButton).Disabled(func() bool { return a.busy() || a.picking.Get() }).
+			ui.Button("选择…").Label("选择" + label).Style(smallButton).Disabled(func() bool { return a.queueBlocked() || a.picking.Get() }).
 				OnClick(func() { a.pickFile("选择"+label, false, extensions, func(path string) { signal.Set(path) }) })
 		})
 	})
@@ -245,7 +247,10 @@ func (a *desktop) updates(doc *document) {
 				ui.PrimaryButton("安装所选渠道").Style(smallButton).Disabled(blocked).OnClick(func() { a.perform("install", "") })
 				a.action("同步资源", "resources").Disabled(blocked)
 			}
-			a.action("检查更新", "check").Disabled(blocked)
+			a.action("检查更新", "check").Disabled(func() bool {
+				job := a.job.Get()
+				return blocked() || job != nil && job.action == "check"
+			})
 			ui.Button("回退核心").Style(smallButton).Disabled(blocked).OnClick(func() {
 				a.ask("回退到上一个版本？", "将切换到上次保留的核心与资源。", "确认回退", func() { a.perform("rollback", "") })
 			})
@@ -265,7 +270,7 @@ func (a *desktop) updates(doc *document) {
 						if !doc.base.AlphaReady {
 							return
 						}
-						ui.Button("在本机编译").Style(smallButton).Disabled(blocked).OnClick(func() {
+						ui.Button("在本机编译").Style(smallButton).Disabled(func() bool { return blocked() || a.live.Get().Automatic }).OnClick(func() {
 							a.ask("为当前 Alpha 编译加速版？", "将下载并编译对应源码，离线回放战斗和基建样本。通过后自动切换，官方核心会保留。首次可能需要几分钟，可随时取消。", "开始编译", func() { a.perform("build-coreml", "") })
 						})
 						if doc.base.LocalCoreML {

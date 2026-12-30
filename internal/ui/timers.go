@@ -234,7 +234,7 @@ func (a *desktop) timerDialog(d *timerDialog, panel ui.Element) {
 				if step > 0 {
 					label = "+15"
 				}
-				ui.Button(label).Style(smallButton, s.Padding(0, 7)).Label("定时" + label + "分钟").Disabled(a.busy).OnClick(func() {
+				ui.Button(label).Style(smallButton, s.Padding(0, 7)).Label("定时" + label + "分钟").Disabled(a.queueBlocked).OnClick(func() {
 					clock, err := time.Parse("15:04", timerClock(d.clock.Peek()))
 					if err != nil {
 						d.problem.Set("时间请写作 HH:MM")
@@ -246,8 +246,8 @@ func (a *desktop) timerDialog(d *timerDialog, panel ui.Element) {
 			}
 		})
 		ui.Row().Style(s.Gap(12)).Children(func() {
-			ui.Switch(d.once, "仅下次").Disabled(a.busy)
-			ui.Switch(d.enabled, "启用定时").Disabled(a.busy)
+			ui.Switch(d.once, "仅下次").Disabled(a.queueBlocked)
+			ui.Switch(d.enabled, "启用定时").Disabled(a.queueBlocked)
 		})
 	})
 	ui.Row().Style(s.NoShrink(true), s.Wrap(true), s.Gap(8), s.Justify(s.SpaceBetween)).Children(func() {
@@ -255,7 +255,7 @@ func (a *desktop) timerDialog(d *timerDialog, panel ui.Element) {
 			for i, label := range weekdays {
 				ui.Button(label).Label("定时周"+label).Checked(func() bool { return d.days.Get()[i] }).
 					Style(s.Width(34), s.Height(32), s.Padding(0), s.Checked(s.Background(soft), s.TextColor(ink), s.BorderColor(ink))).
-					Disabled(a.busy).OnClick(func() {
+					Disabled(a.queueBlocked).OnClick(func() {
 					days := d.days.Peek()
 					days[i] = !days[i]
 					if slices.Contains(days[:], true) {
@@ -265,7 +265,7 @@ func (a *desktop) timerDialog(d *timerDialog, panel ui.Element) {
 			}
 		})
 		ui.Row().Style(s.Gap(6)).Children(func() {
-			dayPresets(d.days, a.busy)
+			dayPresets(d.days, a.queueBlocked)
 		})
 	})
 	a.flag(d.custom, "只运行指定任务")
@@ -281,7 +281,7 @@ func (a *desktop) timerDialog(d *timerDialog, panel ui.Element) {
 				return fmt.Sprintf("已选 %d / %d", n, len(d.tasks))
 			}).Style(muted, s.TextColor(ink), flex)
 			for _, label := range []string{"全选", "仅已启用", "清空"} {
-				ui.Button(label).Style(smallButton, s.Padding(0, 7)).Disabled(a.busy).OnClick(func() {
+				ui.Button(label).Style(smallButton, s.Padding(0, 7)).Disabled(a.queueBlocked).OnClick(func() {
 					for _, row := range d.tasks {
 						row.selected.Set(label == "全选" || label == "仅已启用" && row.enabled)
 					}
@@ -293,7 +293,7 @@ func (a *desktop) timerDialog(d *timerDialog, panel ui.Element) {
 				ui.Text("请先在队列中添加任务").Style(muted)
 			}
 			for _, t := range d.tasks {
-				ui.Checkbox(t.selected, t.label).Disabled(a.busy).Style(s.NoShrink(true), s.MinWidth(0)).Tooltip(t.label)
+				ui.Checkbox(t.selected, t.label).Disabled(a.queueBlocked).Style(s.NoShrink(true), s.MinWidth(0)).Tooltip(t.label)
 			}
 		})
 		ui.Text("未启用的任务不会执行。之后添加的任务需在这里单独勾选。").Style(muted)

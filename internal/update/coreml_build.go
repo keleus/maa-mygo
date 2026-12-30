@@ -32,9 +32,9 @@ var uvAsset = releaseAsset{
 	size: 14761448, digest: "sha256:9f29a3f22aff771cb5695eb5e3f77e359177e6d09ea0278b0aa3928ec6b63fb1",
 }
 
-var localBuildFiles = [...]string{"run.py", "Placement.swift", "builder.patch", "ocr.patch", "MacOcr.h"}
+var localBuildFiles = [...]string{"run.py", "downloads.py", "wheels.txt", "Placement.swift", "builder.patch", "ocr.patch", "MacOcr.h"}
 
-//go:embed localbuilder/*.py localbuilder/*.swift localbuilder/*.patch localbuilder/*.h
+//go:embed localbuilder/*.py localbuilder/wheels.txt localbuilder/*.swift localbuilder/*.patch localbuilder/*.h
 var localScripts embed.FS
 
 func (u *updater) reportBuild(message string, done, total int) {
@@ -91,7 +91,7 @@ func (u *updater) compileLocal(stage string, job localBuild) error {
 			return errors.New("本机编译目录无效或含符号链接")
 		}
 	}
-	for _, name := range []string{"uv", "python", "downloads", "models", "objects", "fixtures", "source", "swift"} {
+	for _, name := range []string{"uv", "python", "wheels", "downloads", "models", "objects", "fixtures", "source", "swift"} {
 		path := filepath.Join(job.Cache, name)
 		if err := os.Mkdir(path, 0700); err != nil && !os.IsExist(err) {
 			return err
@@ -105,6 +105,7 @@ func (u *updater) compileLocal(stage string, job localBuild) error {
 		"PATH=" + filepath.Join(venv, "bin") + ":/usr/bin:/bin:/usr/sbin:/sbin", "LANG=en_US.UTF-8",
 		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0",
 		"UV_NO_CONFIG=1", "UV_NO_PROGRESS=1", "UV_CACHE_DIR=" + filepath.Join(job.Cache, "uv"),
+		"UV_HTTP_TIMEOUT=900", "UV_HTTP_RETRIES=5",
 		"UV_PYTHON_INSTALL_DIR=" + filepath.Join(job.Cache, "python"),
 		"CLANG_MODULE_CACHE_PATH=" + filepath.Join(job.Cache, "swift"),
 	}
@@ -138,19 +139,21 @@ func (u *updater) compileLocal(stage string, job localBuild) error {
 		return err
 	}
 	uv := filepath.Join(stage, "uv")
+	u.reportBuild("2/7 · 准备独立的 Python 3.13.18 运行环境…", 0, 0)
 	if err := run(uv, "venv", "--no-project", "--managed-python", "--python", "3.13.18", venv); err != nil {
-		return err
+		return fmt.Errorf("准备 Python 运行环境失败: %w", err)
 	}
 	python := filepath.Join(venv, "bin", "python")
-	if err := run(uv, "pip", "install", "--python", python, "--require-hashes", "--only-binary=:all:", "-r", "builder/coreml/requirements.txt"); err != nil {
-		return err
-	}
 	for _, file := range localBuildFiles {
 		data, err := localScripts.ReadFile("localbuilder/" + file)
 		if err != nil {
 			return err
 		}
-		if err := os.WriteFile(filepath.Join(stage, file), data, 0600); err != nil {
+		dest := filepath.Join(stage, file)
+		if file == "downloads.py" {
+			dest = filepath.Join(stage, "builder", "coreml", file)
+		}
+		if err := os.WriteFile(dest, data, 0600); err != nil {
 			return err
 		}
 	}
@@ -164,6 +167,25 @@ func (u *updater) compileLocal(stage string, job localBuild) error {
 	}
 	if err := os.WriteFile(filepath.Join(stage, "job.json"), payload, 0600); err != nil {
 		return err
+	}
+	// Check and cache the pinned source before fetching the large Python wheels.
+	if err := run(python, "-IBu", "run.py", "--source"); err != nil {
+		return fmt.Errorf("准备 MaaCore 源码失败: %w", err)
+	}
+	u.reportBuild("3/7 · 安装已锁定版本和校验值的模型转换工具…", 0, 0)
+	// Older installations may already have every wheel in uv's index cache.
+	// On a miss, use resumable downloads and keep installation fully offline.
+	pip := []string{"pip", "install", "--offline", "--python", python, "--require-hashes", "--only-binary=:all:", "-r", "builder/coreml/requirements.txt"}
+	if err := run(uv, pip...); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err := run(python, "-IBu", "run.py", "--wheels"); err != nil {
+			return fmt.Errorf("准备模型转换工具失败: %w", err)
+		}
+		if err := run(uv, append(pip, "--no-index", "--find-links", filepath.Join(job.Cache, "wheels"))...); err != nil {
+			return fmt.Errorf("安装模型转换工具失败: %w", err)
+		}
 	}
 	return run(python, "-IBu", "run.py")
 }

@@ -45,7 +45,7 @@ func (a *desktop) results(doc *document, q *queue) {
 	if doc.current.Peek() != doc.base.Selected {
 		settingsPanel("识别结果", nil, func() {
 			ui.Text("请先保存配置切换，再查看「" + q.profile.Name + "」的识别结果。").Style(muted)
-			ui.Button("保存并查看").Disabled(a.busy).OnClick(func() { a.save() })
+			ui.Button("保存并查看").Disabled(a.queueBlocked).OnClick(func() { a.save() })
 		})
 		return
 	}
@@ -56,7 +56,7 @@ func (a *desktop) results(doc *document, q *queue) {
 	loadResults := a.actions.Results
 	results := ui.NewAsync(nil, func(context.Context, struct{}) ([]workbench.Result, error) { return loadResults() })
 	settingsPanel("识别结果", func() {
-		ui.Button("刷新结果").Style(smallButton).Disabled(a.busy).OnClick(func() { ui.Refresh(results) })
+		ui.Button("刷新结果").Style(smallButton).Disabled(a.queueBlocked).OnClick(func() { ui.Refresh(results) })
 	}, func() {
 		ui.Text("当前配置 · "+q.profile.Name).Style(muted, s.SingleLine(true))
 		ui.Errored(func(err error, retry func()) {

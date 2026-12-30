@@ -45,6 +45,7 @@ type message struct {
 type operation struct {
 	action string
 	cancel context.CancelFunc
+	done   chan struct{}
 }
 
 type desktop struct {
@@ -191,18 +192,24 @@ func (a *desktop) busy() bool { return a.job.Get() != nil || a.live.Get().Busy }
 // The running queue owns a snapshot. Editing a future queue is safe, but
 // starting another operation or changing other settings remains blocked.
 func (a *desktop) editorLocked() bool {
-	if !a.busy() {
+	if !a.queueBlocked() {
 		return false
 	}
 	run := a.live.Get().Execution
 	return a.page.Get() != queuePage || run == nil || run.State != model.Running || a.stopping.Get()
 }
 
-// An automatic download yields to a manual queue. The service cancels the
-// download and waits for cleanup before it starts the requested tasks.
+// Busy also drives Stop, quit and the tray. Only exclusive work locks the
+// editor. Foreground requests can supersede a check or automatic maintenance.
 func (a *desktop) queueBlocked() bool {
+	if a.stopping.Get() {
+		return true
+	}
+	if job := a.job.Get(); job != nil {
+		return job.action != "check"
+	}
 	state := a.live.Get()
-	return a.stopping.Get() || a.job.Get() != nil || state.Busy && !state.Automatic
+	return state.Busy && !state.Automatic
 }
 
 func (a *desktop) editing() bool {

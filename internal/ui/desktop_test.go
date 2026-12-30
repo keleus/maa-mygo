@@ -684,3 +684,69 @@ func TestHistorySearchIncludesOlderLines(t *testing.T) {
 		t.Fatal("search omitted older lines")
 	}
 }
+
+func TestCoreCheckAllowsEditingAndYieldsToQueue(t *testing.T) {
+	b := newService()
+	actions := b.actions()
+	started, finished := make(chan struct{}), make(chan struct{})
+	perform := actions.Perform
+	actions.Perform = func(ctx context.Context, action, arg string, log func(string)) error {
+		if action == "check" {
+			close(started)
+			<-ctx.Done()
+			close(finished)
+			return ctx.Err()
+		}
+		select {
+		case <-finished:
+		default:
+			t.Error("ran before the version check stopped")
+		}
+		return perform(ctx, action, arg, log)
+	}
+	a, tt := mount(t, b.snapshot(), actions)
+	click(t, tt, "更新中心")
+	click(t, tt, "检查更新")
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("check did not start")
+	}
+	click(t, tt, "按所选渠道自动更新 MaaCore")
+	click(t, tt, "保存")
+	if !b.settings.AutoCore || !tt.HasExactText("停止") {
+		t.Fatal("version check locked settings or hid Stop")
+	}
+	click(t, tt, "任务队列")
+	replace(t, tt, "任务别名", "新任务名")
+	click(t, tt, "运行队列")
+	waitForCheck(t, a, tt)
+	b.expect(t, "run ")
+	if b.settings.Profiles[0].Tasks[0].Name != "新任务名" {
+		t.Fatal("queue lost edits")
+	}
+}
+
+func TestAutomaticStopRemainsAvailableAcrossStatusChanges(t *testing.T) {
+	b := newService()
+	b.status.Busy, b.status.Automatic = true, true
+	a, tt := mount(t, b.snapshot(), b.actions())
+	stops := 0
+	a.actions.Stop = func() { stops++ }
+	click(t, tt, "更新中心")
+	click(t, tt, "按所选渠道自动更新 MaaCore")
+	click(t, tt, "保存")
+	if !b.settings.AutoCore {
+		t.Fatal("automatic maintenance blocked editing")
+	}
+	click(t, tt, "停止")
+	b.status.Completed++
+	b.status.Title = "定时运行"
+	b.status.Automatic = false
+	a.statusChanged()
+	tt.Advance(time.Second)
+	click(t, tt, "停止")
+	if stops != 2 {
+		t.Fatal("new operation inherited disabled stop button")
+	}
+}

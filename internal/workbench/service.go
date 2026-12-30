@@ -51,13 +51,13 @@ type service struct {
 }
 
 type operation struct {
-	started              time.Time
-	name                 string
-	automatic, preempted bool
-	official             bool // Pin the universal runtime at job admission during compilation.
-	ctx                  context.Context
-	cancel               context.CancelFunc
-	done                 chan struct{}
+	started                       time.Time
+	name                          string
+	automatic, preempted, stopped bool
+	official                      bool // Pin the universal runtime at job admission during compilation.
+	ctx                           context.Context
+	cancel                        context.CancelFunc
+	done                          chan struct{}
 }
 
 func newService(home string, file *store.SettingsFile, settings *model.Settings, runner worker.Runner) *service {
@@ -160,6 +160,7 @@ func (s *service) close() {
 func (s *service) stop() {
 	s.mu.Lock()
 	if s.active != nil {
+		s.active.stopped = true
 		s.active.cancel()
 	}
 	s.mu.Unlock()
@@ -225,7 +226,14 @@ func (s *service) finish(op *operation, err error) {
 	}
 	op.cancel()
 	s.mu.Lock()
-	if op.preempted {
+	if op.stopped && (op.automatic || op.name == "check" || op.name == "download-client") {
+		// A download can span the start of a timer's preflight window. Count
+		// an explicit Stop at completion even if due() erased its start time.
+		s.maintenance.stopped(op.name, time.Now())
+		if op.name == "download-client" {
+			s.autoBlocked = true
+		}
+	} else if op.preempted {
 		s.maintenance.deferAction(op.name)
 	}
 	s.status.Title = title

@@ -199,6 +199,13 @@
 +    "missing": ([0, 0, 0, 0, 0], [1, 1, 1, 1, 1]),
  }
 
+@@ -32,5 +32,5 @@
+         if not file.exists():
+             subprocess.run(["curl", "-q", "-fsSL", "--proto", "=https", "--max-filesize", str(4 << 20),
+-                            "--max-time", "120", "--retry", "3", "--retry-all-errors",
++                            "--connect-timeout", "15", "--max-time", "120", "--retry", "3", "--retry-all-errors",
+                             "-o", file, row["url"]], check=True)
+         if digest(file) != row["sha256"]:
 @@ -80,4 +80,7 @@
      if report["version"] != version or (report["hits"], report["failures"]) != COUNTS[mode]:
          raise ValueError(f"incorrect version or backend counts: {report}")
@@ -207,3 +214,44 @@
 +        raise ValueError("Chinese OCR changed text or geometry")
      if report["clocks"] != [["17:29:57"]] * 3:
          raise ValueError(f"incorrect dorm clock: {report['clocks']}")
+@@ -111,4 +114,4 @@
+ def verify(runtime, fixtures):
+-    samples(fixtures)
++    # run.py has already validated and prepared the samples before compiling.
+     counts = {}
+     for mode in COUNTS:
+--- a/compiler.py
++++ b/compiler.py
+@@ -9,8 +9,7 @@
+ import subprocess
+ import tarfile
+-import tempfile
+ import time
+
+-from .models import digest
++from .downloads import dependency
+
+ CCACHE = "4.14.4"
+@@ -18,22 +17,5 @@
+ URL = f"https://github.com/ccache/ccache/releases/download/v{CCACHE}/{ARCHIVE}.tar.gz"
+ CHECKSUM = "de1429cbcd37d761c5b01153aa99f6f7df7b9a6796d0bd6661bea72782954c72"
+-
+-
+-def dependency(url, path, pin):
+-    if path.is_symlink():
+-        raise ValueError(f"unexpected dependency link: {path.name}")
+-    if not path.exists():
+-        # A cancellation must not leave a partial file in the next build's cache.
+-        with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
+-            archive = Path(tmp) / path.name
+-            subprocess.run(["curl", "-q", "-fsSL", "--proto", "=https", "--max-filesize", str(128 << 20),
+-                            "--retry", "3", "--connect-timeout", "15", "--max-time", "300",
+-                            "-o", archive, url], check=True)
+-            if digest(archive) != pin["sha256"]:
+-                raise ValueError(f"unexpected dependency: {path.name}")
+-            archive.replace(path)
+-    elif not path.is_file() or digest(path) != pin["sha256"]:
+-        raise ValueError(f"unexpected dependency: {path.name}")
+
+
+ def cache_prefix(pins):

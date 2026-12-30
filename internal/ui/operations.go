@@ -26,7 +26,7 @@ var actionNames = map[string]string{
 
 func (a *desktop) verify(taskID string) {
 	doc := a.doc.Peek()
-	if a.busy() || !doc.base.CoreReady || a.actions.Verify == nil || a.composing != nil {
+	if a.queueBlocked() || !doc.base.CoreReady || a.actions.Verify == nil || a.composing != nil {
 		return
 	}
 	draft, err := doc.snapshot(&taskID)
@@ -47,8 +47,7 @@ func (a *desktop) verify(taskID string) {
 }
 
 func (a *desktop) perform(action, argument string) {
-	manual := action == "run" || action == "run-one" || action == "run-from"
-	if a.actions.Perform == nil || a.composing != nil || a.busy() && (!manual || a.queueBlocked()) {
+	if a.actions.Perform == nil || a.composing != nil || a.queueBlocked() {
 		return
 	}
 	doc := a.doc.Peek()
@@ -87,12 +86,22 @@ func (a *desktop) perform(action, argument string) {
 // cannot overwrite the result of a later operation or survive window disposal.
 func (a *desktop) start(action, starting, success string, run func(context.Context, func(string)) error) {
 	ctx, cancel := context.WithCancel(context.Background())
-	job := &operation{action: action, cancel: cancel}
+	// A manual version check is read-only. Wait off the UI thread for it
+	// to release the service slot before starting a replacement operation.
+	previous := a.job.Peek()
+	if previous != nil {
+		previous.cancel()
+	}
+	job := &operation{action: action, cancel: cancel, done: make(chan struct{})}
 	a.job.Set(job)
 	a.syncTrayIcon()
 	a.status.Set(message{text: starting})
 	post, refresh := ui.Current().Post, a.actions.Refresh
 	go func() {
+		defer close(job.done)
+		if previous != nil {
+			<-previous.done
+		}
 		err := run(ctx, func(line string) {
 			if line = strings.TrimSpace(line); line != "" && ctx.Err() == nil {
 				post(func() {
@@ -154,14 +163,14 @@ func (a *desktop) stop() {
 	}
 	a.stopping.Set(true)
 	a.status.Set(message{text: "正在停止…"})
-	if job := a.job.Peek(); job != nil {
-		job.cancel()
-		if job.action == "verify" {
-			return
-		}
-	}
-	if a.actions.Stop != nil {
+	job := a.job.Peek()
+	// Let the service record explicit cancellation before cancelling the
+	// parent context. Otherwise a check can finish and schedule a retry first.
+	if a.actions.Stop != nil && (job == nil || job.action != "verify") {
 		a.actions.Stop()
+	}
+	if job != nil {
+		job.cancel()
 	}
 }
 
@@ -218,6 +227,10 @@ func (a *desktop) readStatus() {
 	}
 	before, now := a.live.Peek(), a.actions.Status()
 	a.live.Set(now)
+	if a.job.Peek() == nil && now.Completed != before.Completed && now.Busy {
+		// An automatic follow-up may start before the idle frame is observed.
+		a.stopping.Set(false)
+	}
 	a.syncTrayIcon()
 	if a.job.Peek() == nil && !now.Busy && (before.Busy || before.Completed != now.Completed || before.Next != now.Next) {
 		a.refreshing = true

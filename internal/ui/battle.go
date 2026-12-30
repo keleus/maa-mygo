@@ -371,7 +371,7 @@ func (a *desktop) bookEntry(profileID string, f *profileForm, entry model.Entry,
 	ui.Column().Style(s.NoShrink(true), s.Radius(10), s.Background(tint), s.Padding(9), s.Gap(6)).Children(func() {
 		ui.Row().Style(s.Gap(3)).Children(func() {
 			if i >= 0 {
-				ui.Checkbox(f.flag[entryKey("checked", i)], "").Label(fmt.Sprintf("勾选第 %d 份作业", i+1)).Disabled(a.busy)
+				ui.Checkbox(f.flag[entryKey("checked", i)], "").Label(fmt.Sprintf("勾选第 %d 份作业", i+1)).Disabled(a.queueBlocked)
 			}
 			ui.Text(label).Style(caption, flex, s.SingleLine(true)).Tooltip(label)
 			if i >= 0 {
@@ -411,7 +411,7 @@ func (a *desktop) bookEntry(profileID string, f *profileForm, entry model.Entry,
 		ui.Text(kind+" · "+entry.Stage).Style(muted, s.SingleLine(true)).Tooltip(entry.Filename)
 		if i >= 0 && entry.Kind == "Normal" {
 			ui.Row().Style(s.Gap(10)).Children(func() {
-				ui.Checkbox(f.flag[entryKey("raid", i)], "突袭").Label(fmt.Sprintf("第 %d 份作业突袭", i+1)).Disabled(a.busy)
+				ui.Checkbox(f.flag[entryKey("raid", i)], "突袭").Label(fmt.Sprintf("第 %d 份作业突袭", i+1)).Disabled(a.queueBlocked)
 				a.textField(f.text[entryKey("nav", i)]).Placeholder("导航关卡（自动）").Label(fmt.Sprintf("第 %d 份作业导航关卡", i+1)).Style(input, flex)
 			})
 		}

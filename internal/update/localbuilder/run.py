@@ -7,12 +7,13 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parent
 # The Go updater authenticated this snapshot and started Python in isolated mode.
 sys.path.insert(0, str(ROOT / "builder"))
-from coreml import build, check, compiler, models, preflight
+from coreml import build, check, compiler, models
 
 OFFLINE = "MAA_MAC_TEST" in os.environ
 LABEL = {"skill": "技能", "direction": "朝向", "bars": "血条", "det": "文字检测", "rec": "文字识别"}
@@ -48,28 +49,59 @@ def clone(src, dest):
         shutil.copytree(src, dest, symlinks=True)
 
 
-def source_tree(source, commit, cache):
+def git_download(source, args, label):
+    # checkout also fetches missing blobs from the promisor remote. A TLS
+    # failure there used to abort the entire build after package installation.
+    for i, protocol in enumerate((None, "HTTP/1.1", "HTTP/1.1")):
+        options = ["-c", "http.lowSpeedLimit=1024", "-c", "http.lowSpeedTime=30"]
+        if protocol:
+            options += ["-c", "http.version=" + protocol]
+        try:
+            return git(source, *options, *args)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+            detail = (exc.stderr or b"").decode(errors="replace").strip()
+            timed_out = isinstance(exc, subprocess.TimeoutExpired)
+            transient = timed_out or any(x in detail.lower() for x in (
+                "tls", "ssl connect", "http/2", "rpc failed", "early eof", "connection reset",
+                "couldn't connect", "failed to connect", "could not resolve", "timed out",
+                "operation too slow", "unexpected disconnect", "http 5", "error: 5"))
+            if OFFLINE or i == 2 or not transient:
+                reason = "下载超时" if timed_out else (detail.splitlines() or [str(exc)])[0]
+                hint = "，请检查网络后重试" if transient and not OFFLINE else ""
+                raise RuntimeError(f"{label}失败{hint} · {reason}") from None
+            report(f"{label}连接中断，使用 HTTP/1.1 重试（{i + 1}/2）")
+            time.sleep(2 ** i)
+
+
+def git(source, *args):
+    return subprocess.run(["/usr/bin/git", "-c", "core.hooksPath=/dev/null", *args],
+                          cwd=source, check=True, timeout=360, stdin=subprocess.DEVNULL,
+                          capture_output=True).stdout.decode().strip()
+
+
+def source_tree(source, commit, cache, official):
     if not re.fullmatch("[0-9a-f]{40}", commit):
         raise ValueError("invalid upstream revision")
     source.mkdir()
 
-    def git(*args):
-        subprocess.run(["/usr/bin/git", "-c", "core.hooksPath=/dev/null", *args],
-                       cwd=source, check=True, timeout=360, stdin=subprocess.DEVNULL)
-
     # Only immutable Git objects are reusable. Never import .git/config or hooks.
-    git("init", "-q")
-    git("remote", "add", "origin", "https://github.com/MaaAssistantArknights/MaaAssistantArknights.git")
-    git("sparse-checkout", "init", "--cone")
-    git("sparse-checkout", "set", "src/MaaCore", "include", "3rdparty", "tools", "cmake", "resource/onnx", "resource/PaddleOCR")
+    git(source, "init", "-q")
+    git(source, "remote", "add", "origin", "https://github.com/MaaAssistantArknights/MaaAssistantArknights.git")
+    weights = models.weights(official)
+    paths = [p.relative_to(official).as_posix() for p in weights.values()]
+    git(source, "sparse-checkout", "set", "--no-cone", "/*", "!/*/", "/src/MaaCore/",
+        "/include/", "/3rdparty/", "/cmake/", "/tools/maadeps-download.py", *("/" + p for p in paths))
     objects = source / ".git/objects/pack"
-    # Earlier sparse checkouts did not include the OCR weights.
-    saved = cache / ("ocr-" + commit)
+    # The smaller cache omits weights and cannot be used by older clients.
+    saved = cache / ("code-" + commit)
+    legacy = cache / ("ocr-" + commit)
+    if not saved.is_symlink() and not saved.exists() and legacy.is_dir():
+        saved = legacy
     if saved.is_symlink():
         raise ValueError("unexpected source cache link")
     if saved.is_dir():
-        git("config", "remote.origin.promisor", "true")
-        git("config", "remote.origin.partialclonefilter", "blob:none")
+        git(source, "config", "remote.origin.promisor", "true")
+        git(source, "config", "remote.origin.partialclonefilter", "blob:none")
         for path in saved.iterdir():
             if (not re.fullmatch(r"pack-[a-f0-9]{40}\.(pack|idx|promisor|rev)", path.name)
                     or not path.is_file() or path.is_symlink()):
@@ -80,18 +112,33 @@ def source_tree(source, commit, cache):
     elif OFFLINE:
         raise ValueError("missing offline source fixture")
     else:
-        git("fetch", "--quiet", "--no-tags", "--depth=1", "--filter=blob:none", "origin", commit)
-    git("checkout", "-q", "--detach", commit)
+        report("正在获取当前 Alpha 的提交和文件清单…")
+        git_download(source, ["fetch", "--quiet", "--no-tags", "--depth=1", "--filter=blob:none",
+                              "origin", commit], "获取 MaaCore 提交")
+    # Supply exactly the base blobs from the installed Alpha before Git
+    # fetches missing files. Overlay weights are checked separately later.
+    for (key, path), relative in zip(weights.items(), paths, strict=True):
+        if path.resolve() != official.resolve() / relative or not path.is_file() or not 0 < path.stat().st_size <= 128 << 20:
+            raise ValueError(f"官方核心的{LABEL[key]}模型文件无效")
+        entry = git(source, "ls-tree", commit, "--", relative)
+        blob = git(source, "-c", "core.compression=0", "hash-object", "-w", "--no-filters", str(path))
+        if entry != f"100644 blob {blob}\t{relative}":
+            raise ValueError(f"官方核心的{LABEL[key]}模型与源码版本不一致，请先修复官方核心")
+    report("已核对并复用官方核心的五份模型，正在检出编译所需源码…")
+    git_download(source, ["checkout", "-q", "--detach", commit], "检出 MaaCore 源码")
+    build.validate_source(source, SimpleNamespace(commit=commit))
     if not saved.exists():
         with tempfile.TemporaryDirectory(dir=cache) as d:
             clone(objects, Path(d) / "pack")
             (Path(d) / "pack").rename(saved)
         for old in cache.iterdir():
-            if old != saved and re.fullmatch("(ocr-)?[0-9a-f]{40}", old.name) and old.is_dir() and not old.is_symlink():
+            if old != saved and re.fullmatch("(ocr-|code-)?[0-9a-f]{40}", old.name) and old.is_dir() and not old.is_symlink():
                 shutil.rmtree(old)
 
 
 def prepare_runtime(job, source, runtime):
+    from coreml import preflight
+
     official = Path(job["official"])
     if not re.fullmatch(r"[vA-Za-z0-9.-]+\+mygo\.coreml\.local\.[0-9a-f]{24}", job["version"]):
         raise ValueError("invalid local version")
@@ -153,10 +200,11 @@ def stage_models(runtime, cache, header):
     return models.prepare(runtime, staged, header), changed
 
 
-def replay(runtime, cache):
-    # Keep only the digest-checked PNGs. A cancelled curl cannot poison retries.
+def prepare_fixtures(cache):
+    # Resolve network inputs before starting the expensive native build.
     fixtures = ROOT / "fixtures"
     fixtures.mkdir()
+    missing = []
     for case in check.CASES:
         file = case["name"] + ".png"
         path = cache / file
@@ -164,17 +212,34 @@ def replay(runtime, cache):
             shutil.copyfile(path, fixtures / file)
         elif OFFLINE:
             raise ValueError("missing offline replay fixture")
-    counts = check.verify(runtime, fixtures)
-    for case in check.CASES:
-        file = case["name"] + ".png"
-        (fixtures / file).replace(cache / file)
-    return counts
+        else:
+            missing.append(case)
+    try:
+        check.samples(fixtures)
+    finally:
+        # Preserve successful downloads even if another request failed.
+        for case in missing:
+            file = case["name"] + ".png"
+            path = fixtures / file
+            if path.is_file() and not path.is_symlink() and models.digest(path) == case["sha256"]:
+                with tempfile.TemporaryDirectory(dir=cache) as tmp:
+                    copy = Path(tmp) / file
+                    shutil.copyfile(path, copy)
+                    copy.replace(cache / file)
+    return fixtures
 
 
 def main():
     job = json.loads((ROOT / "job.json").read_text())
     cache = Path(job["cache"])
     source = ROOT / "upstream"
+    if sys.argv[1:] == ["--wheels"]:
+        from coreml.downloads import prepare_wheels
+        prepare_wheels(ROOT, cache / "wheels")
+        return
+    if sys.argv[1:] == ["--source"]:
+        source_tree(source, job["commit"], cache / "source", Path(job["official"]))
+        return
     runtime = ROOT / job["version"]
     downloads = cache / "downloads"
     if OFFLINE:
@@ -182,9 +247,11 @@ def main():
             if not (downloads / name).is_file():
                 raise ValueError("missing offline dependency: " + name)
     report("3/7 · 检查官方源码、依赖与 ONNX 输入输出…")
-    source_tree(source, job["commit"], cache / "source")
     originals = prepare_runtime(job, source, runtime)
+    report("3/7 · 准备已校验的 MaaUtils 和 MaaDeps 编译依赖…")
     build.prepare_source(source, downloads)
+    report("3/7 · 准备离线回放样本…")
+    fixtures = prepare_fixtures(cache / "fixtures")
     core = source / "src/MaaCore"
     subprocess.run(["/usr/bin/patch", "-f", "-F", "0", "-p1", "-i", ROOT / "ocr.patch"],
                    cwd=core, stdin=subprocess.DEVNULL, check=True)
@@ -202,7 +269,7 @@ def main():
                                   parallel=max(1, min(6, (os.cpu_count() or 4) - 2)), downloads=downloads)
     build.install_libraries(work / "build", runtime)
     report("6/7 · 离线回放战斗、基建文字、宿舍时钟与模型回退…")
-    checks = replay(runtime, cache / "fixtures")
+    checks = check.verify(runtime, fixtures)
     for name in changed:
         entry = cache / "models" / name
         if entry.exists():

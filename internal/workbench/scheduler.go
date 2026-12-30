@@ -16,6 +16,21 @@ import (
 type maintenance map[string]time.Time
 
 func (m maintenance) deferAction(name string) { delete(m, name) }
+
+// Skip only the current cycle. A timer or a normal interval can make the
+// checks due again. Unrelated checks with their own deadlines keep them.
+func (m maintenance) stopped(name string, now time.Time) {
+	if name == "check" {
+		name = "auto-core"
+	}
+	m.started(name, now)
+	for key, last := range m {
+		if last.IsZero() {
+			m[key] = now
+		}
+	}
+}
+
 func (m maintenance) started(name string, now time.Time) {
 	switch name {
 	case "setup":
@@ -48,7 +63,7 @@ func (m maintenance) due(cfg *model.Settings, now time.Time, ready, compiling bo
 		last := m[check.name]
 		if last.IsZero() || last.After(now) || now.Sub(last) >= time.Duration(cfg.UpdateHours)*time.Hour ||
 			(ok && now.Before(next) && !now.Before(lead) && last.Before(lead)) {
-			delete(m, check.name) // remember preflight even when the device is busy
+			m[check.name] = time.Time{} // pending in this maintenance cycle
 			// Keep preflight checks due even when a build spans the timer.
 			// Runtime writers share its lock. Wait for the compiler's wake-up
 			// without occupying the device queue or blocking client checks.
@@ -189,7 +204,9 @@ func (s *service) tick(now time.Time) (deadline time.Time) {
 	s.enqueue(jobs, layers, now)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.closing || s.status.Restart {
+	// A completion signals a fresh tick. Do not let the old timestamp
+	// invalidate Stop or start maintenance against a stale installation.
+	if s.closing || s.status.Restart || completed != s.status.Completed {
 		return
 	}
 	if !cfg.AutoCoreML {
@@ -241,10 +258,9 @@ func (s *service) tick(now time.Time) (deadline time.Time) {
 			return
 		}
 		name = "rest"
-	case firstBuild && !s.initialCompileTried && s.build == nil && completed == s.status.Completed &&
+	case firstBuild && !s.initialCompileTried && s.build == nil &&
 		(name == "" || name == "auto-client"):
 		// Wait for pending runtime updates, but never require them to succeed.
-		// A completion during the manifest read already scheduled a fresh tick.
 		_ = s.startCompileLocked(true)
 		if name == "" {
 			return

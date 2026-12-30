@@ -34,11 +34,6 @@ func (a *desktop) header(doc *document, compact bool, dirty *ui.Memo[bool]) {
 			ui.Spacer()
 		}
 		ui.Show(a.busy, func() {
-			ui.Show(func() bool {
-				return a.live.Get().Automatic && !a.queueBlocked() && doc.base.CoreReady && a.actions.Perform != nil
-			}, func() {
-				ui.PrimaryButton("运行队列").Style(control).Tooltip("暂停自动更新并运行当前队列").Disabled(func() bool { return !queueEnabled(doc.queue()) }).OnClick(func() { a.runQueue("run", "") })
-			})
 			ui.Button(func() string {
 				if a.stopping.Get() {
 					return "正在停止…"
@@ -49,7 +44,8 @@ func (a *desktop) header(doc *document, compact bool, dirty *ui.Memo[bool]) {
 				}
 				return "停止"
 			}).Style(control, s.TextColor(s.Palette.Danger)).Disabled(a.stopping).OnClick(a.stop)
-		}, func() {
+		})
+		ui.Show(func() bool { return !a.queueBlocked() }, func() {
 			ui.Show(func() bool { return a.battleContext(doc) }, func() {
 				disabled := func() bool { return a.noAction() || !doc.base.CoreReady || !bookReady(doc) }
 				ui.Button("验证作业").Style(control).Disabled(disabled).OnClick(func() { a.activeRun(true) })
@@ -89,7 +85,7 @@ func (a *desktop) header(doc *document, compact bool, dirty *ui.Memo[bool]) {
 			ui.Text(appName).Style(s.FontSize(20), s.FontWeight(s.Bold))
 		}
 		if len(doc.queues) > 0 {
-			picker := ui.Button("").Label("切换配置").Style(control, s.MaxWidth(170), s.MinWidth(80)).Disabled(a.busy)
+			picker := ui.Button("").Label("切换配置").Style(control, s.MaxWidth(170), s.MinWidth(80)).Disabled(a.queueBlocked)
 			if compact {
 				picker.Style(flex, s.Padding(0, 8))
 			}
@@ -121,7 +117,7 @@ func (a *desktop) header(doc *document, compact bool, dirty *ui.Memo[bool]) {
 			if dark {
 				symbol, label = sun, "切换到浅色模式"
 			}
-			iconButton(label, symbol, func() { doc.dark.Set(!dark) }).Disabled(a.busy)
+			iconButton(label, symbol, func() { doc.dark.Set(!dark) }).Disabled(a.queueBlocked)
 		})
 		if !compact {
 			actions()
@@ -185,7 +181,7 @@ func (a *desktop) list(doc *document, q *queue, editing *ui.Signal[bool]) {
 							m.Item("从此项运行").Disabled(a.queueBlocked() || !doc.base.CoreReady).OnClick(func() { a.runQueue("run-from", d.task.ID) })
 							m.Separator()
 						}
-						m.Item("只验证此项").Disabled(a.busy() || !doc.base.CoreReady || a.actions.Verify == nil).
+						m.Item("只验证此项").Disabled(a.queueBlocked() || !doc.base.CoreReady || a.actions.Verify == nil).
 							OnClick(func() { a.verify(d.task.ID) })
 						if a.actions.NewID != nil {
 							i := slices.Index(q.tasks.Peek(), d)

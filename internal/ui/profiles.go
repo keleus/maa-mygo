@@ -12,7 +12,7 @@ import (
 	"github.com/keleus/maa-mygo/internal/transfer"
 )
 
-func (a *desktop) cannotConfigure() bool { return a.actions.Configure == nil || a.busy() }
+func (a *desktop) cannotConfigure() bool { return a.actions.Configure == nil || a.queueBlocked() }
 
 func (a *desktop) preferences(doc *document, q *queue) {
 	f, g := doc.settings.profiles[q.profile.ID], doc.settings.global
@@ -24,7 +24,7 @@ func (a *desktop) preferences(doc *document, q *queue) {
 				selected := p.ID == q.profile.ID
 				ui.Button("").Label("使用配置 "+p.Name).Style(s.Height(50), s.NoShrink(true), s.Padding(0, 12), s.Gap(12),
 					s.Background(tint), s.BorderWidth(0), s.Checked(s.Background(soft), s.TextColor(ink))).
-					Checked(selected).Disabled(a.busy).OnClick(func() { doc.current.Set(i) }).Children(func() {
+					Checked(selected).Disabled(a.queueBlocked).OnClick(func() { doc.current.Set(i) }).Children(func() {
 					ui.Text(p.Name).Style(caption, flex, s.SingleLine(true))
 					ui.Text(fmt.Sprintf("%d 项任务 · %d 个定时", doc.queues[i].taskCount(), len(p.Timers))).Style(muted)
 					if selected {
@@ -70,7 +70,7 @@ func (a *desktop) preferences(doc *document, q *queue) {
 				name := fmt.Sprintf("Bark 设备 %d", i+1)
 				ui.Row().Style(s.NoShrink(true), s.Gap(8)).Children(func() {
 					ui.Text(name).Style(caption, flex)
-					ui.Switch(row.enabled, "").Label("启用 " + name).Disabled(a.busy)
+					ui.Switch(row.enabled, "").Label("启用 " + name).Disabled(a.queueBlocked)
 					ui.Button("测试").Label("测试 " + name).Style(smallButton).Disabled(func() bool {
 						return a.noAction() || !row.enabled.Get() || strings.TrimSpace(row.address.Get()) == ""
 					}).OnClick(func() {
@@ -78,7 +78,7 @@ func (a *desktop) preferences(doc *document, q *queue) {
 							a.perform("test-push", fmt.Sprint(i+1))
 						})
 					})
-					ui.Button("移除").Label("移除 " + name).Style(smallButton).Disabled(a.busy).OnClick(func() {
+					ui.Button("移除").Label("移除 " + name).Style(smallButton).Disabled(a.queueBlocked).OnClick(func() {
 						next := slices.Delete(slices.Clone(rows), i, i+1)
 						if len(next) == 0 {
 							next = append(next, newBarkDevice(model.PushTarget{}))
@@ -89,7 +89,7 @@ func (a *desktop) preferences(doc *document, q *queue) {
 				a.textField(row.address).Password(true).Placeholder("设备密钥或推送链接").Label(name+" 推送地址").Style(input, s.NoShrink(true))
 			}
 		}, slices.Equal)
-		ui.Button("添加 Bark 设备").Style(smallButton).Disabled(a.busy).OnClick(func() {
+		ui.Button("添加 Bark 设备").Style(smallButton).Disabled(a.queueBlocked).OnClick(func() {
 			f.bark.Set(append(slices.Clone(f.bark.Peek()), newBarkDevice(model.PushTarget{})))
 		})
 		a.flag(f.flag["webhook"], "启用 Webhook")

@@ -149,7 +149,7 @@ func (a *desktop) inspector(doc *document, q *queue, d *taskDraft, editing *ui.S
 			ui.Button("从此项运行").Style(button).Disabled(runBlocked).OnClick(func() { a.runQueue("run-from", d.task.ID) })
 		}
 		ui.Button("只验证此项").Style(button, s.TextColor(ink)).Disabled(func() bool {
-			return a.busy() || !doc.base.CoreReady || a.actions.Verify == nil
+			return a.queueBlocked() || !doc.base.CoreReady || a.actions.Verify == nil
 		}).OnClick(func() { a.verify(d.task.ID) })
 	})
 }

@@ -256,3 +256,48 @@ func TestScheduledFailureStillClosesEmulatorOnly(t *testing.T) {
 		t.Fatalf("expected close failure log, got %v", logs)
 	}
 }
+
+func TestStopMaintenanceDuringTimerPreflight(t *testing.T) {
+	s, timer := clockFixture(t)
+	cfg := s.editor.saved
+	cfg.AutoCore, cfg.AutoResource, cfg.AutoClient = true, true, true
+	cfg.UpdateLeadMinutes = 5
+	start := timer.Add(-6 * time.Minute)
+	stop := timer.Add(-4 * time.Minute)
+	m := s.maintenance
+	if got := m.due(cfg, start, true, false); got != "auto-core" {
+		t.Fatal(got)
+	}
+	m.started("auto-core", start)
+	// A tick during the download discovers the upcoming timer.
+	if got := m.due(cfg, stop, true, false); got != "auto-core" {
+		t.Fatal("missing preflight", got)
+	}
+	m.stopped("auto-core", stop)
+	if got := m.due(cfg, stop.Add(time.Second), true, false); got != "" {
+		t.Fatal("explicit Stop immediately restarted maintenance", got)
+	}
+	if got := m.due(cfg, stop.Add(time.Duration(cfg.UpdateHours)*time.Hour), true, false); got != "auto-core" {
+		t.Fatal("normal maintenance never resumed", got)
+	}
+}
+
+func TestExplicitStopWinsOverMaintenancePreemption(t *testing.T) {
+	for _, name := range []string{"auto-core", "download-client"} {
+		t.Run(name, func(t *testing.T) {
+			s, _ := clockFixture(t)
+			s.mu.Lock()
+			op := s.beginLocked(s.ctx, name, true)
+			op.preempted = true
+			s.mu.Unlock()
+			s.stop()
+			s.finish(op, op.ctx.Err())
+			if !errors.Is(op.ctx.Err(), context.Canceled) || s.snapshot().Busy {
+				t.Fatal("operation not stopped")
+			}
+			if name == "auto-core" && s.maintenance[name].IsZero() || name == "download-client" && !s.autoBlocked {
+				t.Fatal("explicit Stop left an immediate retry")
+			}
+		})
+	}
+}
