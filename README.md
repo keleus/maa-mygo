@@ -2,9 +2,9 @@
 
 **MaaMyGO** 是面向 Apple Silicon Mac 的非官方《明日方舟》自动化客户端。界面和任务管理使用 [MyGo](https://github.com/egoist/mygo) 与 Go 编写，游戏识别和操作交给 [MaaCore](https://github.com/MaaAssistantArknights/MaaAssistantArknights)。支持 macOS 14 及以上版本。
 
-[下载 CI 构建](https://github.com/keleus/maa-mygo/actions/workflows/mygo.yml) · [使用指南](docs/guide.md) · [版本与更新](docs/client-update.md) · [识别性能测试](docs/recognition.md)
+[下载 CI 构建](https://github.com/keleus/maa-mygo/actions/workflows/mygo.yml) · [使用指南](docs/guide.md) · [界面与交互规范](docs/ui-design.md) · [版本与更新](docs/client-update.md) · [识别性能测试](docs/recognition.md)
 
-![MaaMyGO 的任务队列与理智作战设置](docs/images/mygo-queue.png)
+**常用入口**　[配置基建排班表](docs/guide.md#基建排班表) · [设置定时范围](docs/guide.md#定时与完成后动作) · [查看执行进度](docs/guide.md#任务执行)
 
 ## 安装与升级
 
@@ -19,7 +19,9 @@ Stable、Beta 和 Alpha 升级符合条件时会优先使用 [maa-core-delta](ht
 
 ## 可以做什么
 
-- 管理多套配置，拖动排列任务，为任务设置周计划，验证单项或从指定位置开始运行。
+- 管理多套配置，搜索、复制、拖动排列任务，为任务设置周计划，验证单项或从指定位置开始运行。
+- 从内置排班表或本地 JSON 开始，按班次编辑房间干员、平移全天时段，检查空档和重叠，另存副本后用于当前任务。
+- 在「任务执行」跟踪当前步骤、下一项、耗时和本次日志。返回队列调整下次配置时，仍可随时回到执行进度。
 - 连接 ADB 模拟器或 PlayCover，按区服筛选开放关卡，运行理智作战、公开招募、基建换班等任务。
 - 载入本地文件、内置作业与作业站编号，验证自动编队，查看识别结果、作战日报和运行记录。
 - 设置一次性或重复定时计划，选择忙时跳过、排队或中断。应用驻留期间可自动更新和安排智能休息回访。
