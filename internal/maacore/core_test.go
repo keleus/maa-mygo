@@ -275,9 +275,13 @@ func TestDeviceSettingsAndExplicitConnect(t *testing.T) {
 		}
 		c.device = d
 		attempts := 0
+		wantFile := adb
+		if !d.play() && strings.ContainsAny(adb, " \t()[]*?\\{}") {
+			wantFile = "'" + adb + "'"
+		}
 		c.api.connect = func(_ uintptr, file, address, config string) uint8 {
 			attempts++
-			if file != adb || address != "fixture" || config != tc.want {
+			if file != wantFile || address != "fixture" || config != tc.want {
 				t.Fatal(file, address, config)
 			}
 			return 1
@@ -293,6 +297,33 @@ func TestDeviceSettingsAndExplicitConnect(t *testing.T) {
 		}
 		if attempts != 1 {
 			t.Fatal("unexpected connect calls", attempts)
+		}
+	}
+}
+
+func TestConnectQuotesADBOnlyInShellTemplates(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "Android Tools (arm64)", "fake-adb")
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, touch := range []string{"adb", "maatouch", "minitouch", "MaaFwAdb", "MacPlayTools"} {
+		c := fakeCore(t)
+		c.device = device{adb: path, touch: touch, address: "fixture"}
+		want := "'" + path + "'"
+		if touch == "MaaFwAdb" || touch == "MacPlayTools" {
+			want = path
+		}
+		c.api.connect = func(_ uintptr, got, _, _ string) uint8 {
+			if got != want {
+				t.Fatalf("%s: got %q, want %q", touch, got, want)
+			}
+			return 1
+		}
+		if err := c.Connect(); err != nil || c.device.adb != path {
+			t.Fatal(touch, c.device.adb, err)
 		}
 	}
 }
