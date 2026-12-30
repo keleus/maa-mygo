@@ -57,18 +57,26 @@ func (a *desktop) inspector(doc *document, q *queue, d *taskDraft, editing *ui.S
 			Style(s.Hover(s.TextColor(s.Palette.Danger)))
 	})
 	size := ui.Current().Size()
-	ui.ScrollView().Style(flex, s.Padding(16, 21), s.Gap(func() float32 {
-		if size.Get().Height < 700 {
-			return 12
+	scroll := ui.NewScrollState()
+	ui.Watch(d.tab.Get, func(next, old int) {
+		if next != old {
+			scroll.ScrollTo(0, 0)
 		}
-		return 18
+	})
+	ui.ScrollView().TrackScroll(scroll).Style(flex, s.Padding(14, 16), s.Gap(func() float32 {
+		if size.Get().Height < 700 {
+			return 10
+		}
+		return 14
 	})).Children(func() {
 		ui.Row().Style(s.Gap(12)).Children(func() {
 			label := ui.Text("任务别名").Style(caption)
 			a.textField(d.name).Placeholder(d.kind.Name).Label("任务别名").LabelledBy(label).Style(input, flex)
 			ui.Switch(d.enabled, "启用任务").Disabled(a.editorLocked)
 		})
-		ui.Divider().Style(s.Background(line))
+		if len(parameterGroups[d.task.Kind]) == 0 {
+			ui.Divider().Style(s.Background(line))
+		}
 		ui.Show(d.rawMode, func() {
 			ui.Text("任务参数 · JSON").Style(caption)
 			a.textArea(d.raw).Label("JSON 参数").Style(s.Height(246), s.Padding(12), s.Radius(8), s.Background(tint))
@@ -78,7 +86,7 @@ func (a *desktop) inspector(doc *document, q *queue, d *taskDraft, editing *ui.S
 				return
 			}
 			ui.Row().Style(s.Gap(6)).Children(func() {
-				ui.Segmented(d.tab, "作战设置", "更多参数").Label("参数编辑方式")
+				ui.Column().Style(flex, s.MaxWidth(265)).Children(func() { taskTabs(d.tab, "参数编辑方式", "作战设置", "更多参数") })
 				ui.Spacer()
 				ui.Show(func() bool { return d.tab.Get() == 0 }, func() {
 					ui.Switch(d.stages.alternate, "备选关卡").Disabled(a.editorLocked).Tooltip("开启后可拖动排序，关闭后保存只保留第一关")
@@ -205,13 +213,22 @@ func (a *desktop) parameters(d *taskDraft) {
 			}
 		})
 	}
+	if groups := parameterGroups[d.task.Kind]; len(groups) > 0 {
+		a.groupedParameters(d, groups)
+		return
+	}
 	if len(fields) == 0 {
 		ui.Text("此任务无需额外设置").Style(muted)
 		return
 	}
 	query := ui.NewSignal("")
 	if len(fields) > 8 {
-		ui.SearchField(query).Placeholder("搜索参数名称或字段").Label("搜索参数").Style(s.Height(32))
+		ui.Watch(d.reveal.Get, func(p, _ *parameter) {
+			if p != nil {
+				query.Set("")
+			}
+		})
+		ui.SearchField(query).Placeholder("搜索参数名称或字段").Label("搜索参数").Style(searchInput, s.Height(32))
 	}
 	filtered := ui.NewMemoFunc(func() []*parameter {
 		q := strings.ToLower(strings.TrimSpace(query.Get()))
@@ -225,19 +242,39 @@ func (a *desktop) parameters(d *taskDraft) {
 	}, slices.Equal)
 	ui.Show(func() bool { return len(filtered.Get()) == 0 }, func() { ui.Text("没有匹配的参数").Style(muted) })
 	ui.For(filtered, func(p *parameter) string { return p.spec.Key }, func(p *parameter) {
-		if p.flag != nil {
-			ui.Row().Style(s.Gap(12), s.MinHeight(33)).Children(func() {
-				ui.Column().Style(flex, s.Gap(3)).Children(func() {
-					ui.Text(p.spec.Title).Style(caption).Tooltip(p.spec.Key)
-					if p.spec.Hint != "" {
-						ui.Text(p.spec.Hint).Style(muted)
-					}
-				})
-				ui.Switch(p.flag, "").Label(p.spec.Title).Disabled(a.editorLocked)
-			})
-			return
+		a.parameterControl(d, p)
+	})
+}
+
+func (a *desktop) parameterControl(d *taskDraft, p *parameter) {
+	if p.spec.Type == "strings" {
+		a.stringList(d, p)
+		return
+	}
+	if (p.spec.Key == "drops" || p.spec.Key == "plans") && a.targets(d, p) {
+		return
+	}
+	if p.spec.Key == "recruitment_time" && a.recruitmentTimes(p) {
+		return
+	}
+	if p.flag != nil {
+		switchRow(p.flag, p.spec.Title).Style(s.MinHeight(33)).Tooltip(p.spec.Key).Disabled(a.editorLocked)
+		if p.spec.Hint != "" {
+			ui.Text(p.spec.Hint).Style(muted)
 		}
-		a.field(d, p, false)
+		return
+	}
+	a.field(d, p, false)
+}
+
+// A failed save may switch the selected task, group and search state before
+// this field exists. Consume the request only when its own view is mounted.
+func (d *taskDraft) revealField(p *parameter, box ui.Element) {
+	ui.Watch(d.reveal.Get, func(target, _ *parameter) {
+		if target == p {
+			box.ScrollIntoView(ui.ScrollIntoViewOptions{Align: s.Center, NearestContainer: true})
+			d.reveal.Set(nil)
+		}
 	})
 }
 
@@ -251,6 +288,7 @@ func (a *desktop) field(d *taskDraft, p *parameter, fight bool) {
 	})
 	invalid := func() bool { return problem.Get() != "" }
 	box := ui.Column().Style(s.Gap(5), s.NoShrink(true))
+	d.revealField(p, box)
 	if fight {
 		box.Style(flex, s.Basis(0))
 	}

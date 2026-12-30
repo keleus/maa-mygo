@@ -57,6 +57,7 @@ type Actions struct {
 	Editing    func(bool)
 	Results    func() ([]Result, error)
 	Stages     func(client, query string, openOnly bool) []Stage
+	ItemNames  func() map[string]string
 	Builtins   func(query string) []Result
 	Shifts     *ShiftLibrary
 }

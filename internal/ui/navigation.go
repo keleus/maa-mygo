@@ -36,6 +36,15 @@ func (a *desktop) view() {
 			editing.Set(false)
 		}
 	})
+	// A child editor opened in the wide inspector must still return to that
+	// inspector if the window was narrowed while the editor was open.
+	ui.Watch(func() bool {
+		return a.page.Get() == queuePage && (a.targetEdit.Get() != nil || a.stageValue.Get() != nil)
+	}, func(open, _ bool) {
+		if open {
+			editing.Set(true)
+		}
+	})
 	ui.DynamicOn(a.doc.Get, func(doc *document) {
 		ui.Watch(doc.dark.Get, func(dark, _ bool) { c.SetTheme(theme(dark)) })
 		size := c.Size()
@@ -55,6 +64,15 @@ func (a *desktop) view() {
 							})
 							return
 						}
+						ui.Watch(func() bool {
+							d := q.current()
+							return d != nil && d.reveal.Get() != nil
+						}, func(reveal, _ bool) {
+							if reveal {
+								editing.Set(true)
+								a.page.Set(queuePage)
+							}
+						})
 						ui.DynamicOn(a.page.Get, func(where page) {
 							a.pageContent(doc, q, where, compact, editing)
 						})

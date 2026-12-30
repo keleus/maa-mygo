@@ -85,12 +85,12 @@ func Params(kind string, params, device map[string]any) map[string]any {
 		}
 	case "Roguelike":
 		for k := range p {
-			if !rogueActive(params, k) {
+			if !RogueFieldActive(params, k) {
 				delete(p, k)
 			}
 		}
 		for _, key := range []string{"monthly_squad_auto_iterate", "monthly_squad_check_comms", "deep_exploration_auto_iterate"} {
-			if _, ok := p[key]; !ok && rogueActive(params, key) {
+			if _, ok := p[key]; !ok && RogueFieldActive(params, key) {
 				p[key] = true
 			}
 		}
@@ -106,7 +106,8 @@ func Params(kind string, params, device map[string]any) map[string]any {
 	return p
 }
 
-func rogueActive(p map[string]any, key string) bool {
+// RogueFieldActive reports whether an option applies to this theme and mode.
+func RogueFieldActive(p map[string]any, key string) bool {
 	theme, _ := p["theme"].(string)
 	mode := integer(p["mode"], 0)
 	flight := theme == "BlackFlow" && mode == 0 && p["blackflow_flight"] == true

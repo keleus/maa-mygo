@@ -325,6 +325,14 @@ func (cat *Catalog) Calendar(client string, now time.Time) *Calendar {
 	return New(cat.events, client, now)
 }
 
+// ItemNames returns a detached ID-to-name index, respecting resource overlays.
+func (cat *Catalog) ItemNames() map[string]string {
+	if cat == nil {
+		return nil
+	}
+	return maps.Clone(cat.items)
+}
+
 // MainStages returns a copy of the catalog's main story stage list.
 func (cat *Catalog) MainStages() []Stage {
 	if cat == nil {

@@ -186,6 +186,7 @@ func (a *desktop) stageList(rows *ui.Signal[[]*ui.Signal[string]]) {
 func (a *desktop) stageDialog(value *ui.Signal[string], panel ui.Element) {
 	panel.Label("选择作战关卡").Style(dialogWidth(580), s.Height(490), s.Gap(14))
 	query, open := ui.NewSignal(""), ui.NewSignal(false)
+	requiresCode := a.targetEdit.Peek() != nil
 	ui.Row().Style(s.NoShrink(true), s.Gap(12)).Children(func() {
 		ui.Text("选择作战关卡").Style(title)
 		ui.Spacer()
@@ -198,9 +199,13 @@ func (a *desktop) stageDialog(value *ui.Signal[string], panel ui.Element) {
 		}
 	}
 	search := ui.SearchField(query).Placeholder("搜索名称、材料或输入关卡编号")
-	search.Label("搜索关卡").AutoFocus().Style(s.Height(34), s.NoShrink(true))
+	search.Label("搜索关卡").AutoFocus().Style(searchInput, s.NoShrink(true))
 	filtered := ui.NewMemoFunc(func() []workbench.Stage {
-		return a.actions.Stages(a.stageClient(), strings.TrimSpace(query.Get()), open.Get())
+		stages := a.actions.Stages(a.stageClient(), strings.TrimSpace(query.Get()), open.Get())
+		if requiresCode {
+			return slices.DeleteFunc(slices.Clone(stages), func(row workbench.Stage) bool { return row.Code == "" })
+		}
+		return stages
 	}, slices.Equal)
 	search.OnSubmit(func() {
 		if rows := filtered.Get(); len(rows) > 0 {
@@ -231,7 +236,9 @@ func (a *desktop) stageDialog(value *ui.Signal[string], panel ui.Element) {
 		ui.Text("没有匹配的关卡，请检查编号或开放筛选。").Style(muted, s.Padding(20))
 	})
 	ui.Row().Style(s.Justify(s.End), s.Gap(8), s.NoShrink(true)).Children(func() {
-		ui.Button("使用当前关卡").Disabled(a.editorLocked).OnClick(func() { choose("") })
+		if !requiresCode {
+			ui.Button("使用当前关卡").Disabled(a.editorLocked).OnClick(func() { choose("") })
+		}
 		ui.Button("关闭").OnClick(func() { a.stageValue.Set(nil) })
 	})
 }

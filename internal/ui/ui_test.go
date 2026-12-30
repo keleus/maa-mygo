@@ -271,6 +271,9 @@ func TestCatalogEditorsAndJSON(t *testing.T) {
 			if !tt.HasExactText(spec.Title) {
 				t.Fatalf("missing title %s", spec.Title)
 			}
+			if len(parameterGroups[spec.Kind]) > 0 {
+				click(t, tt, "搜索全部参数")
+			}
 			for _, f := range spec.Fields {
 				if spec.Kind == "Fight" && !slices.Contains(fightKeys, f.Key) {
 					continue

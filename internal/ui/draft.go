@@ -30,6 +30,7 @@ type taskDraft struct {
 	fields   map[string]*parameter
 	other    []*parameter
 	tab      *ui.Signal[int]
+	reveal   *ui.Signal[*parameter]
 	rawMode  *ui.Signal[bool]
 	raw      *ui.Signal[string]
 	rawStart string
@@ -37,10 +38,11 @@ type taskDraft struct {
 }
 
 type parameter struct {
-	spec    catalog.Field
-	initial string
-	value   *ui.Signal[string]
-	flag    *ui.Signal[bool]
+	spec      catalog.Field
+	initial   string
+	defaultOn bool
+	value     *ui.Signal[string]
+	flag      *ui.Signal[bool]
 }
 
 var fightOptions = []string{"times", "series", "medicine", "stone", "medicine_expire_days"}
@@ -115,7 +117,7 @@ func (p *stagePlan) write(params map[string]any) {
 
 func (p *parameter) text() string {
 	if p.flag != nil {
-		if p.flag.Get() == (p.initial == "true") {
+		if p.flag.Get() == (p.initial == "true" || p.defaultOn) {
 			return p.initial
 		}
 		if p.flag.Get() {
@@ -141,10 +143,20 @@ func (p *parameter) parse(fight bool) (any, error) {
 	return v, nil
 }
 
+// An invalid value still needs a correction even if a switch has just made
+// the option inactive. Untouched legacy fields are left alone.
+func (p *parameter) needsCorrection() bool {
+	if p.text() == p.initial {
+		return false
+	}
+	_, err := p.parse(false)
+	return err != nil
+}
+
 func newDraft(task workbench.Task, kind workbench.Kind) *taskDraft {
 	d := &taskDraft{
 		task: task, kind: kind, name: ui.NewSignal(task.Name), enabled: ui.NewSignal(task.Enabled), days: ui.NewSignal(task.Days),
-		tab: ui.NewSignal(0), rawMode: ui.NewSignal(false), raw: ui.NewSignal(""),
+		tab: ui.NewSignal(0), reveal: ui.NewSignal[*parameter](nil), rawMode: ui.NewSignal(false), raw: ui.NewSignal(""),
 	}
 	// Fight summaries use the stage and count even outside the inspector.
 	if task.Kind == "Fight" {
@@ -168,7 +180,17 @@ func (d *taskDraft) prepareFields() {
 		text := catalog.Display(f, task.Params[f.Key])
 		p := &parameter{spec: f, initial: text}
 		if f.Type == "bool" {
-			p.flag = ui.NewSignal(text == "true")
+			if text == "" {
+				switch f.Key {
+				case "preserve_enabled":
+					p.defaultOn = task.Params["preserve_tags"] != nil
+				case "prefer_enabled":
+					p.defaultOn = task.Params["first_tags"] != nil
+				case "monthly_squad_auto_iterate", "monthly_squad_check_comms", "deep_exploration_auto_iterate", "investment_enabled", "update_depot":
+					p.defaultOn = true
+				}
+			}
+			p.flag = ui.NewSignal(text == "true" || p.defaultOn)
 		} else {
 			p.value = ui.NewSignal(text)
 		}
@@ -238,11 +260,8 @@ func (d *taskDraft) params() (map[string]any, error) {
 		}
 		v, err := param.parse(fight)
 		if err != nil {
-			if fight && !slices.Contains(fightKeys, f.Key) {
-				d.tab.Set(1)
-			} else {
-				d.tab.Set(0)
-			}
+			d.tab.Set(parameterTab(d.task.Kind, f.Key))
+			d.reveal.Set(param)
 			return nil, fmt.Errorf("%s · %w", f.Title, err)
 		}
 		if v == nil {
@@ -286,7 +305,7 @@ func (q *queue) switchMode(d *taskDraft) error {
 	t := d.task
 	t.Params = params
 	next := newDraft(t, d.kind)
-	next.name, next.enabled, next.days = d.name, d.enabled, d.days
+	next.name, next.enabled, next.days, next.tab = d.name, d.enabled, d.days, d.tab
 	for _, original := range q.profile.Tasks {
 		if original.ID == t.ID {
 			next.replaced = !reflect.DeepEqual(original.Params, params)

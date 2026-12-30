@@ -67,6 +67,7 @@ type desktop struct {
 	question                                          *ui.Signal[*question]
 	profileEdit                                       *ui.Signal[*profileDialog]
 	timerEdit                                         *ui.Signal[*timerDialog]
+	targetEdit                                        *ui.Signal[*targetDialog]
 	composing                                         *ui.Signal[string]
 	picking                                           *ui.Signal[bool]
 
@@ -100,7 +101,7 @@ func newDesktop(initial workbench.Snapshot, actions workbench.Actions) *desktop 
 		confirmDiscard: ui.NewSignal(false), confirmClose: ui.NewSignal(false), confirmStop: ui.NewSignal(false),
 		detail: ui.NewSignal(false), remove: ui.NewSignal[*taskDraft](nil),
 		question: ui.NewSignal[*question](nil), profileEdit: ui.NewSignal[*profileDialog](nil),
-		timerEdit: ui.NewSignal[*timerDialog](nil), picking: ui.NewSignal(false),
+		timerEdit: ui.NewSignal[*timerDialog](nil), targetEdit: ui.NewSignal[*targetDialog](nil), picking: ui.NewSignal(false),
 	}
 }
 
@@ -137,7 +138,7 @@ func (a *desktop) open() *mygo.Window {
 		}
 		a.quitAfterClose = a.quitting
 		switch {
-		case a.profileEdit.Peek() != nil || a.timerEdit.Peek() != nil || a.picking.Peek():
+		case a.profileEdit.Peek() != nil || a.timerEdit.Peek() != nil || a.targetEdit.Peek() != nil || a.picking.Peek():
 			// Finish the modal editor or file picker before closing.
 		case a.busy():
 			a.detail.Set(false)
@@ -176,7 +177,7 @@ func (a *desktop) finishClose() {
 func (a *desktop) modal() bool {
 	return a.picking.Peek() || a.confirmClose.Peek() || a.confirmStop.Peek() || a.confirmDiscard.Peek() ||
 		a.detail.Peek() || a.remove.Peek() != nil || a.question.Peek() != nil ||
-		a.timerEdit.Peek() != nil || a.profileEdit.Peek() != nil || a.stageValue.Peek() != nil || a.resultDetail.Peek() != nil || a.builtins.Peek()
+		a.timerEdit.Peek() != nil || a.targetEdit.Peek() != nil || a.profileEdit.Peek() != nil || a.stageValue.Peek() != nil || a.resultDetail.Peek() != nil || a.builtins.Peek()
 }
 
 func (a *desktop) busy() bool { return a.job.Get() != nil || a.live.Get().Busy }
@@ -205,7 +206,22 @@ func (a *desktop) editing() bool {
 func (a *desktop) fail(err error) { a.status.Set(message{text: err.Error(), failed: true}) }
 
 func (a *desktop) accept(snapshot workbench.Snapshot, success string) {
-	a.doc.Set(load(snapshot))
+	next := load(snapshot)
+	// Keep the editor on the same task and group after a save. Use IDs so
+	// reordering and profiles containing identically named tasks are safe.
+	old, current := a.doc.Peek().queue(), next.queue()
+	if old != nil && current != nil && current.profile.ID == old.profile.ID {
+		if d := old.current(); d != nil {
+			for _, item := range current.tasks.Peek() {
+				if item.task.ID == d.task.ID && item.task.Kind == d.task.Kind {
+					current.selected.Set(item.task.ID)
+					item.tab.Set(d.tab.Peek())
+					break
+				}
+			}
+		}
+	}
+	a.doc.Set(next)
 	a.status.Set(message{text: success})
 	if snapshot.Warning != "" {
 		a.fail(errors.New(snapshot.Warning))

@@ -268,6 +268,7 @@ func (a *desktop) dialogs() {
 	})
 	ui.DialogFor(a.profileEdit, a.profileDialog)
 	ui.DialogFor(a.timerEdit, a.timerDialog)
+	ui.DialogFor(a.targetEdit, a.targetDialog)
 	ui.DialogFor(a.stageValue, a.stageDialog)
 	ui.DialogFor(a.resultDetail, a.resultDialog)
 	ui.Dialog(a.builtins, a.builtinDialog)

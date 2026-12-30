@@ -118,6 +118,7 @@ func Start(home string, file *store.SettingsFile, settings *model.Settings, runn
 	}
 	a.Results = s.results
 	a.Stages = s.stages
+	a.ItemNames = func() map[string]string { return s.catalog.stageCatalog(s.editor.home).ItemNames() }
 	a.Builtins = s.builtins
 	if !store.TestMode() {
 		s.wg.Add(1)

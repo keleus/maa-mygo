@@ -1,13 +1,29 @@
 package ui
 
 import (
+	"encoding/json"
+	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/keleus/maa-mygo/internal/model"
+	"github.com/keleus/maa-mygo/internal/workbench"
 )
+
+func waitText(t *testing.T, tt *ui.Tester, text string) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for !tt.HasText(text) && time.Now().Before(deadline) {
+		runtime.Gosched()
+		tt.Frame()
+	}
+	if !tt.HasText(text) {
+		t.Fatalf("missing %q in %q", text, tt.Texts())
+	}
+}
 
 func checkWidth(t *testing.T, tt *ui.Tester, width float32) {
 	t.Helper()
@@ -16,6 +32,90 @@ func checkWidth(t *testing.T, tt *ui.Tester, width float32) {
 		if r.X < -1 || r.X+r.W > width+1 || (!el.Offscreen && el.Bounds.W+1 < r.W) {
 			t.Errorf("%q clipped horizontally: %v vs %v", el.Name, r, el.Bounds)
 		}
+	}
+}
+
+func TestTargetFormsAndCancellation(t *testing.T) {
+	b := newService()
+	actions := b.actions()
+	actions.ItemNames = func() map[string]string { return map[string]string{"30012": "固源岩", "30013": "固源岩组"} }
+	actions.Stages = func(string, string, bool) []workbench.Stage {
+		return []workbench.Stage{{Code: ""}, {Code: "1-7", Name: "暴君", Open: true}}
+	}
+	a, tt := mount(t, b.snapshot(), actions)
+	tt.Resize(1160, 820)
+	click(t, tt, "第 2 项 · 理智作战")
+	click(t, tt, "更多参数")
+	waitText(t, tt, "添加掉落目标")
+	click(t, tt, "添加掉落目标")
+	click(t, tt, "查找材料")
+	replace(t, tt, "搜索材料", "固源岩")
+	click(t, tt, "选择材料 固源岩 30012")
+	replace(t, tt, "掉落数量", "0")
+	click(t, tt, "确认")
+	if a.doc.Peek().changed() || !tt.HasText("正整数") {
+		t.Fatal("invalid form committed", tt.Texts())
+	}
+	replace(t, tt, "掉落数量", "10")
+	click(t, tt, "确认")
+	if !tt.HasText("固源岩 × 10") {
+		t.Fatal(tt.Texts())
+	}
+	click(t, tt, "添加掉落目标")
+	replace(t, tt, "材料 ID", "30012")
+	replace(t, tt, "掉落数量", "40")
+	click(t, tt, "确认")
+	if !tt.HasText("已添加该材料") {
+		t.Fatal(tt.Texts())
+	}
+	click(t, tt, "取消")
+	click(t, tt, "编辑第 1 个掉落目标")
+	replace(t, tt, "掉落数量", "30")
+	tt.Key(0, ui.KeyEscape)
+	got, err := a.doc.Peek().queue().current().params()
+	if err != nil || !reflect.DeepEqual(got["drops"], map[string]any{"30012": json.Number("10")}) {
+		t.Fatal(got, err)
+	}
+	tt.Resize(360, 600)
+	if !tt.HasText("固源岩 × 10") {
+		t.Fatal("narrowing the window lost the edited target")
+	}
+	click(t, tt, "返回队列")
+	click(t, tt, "添加任务")
+	if err := tt.ChooseMenuItem("库存保持"); err != nil {
+		t.Fatal(err)
+	}
+	waitText(t, tt, "添加库存目标")
+	click(t, tt, "添加库存目标")
+	click(t, tt, "查找材料")
+	checkWidth(t, tt, 360)
+	click(t, tt, "选择材料 固源岩 30012")
+	click(t, tt, "选择库存关卡")
+	if tt.HasText("使用当前关卡") {
+		t.Fatal("stock needs a specific stage")
+	}
+	click(t, tt, "选择 1-7")
+	replace(t, tt, "目标库存", "10")
+	click(t, tt, "确认")
+	checkWidth(t, tt, 360)
+	if !tt.HasText("固源岩 × 10 · 1-7") {
+		t.Fatal(tt.Texts())
+	}
+	click(t, tt, "返回队列")
+	click(t, tt, "添加任务")
+	if err := tt.ChooseMenuItem("干员养成"); err != nil {
+		t.Fatal(err)
+	}
+	click(t, tt, "添加养成目标")
+	checkWidth(t, tt, 360)
+	replace(t, tt, "干员名称", "芬")
+	click(t, tt, "精英一")
+	click(t, tt, "技能 1 专精")
+	click(t, tt, "专精 2")
+	click(t, tt, "确认")
+	got, err = a.doc.Peek().queue().current().params()
+	if err != nil || !reflect.DeepEqual(got["plans"], []any{map[string]any{"name": "芬", "elite": json.Number("1"), "skill_mastery": []any{json.Number("2"), json.Number("0"), json.Number("0")}}}) {
+		t.Fatal(got, err)
 	}
 }
 
