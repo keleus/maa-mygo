@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/keleus/maa-mygo/internal/calendar"
@@ -200,7 +201,7 @@ func (s *service) tick(now time.Time) (deadline time.Time) {
 		if state, err := store.ReadInstallation(s.editor.home); err == nil {
 			layers, err = state.Active.Layers(s.editor.home)
 			if err == nil && cfg.Onboarding == "complete" && cfg.AutoPrebuilt && state.Active.CIRun != nil &&
-				state.Active.Core == state.Active.OfficialCore() && (!cfg.AutoCore || cfg.CoreChannel == "alpha") {
+				(state.Active.Core == state.Active.OfficialCore() || strings.HasSuffix(state.Active.Core, store.LegacyCoreMLSuffix)) && (!cfg.AutoCore || cfg.CoreChannel == "alpha") {
 				prebuiltTarget = state.Active.Core
 			}
 			firstBuild = err == nil && cfg.Onboarding == "complete" && cfg.AutoCoreML &&

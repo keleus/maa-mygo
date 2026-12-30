@@ -136,5 +136,8 @@ func TestPrebuiltFollowsOfficialAlphaWithoutLocalBuild(t *testing.T) {
 	tick(3)
 	install("v1.0.0-2-gabcdef0+mygo.coreml.2")
 	now = now.Add(24 * time.Hour)
-	tick(3)
+	tick(4)
+	install("v1.0.0-2-gabcdef0+mygo.coreml.3")
+	now = now.Add(24 * time.Hour)
+	tick(4)
 }

@@ -57,7 +57,7 @@ func TestStageCoreMLRuntime(t *testing.T) {
 		t.Fatal(err)
 	}
 	models := []string{"skill", "direction", "bars"}
-	if strings.HasSuffix(rt.Core, store.PrebuiltCoreMLSuffix) {
+	if strings.HasSuffix(rt.Core, store.LegacyCoreMLSuffix) {
 		models = append(models, "det", "rec")
 	}
 	for _, model := range models {
@@ -75,7 +75,7 @@ func TestStageCoreMLRuntime(t *testing.T) {
 	t.Logf("verified %s with resources %s", rt.Core, rt.Base)
 }
 
-// Run the production install path against a trusted, locally staged r2 ZIP.
+// Run the production install path against a trusted, locally staged r3 ZIP.
 // The only executable on this path is the absolute client probe.
 func TestInstallCoreMLRuntime(t *testing.T) {
 	if os.Getenv("MAA_MAC_CORE_TEST") != "install-coreml" || os.Getenv("MAA_MAC_TEST") != "1" {
@@ -99,21 +99,38 @@ func TestInstallCoreMLRuntime(t *testing.T) {
 		t.Fatal(err)
 	}
 	if m.Core != state.Active.Core+store.PrebuiltCoreMLSuffix || m.Full.Digest != os.Getenv("MYGO_ARCHIVE_DIGEST") || state.Active.CIRun == nil ||
-		m.Target.Release != fmt.Sprintf("coreml-r2-alpha-%d-%d", *state.Active.CIRun, state.Active.CIArtifact) {
-		t.Fatal("not a matching r2 Alpha package")
+		m.Target.Release != fmt.Sprintf("coreml-r3-alpha-%d-%d", *state.Active.CIRun, state.Active.CIArtifact) {
+		t.Fatal("not a matching r3 Alpha package")
 	}
 	serveCoreMLTestRelease(t, folder, m.Target.Release, m.Builder.Commit, "success")
 	t.Setenv("PATH", t.TempDir())
+	breakModel, rejected := true, false
 	probeRuntimeForRun = func(ctx context.Context, dir string, next store.Runtime) error {
+		if breakModel {
+			if err := os.Remove(filepath.Join(dir, "runtime", next.Core, adapterResource, "rec.onnx")); err != nil {
+				t.Fatal(err)
+			}
+		}
 		data, _ := json.Marshal(next)
 		cmd := exec.CommandContext(ctx, filepath.Join(home, "maa-mygo"), "--probe-runtime", string(data))
 		cmd.Dir = dir
 		out, err := cmd.CombinedOutput()
-		if err != nil {
+		if breakModel {
+			rejected = err != nil && strings.Contains(string(out), "五模型试运行失败 · 文字识别")
+		} else if err != nil {
 			t.Log(string(out))
 		}
 		return err
 	}
+	if err := Run(t.Context(), home, actionInstallCoreML, "alpha", nil); err == nil || !rejected {
+		t.Fatal("a missing recognition graph must fail the real five-model probe", err)
+	}
+	if current, err := store.ReadInstallation(home); err != nil || !runtimeEqual(current.Active, state.Active) ||
+		regularDirectory(filepath.Join(home, "runtime", m.Core)) {
+		t.Fatal("failed probe changed the installation", err)
+	}
+	t.Log("missing recognition graph rejected, official installation preserved")
+	breakModel = false
 	for _, action := range []string{actionInstallCoreML, actionOfficialCore, actionRollback} {
 		if err := Run(t.Context(), home, action, "alpha", func(line string) { t.Log(line) }); err != nil {
 			t.Fatal(err)
@@ -125,6 +142,23 @@ func TestInstallCoreMLRuntime(t *testing.T) {
 		}
 		if err != nil || !runtimeEqual(installed.Active, want) {
 			t.Fatal(installed, err)
+		}
+	}
+	for _, spec := range modelWeights {
+		cache := filepath.Join(home, "runtime", m.Core, "mygo-cache-"+spec.key)
+		if empty, err := directoryEmpty(cache); err != nil || empty {
+			t.Fatalf("missing compiled cache for %s: %v", spec.key, err)
+		}
+	}
+	for name, digest := range m.Libraries {
+		for _, version := range []string{m.Core, state.Active.Core} {
+			file := name
+			if version == m.Core && name == store.CoreMLAdapter {
+				file = "stock-ort.dylib"
+			}
+			if got, err := fileSHA256(t.Context(), filepath.Join(home, "runtime", version, file)); err != nil || got != "sha256:"+digest {
+				t.Fatalf("changed official file %s: %v", file, err)
+			}
 		}
 	}
 	if _, err := os.Stat(filepath.Join(home, "coreml-cache")); !os.IsNotExist(err) {

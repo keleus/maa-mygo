@@ -182,7 +182,7 @@ var labels = map[string]string{
 	"run": "执行任务队列", "run-one": "单项运行", "run-from": "从此项运行", "scheduled": "定时运行", "rest": "智能休息",
 	"connect": "测试连接", "detect-adb": "检测 ADB", "launch-game": "启动游戏", "verify": "离线验证",
 	"check": "检查核心版本", "setup": "安装核心并同步资源", "install": "安装核心", "resources": "同步资源", "rollback": "回退运行库",
-	"install-coreml": "安装预编译 Core ML 加速包", "build-coreml": "本机编译 Core ML", "use-official-core": "切回官方核心",
+	"install-coreml": "安装 Core ML 加速包", "build-coreml": "本机编译 Core ML", "use-official-core": "切回官方核心",
 	"check-client": "检查客户端更新", "download-client": "下载客户端", "install-client": "安装客户端",
 	"auto-core": "自动更新核心", "auto-resources": "自动同步资源", "auto-client": "自动检查客户端",
 	"import": "导入配置", "export": "导出配置", "daily": "作战日报", "import-daily": "导入日报", "import-roster": "导入名册",

@@ -74,14 +74,18 @@ var coreVersion = regexp.MustCompile(`^v?(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(
 var layerVersion = regexp.MustCompile(`^[0-9 _:-]*$`)
 var commitID = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
-const PrebuiltCoreMLSuffix = "+mygo.coreml.2"
+const PrebuiltCoreMLSuffix = "+mygo.coreml.3"
+const LegacyCoreMLSuffix = "+mygo.coreml.2"
+const CoreMLAdapter = "libonnxruntime.1.29.0.dylib"
 const LocalCoreMLSuffix = "+mygo.coreml.local."
 
 // OfficialCore identifies the immutable universal files used for Alpha deltas.
 func (rt Runtime) OfficialCore() string {
 	if rt.CIRun != nil {
-		if base, ok := strings.CutSuffix(rt.Core, PrebuiltCoreMLSuffix); ok {
-			return base
+		for _, suffix := range []string{PrebuiltCoreMLSuffix, LegacyCoreMLSuffix} {
+			if base, ok := strings.CutSuffix(rt.Core, suffix); ok {
+				return base
+			}
 		}
 		if base, _, ok := strings.Cut(rt.Core, LocalCoreMLSuffix); ok {
 			return base
@@ -125,6 +129,9 @@ func (rt Runtime) Label() string {
 	if rt.CIRun != nil {
 		if base := rt.OfficialCore(); base != rt.Core {
 			if strings.HasSuffix(rt.Core, PrebuiltCoreMLSuffix) {
+				return fmt.Sprintf("内测版 #%d · %s · Core ML r3", *rt.CIRun, base)
+			}
+			if strings.HasSuffix(rt.Core, LegacyCoreMLSuffix) {
 				return fmt.Sprintf("内测版 #%d · %s · 预编译 Core ML", *rt.CIRun, base)
 			}
 			return fmt.Sprintf("内测版 #%d · %s · 本机 Core ML", *rt.CIRun, base)

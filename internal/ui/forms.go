@@ -276,7 +276,7 @@ func (a *desktop) updates(doc *document) {
 							return
 						}
 						ui.Button("下载加速包").Style(smallButton).Disabled(blocked).OnClick(func() {
-							a.ask("安装预编译 Core ML 加速包？", "从 keleus/maa-core-delta 下载与当前 Alpha 匹配的非官方五模型包。校验并加载成功后切换，保留官方核心。无需开发工具。若已开启自动本机编译，本次操作会将其关闭。", "下载并安装", func() {
+							a.ask("安装 Core ML 加速包？", "从 keleus/maa-core-delta 下载与当前 Alpha 匹配的非官方 r3 组件。保留官方核心，由 macOS 首次编译并验证五个模型，通过后切换。无需开发工具。若已开启自动本机编译，本次操作会将其关闭。", "下载并安装", func() {
 								if f.text["coreml_mode"].Peek() == "local" {
 									f.text["coreml_mode"].Set("off")
 								}

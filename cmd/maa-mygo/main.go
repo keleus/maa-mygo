@@ -41,7 +41,7 @@ const usage = `MaaMyGO · Apple Silicon
   --setup [渠道]              安装缺少的核心或切换渠道，随后同步资源
   --install [渠道]            单独安装或更新核心
   --resources / --rollback    仅同步资源和活动，或回退到上一组版本
-  --install-coreml            下载并验证当前 Alpha 的预编译 Core ML 加速包
+  --install-coreml            下载并验证当前 Alpha 的 Core ML 加速包
   --build-coreml              为已安装的 Alpha 本机编译并验证 Core ML
   --use-official-core         切回同一 Alpha 的官方核心，保留资源
   --import 文件               导入 MaaMyGO、MaaMac 或 Windows JSON 配置

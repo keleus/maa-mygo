@@ -75,73 +75,71 @@ func serveCoreMLTestRelease(t *testing.T, folder, tag, commit, mode string) {
 }
 
 func TestInstallPrebuiltCoreML(t *testing.T) {
-	for _, mode := range []string{"success", "reused", "wrong-origin", "wrong-inputs", "unpublished", "wrong-commit", "wrong-weight", "missing-model", "wrong-file", "bad-replay", "author", "asset", "corrupt-note", "corrupt-zip", "probe", "cancel"} {
+	for _, mode := range []string{"success", "wrong-library", "extra", "replace-core", "linked", "collision", "wrong-format", "unpublished", "wrong-commit", "wrong-weight", "missing-model", "wrong-file", "wrong-root", "author", "asset", "corrupt-note", "corrupt-zip", "probe", "cancel"} {
 		t.Run(mode, func(t *testing.T) {
 			home, rt := localSeed(t)
 			rt.CIArtifact = 456
 			rt.OTA = "123"
 			localFile(t, filepath.Join(home, "ota", rt.OTA, "resource", modelWeights[4].file), "new rec")
 			writeInstallation(t, home, store.Installation{Active: rt})
-			const tag = "coreml-r2-alpha-88-456"
+			const tag = "coreml-r3-alpha-88-456"
 			const builder = "1234567890123456789012345678901234567890"
 			name := "MaaCore-" + tag + "-macos-arm64.zip"
 			version := rt.Core + store.PrebuiltCoreMLSuffix
-			files := map[string][]byte{version + "/libMaaCore.dylib": []byte("arm64"), version + "/resource/version.json": []byte(`{"last_updated":"2026-01-01 00:00:00"}`)}
-			weights := map[string]weight{}
-			models := map[string]any{}
+			root := filepath.Join(home, "runtime", rt.Core)
+			hash := func(value string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(value))) }
+			libs, weights, digests := map[string]string{}, map[string]string{}, map[string]string{}
+			for _, lib := range officialLibraries {
+				localFile(t, filepath.Join(root, lib), "official-"+lib)
+				libs[lib] = hash("official-" + lib)
+			}
 			for _, spec := range modelWeights {
-				key := spec.key
-				onnx := fmt.Sprintf("%x", sha256.Sum256([]byte(key)))
-				weights[key] = weight{Digest: onnx}
-				files[version+"/resource/"+spec.file] = []byte(key)
-				compiled := version + "/resource/mygo-coreml/" + key + ".mlmodelc/coremldata.bin"
-				files[compiled] = []byte("model")
-				if key == "rec" {
-					switch mode {
-					case "missing-model":
-						delete(files, compiled)
-					case "wrong-file":
-						files[compiled] = []byte("changed")
-					case "wrong-weight":
-						onnx = strings.Repeat("a", 64)
-					}
+				weights[spec.key] = hash(spec.key)
+			}
+			files := map[string][]byte{}
+			for _, file := range adapterFiles() {
+				files[version+"/"+file] = []byte(file)
+				digests[file] = hash(file)
+			}
+			recognition := version + "/" + adapterResource + "rec.onnx"
+			commit, format := rt.CICommit, 3
+			switch mode {
+			case "wrong-format":
+				format = 1
+			case "wrong-commit":
+				commit = builder
+			case "wrong-weight":
+				weights["rec"] = hash("different")
+			case "wrong-library":
+				libs[store.CoreMLAdapter] = hash("different")
+			case "missing-model":
+				delete(files, recognition)
+			case "wrong-file":
+				files[recognition] = []byte("different")
+			case "extra":
+				files[version+"/unexpected"] = []byte("extra")
+			case "replace-core":
+				delete(files, recognition)
+				files[version+"/libMaaCore.dylib"] = []byte("replacement")
+			case "wrong-root":
+				delete(files, recognition)
+				files["other/"+adapterResource+"rec.onnx"] = []byte(adapterResource + "rec.onnx")
+			case "linked":
+				if err := os.Symlink(root, filepath.Join(root, "resource", "link")); err != nil {
+					t.Fatal(err)
 				}
-				models[key] = map[string]any{"onnx": onnx, "files": map[string]string{"coremldata.bin": fmt.Sprintf("%x", sha256.Sum256([]byte("model")))}}
+			case "collision":
+				localFile(t, filepath.Join(root, "stock-ort.dylib"), "conflict")
 			}
 			folder := t.TempDir()
-			fakeBuild(t, folder, localBuild{Version: version, Weights: weights})
-			data, err := os.ReadFile(filepath.Join(folder, "verified.json"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			var report struct{ Checks replayChecks }
-			if err = json.Unmarshal(data, &report); err != nil {
-				t.Fatal(err)
-			}
-			if mode == "bad-replay" {
-				delete(report.Checks, "native")
-			}
 			archive := zipFixture(t, files)
 			localFile(t, filepath.Join(folder, name), string(archive))
-			commit := rt.CICommit
-			if mode == "wrong-commit" {
-				commit = builder
-			}
-			origin, inputs := tag, strings.Repeat("1", 64)
-			switch mode {
-			case "reused":
-				origin = "coreml-r2-alpha-87-455"
-			case "wrong-origin":
-				origin = "coreml-r1-alpha-87-455"
-			case "wrong-inputs":
-				inputs = "bad"
-			}
 			meta, err := json.Marshal(map[string]any{
-				"replay_from": origin, "native_inputs": inputs,
-				"format": 1, "kind": "macos-arm64-coreml", "official_version": rt.Core, "core": version, "models": models,
-				"builder": map[string]string{"commit": builder}, "checks": report.Checks,
-				"target": map[string]any{"commit": commit, "release": tag, "upstream": map[string]any{"tag": "alpha-88-456", "artifact": 456, "commit": commit}},
-				"full":   deltaFull{Name: name, Size: int64(len(archive)), Digest: fmt.Sprintf("sha256:%x", sha256.Sum256(archive))},
+				"format": format, "kind": "macos-arm64-ort-coreml", "official_version": rt.Core, "core": version,
+				"libraries": libs, "weights": weights, "files": digests,
+				"builder": map[string]string{"commit": builder},
+				"target":  map[string]any{"commit": commit, "release": tag, "upstream": map[string]any{"tag": "alpha-88-456", "artifact": 456, "commit": commit}},
+				"full":    deltaFull{Name: name, Size: int64(len(archive)), Digest: fmt.Sprintf("sha256:%x", sha256.Sum256(archive))},
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -168,7 +166,12 @@ func TestInstallPrebuiltCoreML(t *testing.T) {
 			if _, e := os.Stat(filepath.Join(home, "coreml-cache")); !os.IsNotExist(e) {
 				t.Fatal("created local development cache")
 			}
-			if mode != "success" && mode != "reused" {
+			for _, lib := range officialLibraries {
+				if b, e := os.ReadFile(filepath.Join(root, lib)); e != nil || string(b) != "official-"+lib {
+					t.Fatal("official library changed", lib, e)
+				}
+			}
+			if mode != "success" {
 				if err == nil || !runtimeEqual(state.Active, rt) || state.Previous != nil || regularDirectory(filepath.Join(home, "runtime", version)) {
 					t.Fatal("failed install changed active runtime", state, err)
 				}
@@ -177,12 +180,16 @@ func TestInstallPrebuiltCoreML(t *testing.T) {
 				}
 				return
 			}
-			if mode == "reused" && !strings.Contains(strings.Join(logs, ""), origin) {
-				t.Fatal("missing native replay origin", logs)
-			}
-			if err != nil || state.HasBuiltCoreML() || state.Active.Core != version || state.Active.OfficialCore() != rt.Core || !strings.Contains(state.Active.Label(), "预编译") ||
+			if err != nil || state.HasBuiltCoreML() || state.Active.Core != version || state.Active.OfficialCore() != rt.Core || !strings.Contains(state.Active.Label(), "Core ML r3") ||
 				state.Active.OTA != rt.OTA || state.Previous == nil || !runtimeEqual(*state.Previous, rt) || !strings.Contains(strings.Join(logs, ""), "文字识别") {
 				t.Fatal(err, state, logs)
+			}
+			candidate := filepath.Join(home, "runtime", version)
+			for file, want := range map[string]string{"libMaaCore.dylib": "official-libMaaCore.dylib",
+				"stock-ort.dylib": "official-" + store.CoreMLAdapter, store.CoreMLAdapter: store.CoreMLAdapter} {
+				if data, err := os.ReadFile(filepath.Join(candidate, file)); err != nil || string(data) != want {
+					t.Fatal(file, err)
+				}
 			}
 			for _, action := range []string{actionOfficialCore, actionRollback} {
 				if err := Run(ctx, home, action, "alpha", nil); err != nil {
