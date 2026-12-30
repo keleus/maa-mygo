@@ -23,6 +23,7 @@ type Settings struct {
 	AutoResource      bool      `json:"auto_resource"`
 	AutoCore          bool      `json:"auto_core"`
 	AutoCoreML        bool      `json:"auto_coreml,omitempty"`
+	AutoPrebuilt      bool      `json:"auto_prebuilt_coreml,omitempty"`
 	CoreChannel       string    `json:"core_channel"`
 	AutoClient        bool      `json:"auto_client"`
 	AutoInstallClient bool      `json:"auto_install_client"`

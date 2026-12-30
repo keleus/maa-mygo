@@ -15,12 +15,13 @@ import (
 )
 
 type Runtime struct {
-	Core     string  `json:"core"`
-	CIRun    *uint64 `json:"ci_run,omitempty"`
-	CICommit string  `json:"ci_commit,omitempty"`
-	Base     string  `json:"base"`
-	Resource string  `json:"resource"`
-	OTA      string  `json:"ota"`
+	Core       string  `json:"core"`
+	CIRun      *uint64 `json:"ci_run,omitempty"`
+	CICommit   string  `json:"ci_commit,omitempty"`
+	CIArtifact uint64  `json:"ci_artifact,omitempty"`
+	Base       string  `json:"base"`
+	Resource   string  `json:"resource"`
+	OTA        string  `json:"ota"`
 }
 
 type Installation struct {
@@ -32,8 +33,12 @@ type Installation struct {
 // Older clients only recorded the last two selected runtimes. Keep the
 // successful first build across rollbacks and explicit switches to official.
 func (s Installation) HasBuiltCoreML() bool {
-	return s.CoreMLBuilt || s.Active.Core != s.Active.OfficialCore() ||
-		s.Previous != nil && s.Previous.Core != s.Previous.OfficialCore()
+	return s.CoreMLBuilt || s.Active.IsLocalCoreML() || s.Previous != nil && s.Previous.IsLocalCoreML()
+}
+
+// A downloaded runtime is independent of the optional local compiler.
+func (rt Runtime) IsLocalCoreML() bool {
+	return rt.CIRun != nil && strings.Contains(rt.Core, LocalCoreMLSuffix)
 }
 
 // Reject ambiguous or partially corrupt installation pointers. In particular,
@@ -41,7 +46,7 @@ func (s Installation) HasBuiltCoreML() bool {
 func (rt *Runtime) UnmarshalJSON(data []byte) error {
 	var next Runtime
 	if err := jsondoc.Fields(data, map[string]any{
-		"core": &next.Core, "ci_run": &next.CIRun, "ci_commit": &next.CICommit, "base": &next.Base,
+		"core": &next.Core, "ci_run": &next.CIRun, "ci_commit": &next.CICommit, "ci_artifact": &next.CIArtifact, "base": &next.Base,
 		"resource": &next.Resource, "ota": &next.OTA,
 	}, "core"); err != nil {
 		return err
@@ -69,11 +74,15 @@ var coreVersion = regexp.MustCompile(`^v?(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(
 var layerVersion = regexp.MustCompile(`^[0-9 _:-]*$`)
 var commitID = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
+const PrebuiltCoreMLSuffix = "+mygo.coreml.2"
 const LocalCoreMLSuffix = "+mygo.coreml.local."
 
 // OfficialCore identifies the immutable universal files used for Alpha deltas.
 func (rt Runtime) OfficialCore() string {
 	if rt.CIRun != nil {
+		if base, ok := strings.CutSuffix(rt.Core, PrebuiltCoreMLSuffix); ok {
+			return base
+		}
 		if base, _, ok := strings.Cut(rt.Core, LocalCoreMLSuffix); ok {
 			return base
 		}
@@ -82,6 +91,9 @@ func (rt Runtime) OfficialCore() string {
 }
 
 func (rt Runtime) Validate() error {
+	if rt.CIArtifact != 0 && rt.CIRun == nil {
+		return errors.New("内测附件缺少构建编号")
+	}
 	if rt.CICommit != "" && (rt.CIRun == nil || !commitID.MatchString(rt.CICommit)) {
 		return errors.New("安装清单中的内测源码提交无效")
 	}
@@ -112,6 +124,9 @@ func (rt Runtime) Validate() error {
 func (rt Runtime) Label() string {
 	if rt.CIRun != nil {
 		if base := rt.OfficialCore(); base != rt.Core {
+			if strings.HasSuffix(rt.Core, PrebuiltCoreMLSuffix) {
+				return fmt.Sprintf("内测版 #%d · %s · 预编译 Core ML", *rt.CIRun, base)
+			}
 			return fmt.Sprintf("内测版 #%d · %s · 本机 Core ML", *rt.CIRun, base)
 		}
 		return fmt.Sprintf("内测版 #%d · %s", *rt.CIRun, rt.Core)

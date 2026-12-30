@@ -22,6 +22,9 @@ func (s *Settings) Validate() error {
 	if !slices.Contains([]string{"stable", "beta", "alpha"}, s.CoreChannel) {
 		return errors.New("未知核心渠道")
 	}
+	if s.AutoPrebuilt && s.AutoCoreML {
+		return errors.New("预编译包和本机编译不能同时自动启用")
+	}
 	if s.UpdateHours < 1 || s.UpdateHours > 168 {
 		return errors.New("更新间隔应为 1 至 168 小时")
 	}

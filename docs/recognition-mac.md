@@ -144,7 +144,11 @@ WebGPU 文字候选包的 P95 依次为 378.13、254.75、0.91、1.56、4.00 毫
 
 ## 交付范围
 
-本仓库 `experiments/recognition` 下的研究构建带 `-mygo-perf` 后缀，仅在 `.maamac-test` 隔离环境内启用 Core ML。可独立分发的版本在 [maa-core-delta](https://github.com/keleus/maa-core-delta/tree/main/coreml) 构建，以 `+mygo.coreml.1` 为版本后缀。它在运行时按实际生效的 ONNX 权重、编译后文件逐模型核对摘要。单模型被资源层覆盖时可回到上游推理路径。启动前设置 `MAA_MYGO_DISABLE_COREML=1` 可以关闭全部战斗加速。
+[五模型预编译包](client-update.md#预编译-core-ml-加速包)采用 `+mygo.coreml.2` 后缀。Ubuntu 负责 ONNX 预检和发布前审核。首次构建或原生输入变化时，macOS runner 编译 arm64 动态库、生成五份 Core ML 模型并回放。仅更新普通资源时，Ubuntu 按[输入摘要](https://github.com/keleus/maa-core-delta/tree/main/coreml)复用原生组件，写入新版本并重新签名。清单记录实际执行回放的原生包标签。只在客户端明确选择本机编译时才需要开发环境。
+
+在 M4 的隔离目录中，使用 Alpha #19845 的官方底包副本和同一提交构建了 229.8 MiB 的测试 ZIP。原生回放中技能、朝向、血条、文字检测、文字识别分别调用 Core ML 3、2、1、1、5 次。覆盖技能和文字识别权重后，另外三个模型仍正常调用。移走全部加速模型后均回退至 ONNX。将安装测试进程的 `PATH` 指向空目录，通过本地模拟发布服务安装该 ZIP、切回官方核心、再回退到加速包，三次都通过实际加载检查。六个区服 OCR、模拟公招、基建、战斗规则与宿舍时钟回放通过。这项测试使用装有开发工具的 Mac，未验证在线发布或无开发工具的全新系统。
+
+本仓库 `experiments/recognition` 下的研究构建带 `-mygo-perf` 后缀，仅在 `.maamac-test` 隔离环境内启用 Core ML。历史三模型版在 [maa-core-delta](https://github.com/keleus/maa-core-delta/tree/main/coreml) 构建，以 `+mygo.coreml.1` 为版本后缀。它在运行时按实际生效的 ONNX 权重、编译后文件逐模型核对摘要。单模型被资源层覆盖时可回到上游推理路径。启动前设置 `MAA_MYGO_DISABLE_COREML=1` 可以关闭全部战斗加速。
 
 客户端仍默认下载官方构建，设备设置中的 GPU 开关控制 WebGPU。独立包使用 ad-hoc 签名，未做 Developer ID 签名和公证。还需补测不同代际的 Apple Silicon、正式支持的 macOS 版本、各区服的实际界面与连续真机画面。
 
@@ -154,7 +158,7 @@ Alpha #19806 的[技能、朝向和血条模型](https://github.com/MaaAssistant
 
 单行小图按像素精确复用原始识别结果。每次构建都用同一张图验证重复命中，再把裁剪框平移一个像素，验证模型会重新执行。详见[调用优化对照](performance.md#保持权重不变的单行-ocr-优化)。
 
-在「更新中心」选择「在本机编译」，或开启默认关闭的「模型权重更新后自动在后台编译」。客户端使用[固定提交的构建器](https://github.com/keleus/maa-core-delta/tree/35bc6e2195abc0de7255666f82d7bf9b22f6dafa/coreml)，在已校验的临时副本中应用[本机 OCR 扩展](../internal/update/localbuilder/builder.patch)，按核心、资源、活动层顺序查找生效的五份 ONNX。普通更新先通过加载检查并提交，随后再尝试优化。新核心单独存放，版本后缀 `+mygo.coreml.local.<摘要>` 包含构建器、客户端内置扩展、上游提交和五份权重的指纹。失败或取消时，刚才提交的更新仍能使用。详见[安装与回退](client-update.md#本机-core-ml-加速)。
+在「更新中心」选择「在本机编译」，或开启默认关闭的「自动在本机编译」。客户端使用[固定提交的构建器](https://github.com/keleus/maa-core-delta/tree/35bc6e2195abc0de7255666f82d7bf9b22f6dafa/coreml)，在已校验的临时副本中应用[本机 OCR 扩展](../internal/update/localbuilder/builder.patch)，按核心、资源、活动层顺序查找生效的五份 ONNX。普通更新先通过加载检查并提交，随后再尝试优化。新核心单独存放，版本后缀 `+mygo.coreml.local.<摘要>` 包含构建器、客户端内置扩展、上游提交和五份权重的指纹。失败或取消时，刚才提交的更新仍能使用。详见[安装与回退](client-update.md#本机-core-ml-加速)。
 
 [文字推理接口](../internal/update/localbuilder/MacOcr.h)在通用文字识别器中接管符合形状的 FP32 张量。检测输入为 1 × 3 × 544 × 960，识别输入为 1 至 6 行、每行 3 × 48 × 320。保持 FastDeploy 的缩放、后处理和字典，其他尺寸和单字符模型继续走原推理路径。文字模型通过 Core ML 使用 CPU 和 GPU，三个战斗模型沿用原有设备策略。编译后的中文整页文本和矩形必须与 ONNX 对照一致，短行还会检查识别器的实际命中次数。覆盖文字识别权重时，验证文字检测仍能独立命中。
 
@@ -190,6 +194,8 @@ uv run --python 3.13 scripts/verify-coreml.py --tag coreml-r1-v6.23.5 --samples 
 
 # CI 临时产物先解开外层归档，目录里保留运行库 ZIP 和 manifest.json
 uv run --python 3.13 scripts/verify-coreml.py --local "$ARTIFACT_DIR" --sha256 "$ZIP_SHA256" --samples
+# 使用相同官方 Alpha 的测试快照，额外验证 r2 安装、切回与回退
+uv run --python 3.13 scripts/verify-coreml.py --local "$ARTIFACT_DIR" --sha256 "$ZIP_SHA256" --seed "$ALPHA_FIXTURE"
 ```
 
 只对信任的来源执行验包。使用本地文件时，应独立核对运行库 ZIP 的摘要。`--samples` 下载 7 张带摘要的公开图，再验证 10 个基建和战斗任务判断、3 个技能选格决策、Core ML 技能命中与宿舍两行和三行时钟。`--webgpu` 额外启用 WebGPU 文字路径。

@@ -55,7 +55,7 @@ def fetch_release(tag, folder, env):
     return assets[name]["digest"]
 
 
-def stage(folder, home, env, digest, tag=None):
+def stage(folder, home, env, digest, tag=None, seed=None):
     manifest = folder / "manifest.json"
     if manifest.stat().st_size > 256 << 10:
         raise ValueError("manifest too large")
@@ -71,9 +71,32 @@ def stage(folder, home, env, digest, tag=None):
     archive = folder / name
     if archive.is_symlink() or not 0 < archive.stat().st_size == meta["full"]["size"] < 1 << 30:
         raise ValueError("invalid ZIP")
-    shutil.copyfile(archive, home / "candidate.zip")
-    env.update(MAA_MAC_CORE_TEST="stage-coreml", MYGO_ARCHIVE_DIGEST=digest, MYGO_ARCHIVE_VERSION=meta["core"])
-    go_test("update", "TestStageCoreMLRuntime", env)
+    env.update(MYGO_ARCHIVE_DIGEST=digest, MYGO_ARCHIVE_VERSION=meta["core"])
+    if seed:
+        if not release.startswith("coreml-r2-alpha-"):
+            raise ValueError("installation replay requires a five-model Alpha package")
+        rt = json.loads((seed / "installation.json").read_bytes())["active"]
+        if (rt["core"] != meta["official_version"] or rt.get("ci_commit") != meta["target"]["commit"]
+                or not re.fullmatch(r"v[0-9][A-Za-z0-9.-]+", rt["core"])):
+            raise ValueError("expected the matching official Alpha as seed")
+        rt.setdefault("ci_artifact", meta["target"]["upstream"]["artifact"])
+        rt.update(resource="", ota="")
+        (home / "runtime").mkdir()
+        subprocess.run(["/bin/cp", "-cRL", seed / "runtime" / rt["core"], home / "runtime" / rt["core"]],
+                       env=env, check=True)
+        (home / "installation.json").write_text(json.dumps({"active": rt}))
+        folder = home / "release"
+        folder.mkdir()
+        shutil.copyfile(archive, folder / name)
+        shutil.copyfile(manifest, folder / "manifest.json")
+        env.update(MAA_MAC_CORE_TEST="install-coreml", CGO_ENABLED="0")
+        subprocess.run(["go", "build", "-tags=mygo_nowebview", "-o", home / "maa-mygo", "./cmd/maa-mygo"],
+                       cwd=Path(__file__).resolve().parents[1], env=env, check=True)
+        print(go_test("update", "TestInstallCoreMLRuntime", env), flush=True)
+    else:
+        shutil.copyfile(archive, home / "candidate.zip")
+        env.update(MAA_MAC_CORE_TEST="stage-coreml")
+        go_test("update", "TestStageCoreMLRuntime", env)
     print(f"Verified {meta['core']} with the Go installer, {digest}", flush=True)
     for lib in (home / "runtime" / meta["core"]).glob("*.dylib"):
         subprocess.run(["codesign", "--verify", "--strict", lib], env=env, check=True)
@@ -115,7 +138,7 @@ def verify(args):
             digest = fetch_release(args.tag, snapshot, env)
         else:
             digest = "sha256:" + args.sha256.removeprefix("sha256:")
-        version = stage(args.local or snapshot, snapshot, env, digest, args.tag)
+        version = stage(args.local or snapshot, snapshot, env, digest, args.tag, args.seed)
         regions(snapshot, version, cache, args.webgpu)
         replay(snapshot, env, cache, samples=args.samples, stress=args.stress, webgpu=args.webgpu)
 
@@ -126,6 +149,7 @@ if __name__ == "__main__":
     source.add_argument("--tag", help="explicit coreml-rN-... prerelease from keleus/maa-core-delta")
     source.add_argument("--local", type=Path, help="trusted directory containing manifest.json and its ZIP")
     cli.add_argument("--sha256", help="independently verified ZIP SHA-256, required with --local")
+    cli.add_argument("--seed", type=Path, help="also test r2 install and rollback using a matching official Alpha")
     cli.add_argument("--webgpu", action="store_true", help="also enable MaaCore WebGPU OCR for client replay")
     cli.add_argument("--samples", action="store_true", help="download seven checksummed public samples for rule replay")
     cli.add_argument("--stress", action="store_true", help="include rule replay and compare 35 perturbed samples to ONNX")

@@ -106,11 +106,11 @@ func (b *fakeService) expect(t *testing.T, want string) {
 	}
 }
 
-func TestLocalCoreMLRequiresConfirmationAndSupportsOfficialSwitch(t *testing.T) {
+func TestCoreMLRequiresConfirmationAndSupportsOfficialSwitch(t *testing.T) {
 	b := newService()
 	b.settings.CoreChannel = "alpha"
 	view := b.snapshot()
-	view.AlphaReady, view.LocalCoreML = true, true
+	view.AlphaReady, view.CoreMLActive = true, true
 	view.CoreLabel = "内测版 #42 · 本机 Core ML"
 	actions := b.actions()
 	actions.Refresh = func() workbench.Snapshot { return view }
@@ -133,6 +133,19 @@ func TestLocalCoreMLRequiresConfirmationAndSupportsOfficialSwitch(t *testing.T) 
 	}
 	a.live.Set(b.status)
 	tt.Frame()
+	click(t, tt, "下载加速包")
+	click(t, tt, "取消")
+	if len(b.requests) != 0 {
+		t.Fatal("unexpected download before confirmation")
+	}
+	click(t, tt, "自动下载加速包")
+	click(t, tt, "下载加速包")
+	click(t, tt, "下载并安装")
+	waitForCheck(t, a, tt)
+	b.expect(t, "install-coreml ")
+	if !b.settings.AutoPrebuilt || b.settings.AutoCoreML {
+		t.Fatal("prebuilt download selected the wrong automation")
+	}
 	click(t, tt, "在本机编译")
 	click(t, tt, "取消")
 	if len(b.requests) != 0 {
@@ -151,7 +164,7 @@ func TestCoreMLControlsAcrossLayouts(t *testing.T) {
 	b := newService()
 	b.settings.CoreChannel = "alpha"
 	view := b.snapshot()
-	view.AlphaReady, view.LocalCoreML = true, true
+	view.AlphaReady, view.CoreMLActive = true, true
 	view.CoreLabel = "内测版 #19806 · v6.24.0-beta.1-4-g1b4a608889 · 本机 Core ML"
 	actions := b.actions()
 	stops, cancels := 0, 0
@@ -196,10 +209,10 @@ func TestProductionDeviceAndUpdates(t *testing.T) {
 		t.Fatal(tt.Texts())
 	}
 	click(t, tt, "内测版 Alpha")
-	if !tt.HasText("模型权重更新后自动在后台编译") || tt.HasText("在本机编译") {
+	if !tt.HasText("自动在本机编译") || tt.HasExactText("在本机编译") {
 		t.Fatal("need installed Alpha before compiling")
 	}
-	click(t, tt, "模型权重更新后自动在后台编译")
+	click(t, tt, "自动在本机编译")
 	click(t, tt, "按所选渠道自动更新 MaaCore")
 	click(t, tt, "安装核心并同步资源")
 	waitForCheck(t, a, tt)

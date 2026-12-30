@@ -252,6 +252,11 @@ func (u *updater) buildCoreML(next *store.Runtime, tx *transaction) error {
 	return nil
 }
 
+type replayChecks map[string]struct {
+	Hits     []int `json:"hits"`
+	Failures []int `json:"failures"`
+}
+
 func (u *updater) verifyLocalBuild(stage string, job localBuild) error {
 	data, err := readBoundedRegularContext(u.ctx, filepath.Join(stage, "verified.json"), 1<<20)
 	if err != nil {
@@ -261,10 +266,7 @@ func (u *updater) verifyLocalBuild(stage string, job localBuild) error {
 		Version string            `json:"version"`
 		Commit  string            `json:"commit"`
 		Weights map[string]string `json:"weights"`
-		Checks  map[string]struct {
-			Hits     []int `json:"hits"`
-			Failures []int `json:"failures"`
-		} `json:"checks"`
+		Checks  replayChecks      `json:"checks"`
 	}
 	if json.Unmarshal(data, &result) != nil || result.Version != job.Version || result.Commit != job.Commit || len(result.Weights) != len(modelWeights) {
 		return errors.New("本机回放版本与目标不一致")
@@ -275,6 +277,10 @@ func (u *updater) verifyLocalBuild(stage string, job localBuild) error {
 			return fmt.Errorf("%s模型与回放结果不一致", spec.label)
 		}
 	}
+	return result.Checks.verify()
+}
+
+func (checks replayChecks) verify() error {
 	// The pinned replay contains three skill crops, two directions and one
 	// battle frame, three clocks, a Chinese page and two different short
 	// crops. Repeating the original crop must not trigger more predictions.
@@ -287,7 +293,7 @@ func (u *updater) verifyLocalBuild(stage string, job localBuild) error {
 		{"overlay", []int{0, 2, 1, 1, 0}, []int{1, 0, 0, 0, 1}},
 		{"missing", []int{0, 0, 0, 0, 0}, []int{1, 1, 1, 1, 1}},
 	} {
-		report := result.Checks[want.mode]
+		report := checks[want.mode]
 		if !slices.Equal(report.Hits, want.hits) || !slices.Equal(report.Failures, want.failures) {
 			return fmt.Errorf("识别后端验证未通过 · %s", want.mode)
 		}

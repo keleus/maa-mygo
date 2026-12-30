@@ -68,7 +68,7 @@ func TestCoreMLUpdateAndScheduledQueueOverlap(t *testing.T) {
 	if err := s.startCompile(false); err == nil {
 		t.Fatal("accepted duplicate build")
 	}
-	for _, action := range []string{"install", "resources", "rollback", "use-official-core", "install-client"} {
+	for _, action := range []string{"install", "resources", "rollback", "install-coreml", "use-official-core", "install-client"} {
 		if op, err := s.acquire(t.Context(), action); err == nil {
 			s.finish(op, nil)
 			t.Fatal("allowed runtime replacement while compiling", action)

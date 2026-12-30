@@ -71,7 +71,7 @@ func (c *controller) snapshot() Snapshot {
 	}
 	view.CoreReady = err == nil
 	view.AlphaReady = view.CoreReady && inst.Active.CIRun != nil
-	view.LocalCoreML = view.AlphaReady && inst.Active.Core != inst.Active.OfficialCore()
+	view.CoreMLActive = view.AlphaReady && inst.Active.Core != inst.Active.OfficialCore()
 	if err != nil {
 		view.CoreError = err.Error()
 	}

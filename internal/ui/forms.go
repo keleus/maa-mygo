@@ -252,7 +252,12 @@ func (a *desktop) updates(doc *document) {
 				return blocked() || job != nil && job.action == "check"
 			})
 			ui.Button("回退核心").Style(smallButton).Disabled(blocked).OnClick(func() {
-				a.ask("回退到上一个版本？", "将切换到上次保留的核心与资源。", "确认回退", func() { a.perform("rollback", "") })
+				a.ask("回退到上一个版本？", "将切换到上次保留的核心与资源。若已开启加速包自动下载，将同时关闭。", "确认回退", func() {
+					if f.text["coreml_mode"].Peek() == "prebuilt" {
+						f.text["coreml_mode"].Set("off")
+					}
+					a.perform("rollback", "")
+				})
 			})
 		})
 		a.flag(f.flag["auto_resource"], "自动更新游戏资源与活动关卡")
@@ -262,7 +267,7 @@ func (a *desktop) updates(doc *document) {
 		}, func() {
 			ui.Column().Style(s.NoShrink(true), s.Gap(8), s.Padding(12), s.Background(tint), s.Radius(10)).Children(func() {
 				ui.Row().Style(s.NoShrink(true), s.Wrap(true), s.Gap(8)).Children(func() {
-					ui.Text("本机 Core ML 加速").Style(caption, s.TextColor(ink))
+					ui.Text("Core ML 加速").Style(caption, s.TextColor(ink))
 					ui.Spacer()
 					ui.Show(func() bool { return a.live.Get().Compiling }, func() {
 						ui.Button("取消编译").Style(smallButton).Disabled(a.actions.CancelCompile == nil).OnClick(a.actions.CancelCompile)
@@ -270,16 +275,38 @@ func (a *desktop) updates(doc *document) {
 						if !doc.base.AlphaReady {
 							return
 						}
-						ui.Button("在本机编译").Style(smallButton).Disabled(func() bool { return blocked() || a.live.Get().Automatic }).OnClick(func() {
-							a.ask("为当前 Alpha 编译加速版？", "将下载并编译对应源码，离线回放战斗和基建样本。通过后自动切换，官方核心会保留。首次可能需要几分钟，可随时取消。", "开始编译", func() { a.perform("build-coreml", "") })
+						ui.Button("下载加速包").Style(smallButton).Disabled(blocked).OnClick(func() {
+							a.ask("安装预编译 Core ML 加速包？", "从 keleus/maa-core-delta 下载与当前 Alpha 匹配的非官方五模型包。校验并加载成功后切换，保留官方核心。无需开发工具。若已开启自动本机编译，本次操作会将其关闭。", "下载并安装", func() {
+								if f.text["coreml_mode"].Peek() == "local" {
+									f.text["coreml_mode"].Set("off")
+								}
+								a.perform("install-coreml", "")
+							})
 						})
-						if doc.base.LocalCoreML {
-							a.action("切回官方核心", "use-official-core")
+						ui.Button("在本机编译").Style(smallButton).Disabled(func() bool { return blocked() || a.live.Get().Automatic }).OnClick(func() {
+							a.ask("为当前 Alpha 编译加速版？", "需 Xcode 命令行工具，将下载 Python 和对应源码，离线回放战斗和基建样本。通过后自动切换，官方核心会保留。首次可能需要几分钟，可随时取消。", "开始编译", func() { a.perform("build-coreml", "") })
+						})
+						if doc.base.CoreMLActive {
+							ui.Button("切回官方核心").Style(smallButton).Disabled(blocked).OnClick(func() {
+								if f.text["coreml_mode"].Peek() == "prebuilt" {
+									f.text["coreml_mode"].Set("off")
+								}
+								a.perform("use-official-core", "")
+							})
 						}
 					})
 				})
-				a.flag(f.flag["auto_coreml"], "模型权重更新后自动在后台编译")
-				ui.Text("开启后，若从未成功编译，先在后台编译一次。之后仅在模型权重变化时编译。期间新任务使用官方核心，验证通过后从下一次任务开始加速。").Style(muted)
+				a.choices(f.text["coreml_mode"], "自动加速", choice{"off", "关闭"}, choice{"prebuilt", "自动下载加速包"}, choice{"local", "自动在本机编译"})
+				ui.Text(func() string {
+					switch f.text["coreml_mode"].Get() {
+					case "local":
+						return "首次及模型权重变化时编译。需要 Xcode 命令行工具，会下载 Python、源码和依赖。"
+					case "prebuilt":
+						return "官方 Alpha 就绪后，按检查间隔查找 keleus/maa-core-delta 的非官方加速包。暂无匹配包时继续使用官方核心。手动切回官方核心会关闭自动下载。"
+					default:
+						return "下载加速包无需 Python、Git 或 Xcode。本机编译需 Xcode 命令行工具。"
+					}
+				}).Style(muted)
 				ui.Show(func() bool { return a.live.Get().CompileResult != "" }, func() {
 					ui.Text(func() string { return a.live.Get().CompileResult }).Selectable().Style(muted)
 				})
@@ -300,7 +327,7 @@ func (a *desktop) updates(doc *document) {
 						if job := a.job.Get(); job != nil && job.action == "build-coreml" {
 							return a.status.Get().text
 						}
-						return "需安装 Alpha 和 Xcode 命令行工具。编译会下载并执行源码与工具，失败时保留已验证的更新。"
+						return "仅支持已安装的 Alpha。验证失败时保留当前核心。"
 					}).Selectable().Style(muted)
 				})
 			})

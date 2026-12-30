@@ -12,7 +12,7 @@ import (
 )
 
 var actionNames = map[string]string{
-	"build-coreml": "本机编译 Core ML", "use-official-core": "切回官方核心",
+	"install-coreml": "安装预编译 Core ML 加速包", "build-coreml": "本机编译 Core ML", "use-official-core": "切回官方核心",
 	"copilot-add": "载入作业", "copilot-run": "自动战斗", "copilot-verify": "验证作业",
 	"copilot-fetch": "补齐作业", "copilot-queue": "加入任务队列", "recognize": "单次识别",
 	"import-roster": "导入干员名册", "video": "识别录像", "import-daily": "导入日报", "clear-history": "清空运行记录",

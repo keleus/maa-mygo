@@ -3,8 +3,11 @@
 package update
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -53,7 +56,11 @@ func TestStageCoreMLRuntime(t *testing.T) {
 	if _, err := rt.Layers(home); err != nil {
 		t.Fatal(err)
 	}
-	for _, model := range []string{"skill", "direction", "bars"} {
+	models := []string{"skill", "direction", "bars"}
+	if strings.HasSuffix(rt.Core, store.PrebuiltCoreMLSuffix) {
+		models = append(models, "det", "rec")
+	}
+	for _, model := range models {
 		if !regularFile(filepath.Join(content, "resource", "mygo-coreml", model+".mlmodelc", "coremldata.bin")) {
 			t.Fatalf("missing compiled model %s", model)
 		}
@@ -66,4 +73,61 @@ func TestStageCoreMLRuntime(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("verified %s with resources %s", rt.Core, rt.Base)
+}
+
+// Run the production install path against a trusted, locally staged r2 ZIP.
+// The only executable on this path is the absolute client probe.
+func TestInstallCoreMLRuntime(t *testing.T) {
+	if os.Getenv("MAA_MAC_CORE_TEST") != "install-coreml" || os.Getenv("MAA_MAC_TEST") != "1" {
+		t.Skip("use scripts/verify-coreml.py --seed")
+	}
+	home, err := store.PreviewHome()
+	if err != nil || os.Getenv("HOME") != filepath.Join(home, "user") || os.Getenv("CFFIXED_USER_HOME") != os.Getenv("HOME") {
+		t.Fatal("requires isolated_test", err)
+	}
+	state, err := store.ReadInstallation(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	folder := filepath.Join(home, "release")
+	note, err := os.ReadFile(filepath.Join(folder, "manifest.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m coreMLManifest
+	if err = json.Unmarshal(note, &m); err != nil {
+		t.Fatal(err)
+	}
+	if m.Core != state.Active.Core+store.PrebuiltCoreMLSuffix || m.Full.Digest != os.Getenv("MYGO_ARCHIVE_DIGEST") || state.Active.CIRun == nil ||
+		m.Target.Release != fmt.Sprintf("coreml-r2-alpha-%d-%d", *state.Active.CIRun, state.Active.CIArtifact) {
+		t.Fatal("not a matching r2 Alpha package")
+	}
+	serveCoreMLTestRelease(t, folder, m.Target.Release, m.Builder.Commit, "success")
+	t.Setenv("PATH", t.TempDir())
+	probeRuntimeForRun = func(ctx context.Context, dir string, next store.Runtime) error {
+		data, _ := json.Marshal(next)
+		cmd := exec.CommandContext(ctx, filepath.Join(home, "maa-mygo"), "--probe-runtime", string(data))
+		cmd.Dir = dir
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Log(string(out))
+		}
+		return err
+	}
+	for _, action := range []string{actionInstallCoreML, actionOfficialCore, actionRollback} {
+		if err := Run(t.Context(), home, action, "alpha", func(line string) { t.Log(line) }); err != nil {
+			t.Fatal(err)
+		}
+		installed, err := store.ReadInstallation(home)
+		want := state.Active
+		if action != actionOfficialCore {
+			want.Core = m.Core
+		}
+		if err != nil || !runtimeEqual(installed.Active, want) {
+			t.Fatal(installed, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(home, "coreml-cache")); !os.IsNotExist(err) {
+		t.Fatal("unexpected compilation cache")
+	}
 }

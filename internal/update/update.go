@@ -27,6 +27,7 @@ const (
 	actionInstall       = "install"
 	actionResources     = "resources"
 	actionRollback      = "rollback"
+	actionInstallCoreML = "install-coreml"
 	actionBuildCoreML   = "build-coreml"
 	actionOfficialCore  = "use-official-core"
 	actionAutoCore      = "auto-core"
@@ -86,7 +87,7 @@ func RunWithOptions(ctx context.Context, home, action, channel string, opts Opti
 func validateAction(action string) error {
 	switch action {
 	case actionCheck, actionSetup, actionInstall, actionResources, actionRollback,
-		actionAutoCore, actionAutoResources, actionAutoAll, actionBuildCoreML, actionOfficialCore:
+		actionAutoCore, actionAutoResources, actionAutoAll, actionBuildCoreML, actionInstallCoreML, actionOfficialCore:
 		return nil
 	default:
 		return fmt.Errorf("不支持的运行库更新操作 %q", action)
@@ -141,13 +142,17 @@ func (u *updater) run(action string) error {
 	defer tx.finish()
 	next := cloneRuntime(state.Active)
 	switch action {
+	case actionInstallCoreML:
+		if err := u.installCoreML(&next, &tx); err != nil {
+			return err
+		}
 	case actionBuildCoreML:
 		if err := u.buildCoreML(&next, &tx); err != nil {
 			return err
 		}
 	case actionOfficialCore:
 		if next.OfficialCore() == next.Core {
-			return errors.New("当前未使用本机编译的核心")
+			return errors.New("当前未使用 Core ML 加速核心")
 		}
 		next.Core = next.OfficialCore()
 	case actionRollback:
@@ -195,7 +200,7 @@ func (u *updater) run(action string) error {
 	}
 	// The desktop checks for a first build after pending maintenance, even
 	// when offline. A short-lived CLI invocation has no scheduler.
-	auto := u.autoCoreML && next.CIRun != nil && action != actionRollback && action != actionBuildCoreML && action != actionOfficialCore
+	auto := u.autoCoreML && next.CIRun != nil && action != actionRollback && action != actionBuildCoreML && action != actionInstallCoreML && action != actionOfficialCore
 	first := auto && u.queueCoreML == nil && !state.HasBuiltCoreML()
 	if runtimeEqual(next, state.Active) {
 		// A same-version repair changes directory contents without changing the
@@ -295,7 +300,7 @@ func (u *updater) activate(old store.Installation, next store.Runtime) error {
 		previous = &copy
 	}
 	state := store.Installation{Active: cloneRuntime(next), Previous: previous,
-		CoreMLBuilt: old.HasBuiltCoreML() || next.Core != next.OfficialCore()}
+		CoreMLBuilt: old.HasBuiltCoreML() || next.IsLocalCoreML()}
 	data, err := json.MarshalIndent(state, "", "  ")
 	if err != nil {
 		return err

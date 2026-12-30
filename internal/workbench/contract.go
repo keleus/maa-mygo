@@ -20,18 +20,18 @@ type Profile struct {
 }
 
 type Snapshot struct {
-	Settings    *model.Settings // detached, read only. Use Configure for non-queue changes.
-	Profiles    []Profile
-	Selected    int    // profile index
-	TaskID      string // remembered task in the selected profile
-	Dark        bool
-	CoreLabel   string // human-readable, e.g. "内测版 #123 · v6.23.5"
-	CoreReady   bool
-	AlphaReady  bool
-	LocalCoreML bool
-	CoreError   string // reason when unavailable
-	Warning     string // non-fatal failure after committing settings
-	Kinds       []Kind
+	Settings     *model.Settings // detached, read only. Use Configure for non-queue changes.
+	Profiles     []Profile
+	Selected     int    // profile index
+	TaskID       string // remembered task in the selected profile
+	Dark         bool
+	CoreLabel    string // human-readable, e.g. "内测版 #123 · v6.23.5"
+	CoreReady    bool
+	AlphaReady   bool
+	CoreMLActive bool
+	CoreError    string // reason when unavailable
+	Warning      string // non-fatal failure after committing settings
+	Kinds        []Kind
 }
 
 type Kind struct {

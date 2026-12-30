@@ -147,11 +147,15 @@ func TestAlphaResolutionAndArtifactExtractionRequireTrustedWorkflow(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	if state.Active.Core != version || state.Active.CICommit != commit || state.Active.Base != "2026-02-01 00:00:00" ||
+	if state.Active.Core != version || state.Active.CICommit != commit || state.Active.CIArtifact != 456 || state.Active.Base != "2026-02-01 00:00:00" ||
 		state.Active.CIRun == nil || *state.Active.CIRun != 77 || state.Previous == nil || state.Previous.Core != old.Core {
 		t.Fatalf("unexpected activation: %#v", state)
 	}
 	legacy := state.Active
+	legacy.CIArtifact = 0
+	if id, err := u.installedArtifact(legacy, commit); err != nil || id != 456 {
+		t.Fatal("legacy Alpha artifact lookup", id, err)
+	}
 	legacy.CICommit = ""
 	if got, err := u.sourceCommit(legacy); err != nil || got != commit {
 		t.Fatal("old manifest did not resolve its own run", got, err)
