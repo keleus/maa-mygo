@@ -15,8 +15,10 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/keleus/maa-mygo/internal/maacore"
 	"github.com/keleus/maa-mygo/internal/vision"
 )
 
@@ -169,7 +171,8 @@ func (img *rgbImage) encodePNG() ([]byte, error) {
 		}
 	}
 	var buf bytes.Buffer
-	if err := png.Encode(&buf, rgba); err != nil {
+	encoder := png.Encoder{CompressionLevel: png.BestSpeed}
+	if err := encoder.Encode(&buf, rgba); err != nil {
 		return nil, err
 	}
 	return buf.Bytes(), nil
@@ -577,7 +580,7 @@ type recognizeFunc func(ctx context.Context, png []byte, language string) ([]vis
 // scanBeds reads three bed cards above the fold (bottom == false) or the final
 // two cards after scrolling (bottom == true). An unreadable or empty bed is
 // never treated as ready unless its full mood bar is verified.
-func scanBeds(ctx context.Context, frame *rgbImage, bottom bool, now time.Time, recognize recognizeFunc) ([]time.Time, error) {
+func scanBeds(ctx context.Context, frame *rgbImage, bottom bool, now time.Time, o ops) ([]time.Time, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -592,16 +595,42 @@ func scanBeds(ctx context.Context, frame *rgbImage, bottom bool, now time.Time, 
 	// MaaCore stretches every input to 1280×720. Center each clock on a
 	// full-size canvas to preserve both aspect ratio and the row mapping.
 	strip := newRGBImage(1280, 720)
+	boxes := make([][4]int, len(rows))
+	tryLines := o.lines != nil
+	allowFile := true
 	for i, row := range rows {
 		clock := frame.crop(1085, row[1]-17, 120, 34)
-		strip.replace(clock.resizeTriangle(480, 136), 400, (2*i+1)*360/len(rows)-68)
+		// Skip the speculative pass on a full bar or a nearly uniform crop.
+		// Only the original scan can decide readiness on these pages.
+		if tryLines {
+			visible, strong := clock.clockContrast()
+			tryLines = visible && !fullMoodBar(frame, row[0])
+			allowFile = allowFile && strong
+		}
+		boxes[i] = [4]int{400, (2*i+1)*360/len(rows) - 68, 480, 136}
+		strip.replace(clock.resizeTriangle(480, 136), boxes[i][0], boxes[i][1])
 	}
-	pngBytes, err := strip.encodePNG()
+	encode := sync.OnceValues(strip.encodePNG)
+	if tryLines {
+		input := maacore.LineFrame{RGB: strip.pix}
+		if allowFile {
+			input.PNG = encode
+		}
+		words, err := vision.CoreLines(ctx, o.lines, input, boxes)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if err == nil && len(words) == len(rows) {
+			if clocks := positiveClocks(words, now); clocks != nil {
+				return clocks, nil
+			}
+		}
+	}
+	pngBytes, err := encode()
 	if err != nil {
 		return nil, err
 	}
-
-	texts, err := recognize(ctx, pngBytes, "en-US")
+	texts, err := o.recognize(ctx, pngBytes, "en-US")
 	if err != nil {
 		return nil, fmt.Errorf("宿舍倒计时识别失败: %w", err)
 	}
@@ -633,6 +662,35 @@ func scanBeds(ctx context.Context, frame *rgbImage, bottom bool, now time.Time, 
 		out[i] = now.Add(time.Duration(sec) * time.Second)
 	}
 	return out, nil
+}
+
+// The file ABI reloads both models for every request, so restrict speculative
+// file batches to bright, high-contrast digits. Neither result can authorize
+// a bed rotation. A real OCR result is still required.
+func (img *rgbImage) clockContrast() (visible, strong bool) {
+	lo, hi := 3*255, 0
+	for i := 0; i < len(img.pix); i += 3 {
+		value := int(img.pix[i]) + int(img.pix[i+1]) + int(img.pix[i+2])
+		lo, hi = min(lo, value), max(hi, value)
+		if hi >= 3*200 && hi-lo >= 3*80 {
+			return true, true
+		}
+	}
+	return hi-lo >= 3*8, false
+}
+
+// A fast pass may schedule future checks only. Never infer an available bed
+// from a blank, zero, ambiguous or low-confidence single-line observation.
+func positiveClocks(words []vision.Text, now time.Time) []time.Time {
+	clocks := make([]time.Time, len(words))
+	for i, word := range words {
+		sec, ok := parseSeconds(word.Value)
+		if !ok || sec <= 0 || !(word.Confidence >= .99 && word.Confidence <= 1) {
+			return nil
+		}
+		clocks[i] = now.Add(time.Duration(sec) * time.Second)
+	}
+	return clocks
 }
 
 func fullMoodBar(frame *rgbImage, bar int) bool {

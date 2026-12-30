@@ -33,6 +33,7 @@ type api struct {
 	getBGR    func() (imageFunc, error)
 	setParams func() (paramsFunc, error)
 	evalOCR   func() (ocrFunc, error)
+	frameOCR  func() (frameOCRFunc, error)
 }
 
 type captureFunc = func(uintptr, uint8) int32
@@ -84,5 +85,6 @@ func bind(lookup resolver, callback uintptr) (*api, error) {
 	a.getBGR = optional[imageFunc](lookup, "AsstGetImageBgr")
 	a.setParams = optional[paramsFunc](lookup, "AsstSetTaskParams")
 	a.evalOCR = optional[ocrFunc](lookup, "AsstEvalOcr")
+	a.frameOCR = optional[frameOCRFunc](lookup, "MaaMyGOFrameOcrV1")
 	return a, nil
 }

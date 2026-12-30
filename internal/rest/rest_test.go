@@ -542,7 +542,7 @@ func TestScanBedsOCRAndFullBarFallback(t *testing.T) {
 		}, nil
 	}
 
-	got, err := scanBeds(context.Background(), topFrame, false, now, mockOCR)
+	got, err := scanBeds(context.Background(), topFrame, false, now, ops{recognize: mockOCR})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -562,9 +562,9 @@ func TestScanBedsOCRAndFullBarFallback(t *testing.T) {
 
 	// Missing clock and non-full bar must fail (never treat empty bed as ready).
 	emptyFrame := solidRGB(frameWidth, frameHeight, 30, 30, 30)
-	_, err = scanBeds(context.Background(), emptyFrame, true, now, func(context.Context, []byte, string) ([]vision.Text, error) {
+	_, err = scanBeds(context.Background(), emptyFrame, true, now, ops{recognize: func(context.Context, []byte, string) ([]vision.Text, error) {
 		return []vision.Text{{Value: "00:10:00", X: 640, Y: 180, Confidence: 0.9}}, nil
-	})
+	}})
 	if err == nil {
 		t.Fatal("unreadable/empty bed must return an error")
 	}

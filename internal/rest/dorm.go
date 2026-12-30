@@ -39,6 +39,7 @@ type ops struct {
 	now       func() time.Time
 	sleep     func(context.Context, time.Duration) error
 	recognize recognizeFunc
+	lines     vision.LineEvaluator
 }
 
 func defaultOps() ops {
@@ -80,6 +81,7 @@ func Inspect(
 	log func(string),
 ) (*Plan, error) {
 	o := defaultOps()
+	o.lines, _ = io.(vision.LineEvaluator)
 	if core, ok := io.(vision.Evaluator); ok {
 		o.recognize = func(ctx context.Context, png []byte, lang string) ([]vision.Text, error) {
 			words, err := vision.CoreText(ctx, core, png)
@@ -171,7 +173,11 @@ func revisitDorm(
 		return nil, nil
 	}
 	expected := rooms
-	view, err := inspectOverview(ctx, layers, client, &expected, io, log, o)
+	// A positive countdown can expire while the remaining rooms and the
+	// operator list are scanned. Only a full scan may authorize rotation.
+	recheck := o
+	recheck.lines = nil
+	view, err := inspectOverview(ctx, layers, client, &expected, io, log, recheck)
 	if err != nil || view == nil {
 		return nil, err
 	}
@@ -309,7 +315,7 @@ func scanDorm(
 		if err != nil {
 			return overview{}, err
 		}
-		topBeds, err := scanBeds(ctx, topFrame, false, o.now(), o.recognize)
+		topBeds, err := scanBeds(ctx, topFrame, false, o.now(), o)
 		if err != nil {
 			return overview{}, err
 		}
@@ -322,7 +328,7 @@ func scanDorm(
 		if err != nil {
 			return overview{}, err
 		}
-		bottomBeds, err := scanBeds(ctx, bottomFrame, true, o.now(), o.recognize)
+		bottomBeds, err := scanBeds(ctx, bottomFrame, true, o.now(), o)
 		if err != nil {
 			return overview{}, err
 		}
