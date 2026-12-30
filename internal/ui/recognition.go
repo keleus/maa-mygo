@@ -38,7 +38,9 @@ func (a *desktop) results(doc *document, q *queue) {
 					})
 			})
 		}
-		ui.Button("导入 Windows 干员名册…").Style(smallButton).Disabled(a.noAction).OnClick(func() {
+		ui.Button("导入 Windows 干员名册…").Style(smallButton).
+			Tooltip("选择 Windows 版 MAA 通过一图流同步练度后生成的 OperBoxData.json，用于自动编队预检。不会覆盖本机识别的名册。").
+			Disabled(a.noAction).OnClick(func() {
 			a.pickFile("导入干员名册", false, []string{"json"}, func(path string) { a.perform("import-roster", path) })
 		})
 	})
@@ -71,7 +73,7 @@ func (a *desktop) results(doc *document, q *queue) {
 							ui.Text(r.Name).Style(caption, s.SingleLine(true), flex)
 							ui.Button("查看详情").Label("查看" + r.Name).Style(smallButton).OnClick(func() { a.resultDetail.Set(&r) })
 						})
-						ui.Text(r.Summary).Style(muted, s.MaxHeight(64), s.Overflow(s.Clip))
+						ui.Text(r.Summary).Style(muted, s.MaxLines(4))
 					})
 				})
 			})

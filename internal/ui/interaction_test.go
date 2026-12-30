@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"bytes"
 	"encoding/json"
 	"reflect"
 	"runtime"
@@ -33,6 +34,34 @@ func checkWidth(t *testing.T, tt *ui.Tester, width float32) {
 		if r.X < -1 || r.X+r.W > width+1 || (!el.Offscreen && el.Bounds.W+1 < r.W) {
 			t.Errorf("%q clipped horizontally: %v vs %v", el.Name, r, el.Bounds)
 		}
+	}
+}
+
+func TestRecognitionPreviewOverflow(t *testing.T) {
+	b := newService()
+	preview := func(tail string) []byte {
+		summary := "共 9 组公招组合\n标签：治疗、减速\n4★ 治疗：夜魔\n4★ 减速：霜叶\n" + tail
+		actions := b.actions()
+		actions.Results = func() ([]workbench.Result, error) {
+			return []workbench.Result{
+				{Name: "公招组合", Summary: summary},
+				{Name: "作战掉落", Summary: "固源岩 × 3"},
+			}, nil
+		}
+		_, tt := mount(t, b.snapshot(), actions)
+		click(t, tt, "识别结果")
+		waitText(t, tt, "固源岩 × 3")
+		pixels := tt.Image().Pix
+		click(t, tt, "查看公招组合")
+		click(t, tt, "复制结果")
+		if tt.Clipboard() != summary {
+			t.Fatal("copying the result lost the text beyond the preview")
+		}
+		return pixels
+	}
+	// Text beyond the fourth line must not paint over the gap or the next card.
+	if !bytes.Equal(preview("3★ 治疗：安赛尔"), preview(strings.Repeat("3★ 减速：梓兰\n", 16))) {
+		t.Fatal("hidden recruitment lines changed the results view")
 	}
 }
 
