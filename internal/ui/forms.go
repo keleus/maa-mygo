@@ -39,11 +39,14 @@ func section(label string) {
 	ui.Text(label).Style(s.FontSize(15), s.FontWeight(s.Semibold))
 }
 
+// Make the text and the space beside it part of the switch. The keyboard
+// and assistive technology see a single, named control for the entire row.
+func switchRow(signal *ui.Signal[bool], label string) ui.Element {
+	return ui.Switch(signal, label).Style(caption, s.Reverse(true), s.Justify(s.SpaceBetween), s.Width(s.Fill), s.MinHeight(30), s.Gap(12), s.Radius(6), s.Hover(s.Background(tint)))
+}
+
 func (a *desktop) flag(signal *ui.Signal[bool], label string) {
-	ui.Row().Style(s.NoShrink(true), s.MinHeight(26), s.Gap(12)).Children(func() {
-		ui.Text(label).Style(caption, flex)
-		ui.Switch(signal, "").Label(label).Disabled(a.busy)
-	})
+	switchRow(signal, label).Disabled(a.busy)
 }
 
 func (a *desktop) textOption(signal *ui.Signal[string], label, hint string) {
@@ -69,13 +72,17 @@ func (a *desktop) numberOption(signal *ui.Signal[string], label, hint string) {
 type choice struct{ value, name string }
 
 func (a *desktop) choices(signal *ui.Signal[string], label string, options ...choice) {
+	choiceButtons(signal, label, a.busy, options...)
+}
+
+func choiceButtons(signal *ui.Signal[string], label string, disabled func() bool, options ...choice) {
 	ui.Column().Style(s.NoShrink(true), s.Gap(7)).Children(func() {
 		ui.Text(label).Style(caption)
 		ui.Row().Label(label).Style(s.Wrap(true), s.Gap(6)).Children(func() {
 			for _, opt := range options {
 				ui.Button(opt.name).Checked(func() bool { return signal.Get() == opt.value }).
 					Style(smallButton, s.Checked(s.Background(soft), s.TextColor(ink), s.BorderColor(ink))).
-					Disabled(a.busy).OnClick(func() { signal.Set(opt.value) })
+					Disabled(disabled).OnClick(func() { signal.Set(opt.value) })
 			}
 		})
 	})
@@ -158,14 +165,25 @@ func (a *desktop) pathOption(signal *ui.Signal[string], label, placeholder strin
 	})
 }
 
+var gameClients = []choice{{"Official", "官服"}, {"Bilibili", "B 服"},
+	{"YoStarEN", "美服"}, {"YoStarJP", "日服"}, {"YoStarKR", "韩服"}, {"txwy", "繁中服"}}
+
+func gameClientName(code string) string {
+	for _, o := range gameClients {
+		if o.value == code {
+			return o.name
+		}
+	}
+	return code
+}
+
 func (a *desktop) device(doc *document, q *queue) {
 	f := doc.settings.profiles[q.profile.ID]
 	play := func() bool { return f.text["touch"].Get() == "MacPlayTools" }
 	settingsPanel("设备连接", func() {
 		a.action("测试连接", "connect").Disabled(func() bool { return a.noAction() || !doc.base.CoreReady })
 	}, func() {
-		a.choices(f.text["client"], "游戏区服", choice{"Official", "官服"}, choice{"Bilibili", "B 服"},
-			choice{"YoStarEN", "美服"}, choice{"YoStarJP", "日服"}, choice{"YoStarKR", "韩服"}, choice{"txwy", "繁中服"})
+		a.choices(f.text["client"], "游戏区服", gameClients...)
 		a.choices(f.text["touch"], "触控方式", choice{"maatouch", "MaaTouch"}, choice{"MacPlayTools", "PlayCover"},
 			choice{"adb", "ADB"}, choice{"minitouch", "Minitouch"}, choice{"MaaFwAdb", "MaaFwAdb"})
 		ui.Show(play, func() {

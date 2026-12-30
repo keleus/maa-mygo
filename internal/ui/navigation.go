@@ -43,19 +43,21 @@ func (a *desktop) view() {
 		ui.DynamicOn(func() bool { return size.Get().Width < compactWidth }, func(compact bool) {
 			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Palette.Background)).Children(func() {
 				a.header(doc, compact, dirty)
-				if doc.settings != nil && !compact {
-					a.navigation()
-				}
-				ui.DynamicOn(doc.queue, func(q *queue) {
-					if q == nil {
-						ui.Column().Style(flex, s.Align(s.Center), s.Justify(s.Center), s.Gap(8)).Children(func() {
-							ui.Text("没有可用的配置").Style(title)
-							ui.Button("新建配置").Disabled(a.actions.Configure == nil).OnClick(func() { a.editProfile("new") })
-						})
-						return
+				ui.Row().Style(flex, s.Align(s.Stretch)).Children(func() {
+					if doc.settings != nil && !compact {
+						a.navigation()
 					}
-					ui.DynamicOn(a.page.Get, func(where page) {
-						a.pageContent(doc, q, where, compact, editing)
+					ui.DynamicOn(doc.queue, func(q *queue) {
+						if q == nil {
+							ui.Column().Style(flex, s.Align(s.Center), s.Justify(s.Center), s.Gap(8)).Children(func() {
+								ui.Text("没有可用的配置").Style(title)
+								ui.Button("新建配置").Disabled(a.actions.Configure == nil).OnClick(func() { a.editProfile("new") })
+							})
+							return
+						}
+						ui.DynamicOn(a.page.Get, func(where page) {
+							a.pageContent(doc, q, where, compact, editing)
+						})
 					})
 				})
 				a.footer(doc, compact)
@@ -74,11 +76,14 @@ func (a *desktop) pageContent(doc *document, q *queue, where page, compact bool,
 		// Both settings panels scroll as a single page on small screens.
 		body = ui.ScrollView().Style(flex, s.Gap(12), s.Padding(0, 10))
 	} else {
-		padding := float32(20)
+		padding := float32(16)
 		if compact {
 			padding = 10
 		}
-		body = ui.Row().Style(flex, s.Align(s.Stretch), s.Gap(16), s.Padding(0, padding))
+		body = ui.Row().Style(flex, s.Basis(0), s.Align(s.Stretch), s.Gap(12), s.Padding(0, padding))
+		if !compact && doc.settings != nil {
+			body.Style(s.Padding(0, padding, 0, 0))
+		}
 	}
 	body.Children(func() {
 		if doc.settings != nil {
@@ -149,26 +154,6 @@ func (a *desktop) pageMenu() {
 	})
 }
 
-func (a *desktop) navigation() {
-	ui.Row().Style(s.Height(44), s.NoShrink(true), s.Gap(4), s.Padding(0, 20, 10, 20)).Children(func() {
-		for _, p := range pages {
-			on := func() bool { return a.page.Get() == p.id }
-			ui.Button(p.label).Checked(on).Tooltip(ui.ShortcutText(ui.Cmd, p.key)).
-				Style(control, s.Padding(0, 10), s.NoShrink(true), s.BorderWidth(0), s.Background(s.Transparent), s.TextColor(s.Palette.TextMuted),
-					s.Hover(s.Background(s.Palette.SurfaceHover)), s.Checked(s.Background(soft), s.TextColor(ink), s.FontWeight(s.Semibold))).
-				OnClick(func() { a.page.Set(p.id) })
-		}
-		ui.Spacer()
-		ui.Text(func() string {
-			st := a.live.Get()
-			if st.Busy {
-				return st.Title
-			}
-			return st.Next
-		}).Style(muted, s.MinWidth(0), s.MaxWidth(s.Percent(25)), s.SingleLine(true))
-	})
-}
-
 func queueEnabled(q *queue) bool {
 	return q != nil && slices.ContainsFunc(q.tasks.Get(), func(d *taskDraft) bool { return d.enabled.Get() })
 }
@@ -226,7 +211,7 @@ func (a *desktop) history(compact bool) {
 			if !compact {
 				ui.Text("运行记录").Style(title)
 			}
-			ui.SearchField(query).Label("搜索记录").Placeholder("搜索记录").Style(s.Height(31), s.MaxWidth(320), flex)
+			ui.SearchField(query).Label("搜索记录").Placeholder("搜索记录").Style(searchInput, s.Height(31), s.MaxWidth(320), flex)
 			if !compact {
 				ui.Spacer()
 			}

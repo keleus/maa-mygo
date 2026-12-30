@@ -108,7 +108,7 @@ func (a *desktop) open() *mygo.Window {
 	options := mygo.WindowOptions{
 		Title: appName, Hidden: os.Getenv("MAA_MAC_TEST") == "1", Width: 1160, Height: 774, MinWidth: 360, MinHeight: 600,
 		TitleBarStyle: mygo.TitleBarHidden, TitleBarHeight: 66,
-		BackgroundColor: "light-dark(#f5f7f9, #15181c)",
+		BackgroundColor: "light-dark(#eef4f3, #141c1e)",
 		Content:         ui.View(a.view),
 	}
 	if b := a.bounds; b.Width > 0 && b.Height > 0 {
