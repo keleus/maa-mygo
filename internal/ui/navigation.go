@@ -39,7 +39,8 @@ func (a *desktop) view() {
 	// A child editor opened in the wide inspector must still return to that
 	// inspector if the window was narrowed while the editor was open.
 	ui.Watch(func() bool {
-		return a.page.Get() == queuePage && (a.targetEdit.Get() != nil || a.stageValue.Get() != nil)
+		return a.page.Get() == queuePage && (a.shiftPicker.Get() != nil || a.shiftEdit.Get() != nil ||
+			a.targetEdit.Get() != nil || a.stageValue.Get() != nil)
 	}, func(open, _ bool) {
 		if open {
 			editing.Set(true)

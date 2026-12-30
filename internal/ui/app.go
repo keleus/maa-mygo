@@ -39,6 +39,7 @@ const appName = "MaaMyGO"
 type message struct {
 	text   string
 	failed bool
+	draft  bool // Feedback for a change already applied to an unsaved draft.
 }
 
 type operation struct {
@@ -61,6 +62,8 @@ type desktop struct {
 	stageValue   *ui.Signal[*ui.Signal[string]]
 	jobSource    *ui.Signal[string]
 	resultDetail *ui.Signal[*workbench.Result]
+	shiftPicker  *ui.Signal[*taskDraft]
+	shiftEdit    *ui.Signal[*shiftRequest]
 
 	confirmDiscard, confirmClose, confirmStop, detail *ui.Signal[bool]
 	remove                                            *ui.Signal[*taskDraft]
@@ -98,6 +101,7 @@ func newDesktop(initial workbench.Snapshot, actions workbench.Actions) *desktop 
 		job:  ui.NewSignal[*operation](nil), stopping: ui.NewSignal(false),
 		page: ui.NewSignal(first), historyQuery: ui.NewSignal(""), builtins: ui.NewSignal(false),
 		stageValue: ui.NewSignal[*ui.Signal[string]](nil), jobSource: ui.NewSignal(""), resultDetail: ui.NewSignal[*workbench.Result](nil),
+		shiftPicker: ui.NewSignal[*taskDraft](nil), shiftEdit: ui.NewSignal[*shiftRequest](nil),
 		confirmDiscard: ui.NewSignal(false), confirmClose: ui.NewSignal(false), confirmStop: ui.NewSignal(false),
 		detail: ui.NewSignal(false), remove: ui.NewSignal[*taskDraft](nil),
 		question: ui.NewSignal[*question](nil), profileEdit: ui.NewSignal[*profileDialog](nil),
@@ -138,7 +142,7 @@ func (a *desktop) open() *mygo.Window {
 		}
 		a.quitAfterClose = a.quitting
 		switch {
-		case a.profileEdit.Peek() != nil || a.timerEdit.Peek() != nil || a.targetEdit.Peek() != nil || a.picking.Peek():
+		case a.profileEdit.Peek() != nil || a.timerEdit.Peek() != nil || a.targetEdit.Peek() != nil || a.shiftEdit.Peek() != nil || a.picking.Peek():
 			// Finish the modal editor or file picker before closing.
 		case a.busy():
 			a.detail.Set(false)
@@ -151,6 +155,7 @@ func (a *desktop) open() *mygo.Window {
 			a.question.Set(nil)
 			a.resultDetail.Set(nil)
 			a.stageValue.Set(nil)
+			a.shiftPicker.Set(nil)
 			a.builtins.Set(false)
 			a.confirmClose.Set(true)
 		default:
@@ -177,7 +182,7 @@ func (a *desktop) finishClose() {
 func (a *desktop) modal() bool {
 	return a.picking.Peek() || a.confirmClose.Peek() || a.confirmStop.Peek() || a.confirmDiscard.Peek() ||
 		a.detail.Peek() || a.remove.Peek() != nil || a.question.Peek() != nil ||
-		a.timerEdit.Peek() != nil || a.targetEdit.Peek() != nil || a.profileEdit.Peek() != nil || a.stageValue.Peek() != nil || a.resultDetail.Peek() != nil || a.builtins.Peek()
+		a.timerEdit.Peek() != nil || a.targetEdit.Peek() != nil || a.profileEdit.Peek() != nil || a.shiftPicker.Peek() != nil || a.shiftEdit.Peek() != nil || a.stageValue.Peek() != nil || a.resultDetail.Peek() != nil || a.builtins.Peek()
 }
 
 func (a *desktop) busy() bool { return a.job.Get() != nil || a.live.Get().Busy }

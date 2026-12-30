@@ -13,7 +13,7 @@ func (a *desktop) header(doc *document, compact bool, dirty *ui.Memo[bool]) {
 	bar := ui.Current().TitleBar()
 	initialized := false
 	ui.Watch(dirty.Get, func(edited, _ bool) {
-		if initialized && edited && !a.busy() {
+		if initialized && edited != a.status.Peek().draft && !a.busy() {
 			a.status.Set(message{})
 		}
 		initialized = true

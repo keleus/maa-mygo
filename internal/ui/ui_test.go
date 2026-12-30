@@ -267,18 +267,41 @@ func TestCatalogEditorsAndJSON(t *testing.T) {
 			initial := sample()
 			initial.Profiles[0].Tasks = []workbench.Task{{ID: taskA, Kind: spec.Kind, Params: map[string]any{"opaque": large}}}
 			initial.Kinds = []workbench.Kind{{ID: spec.Kind, Name: spec.Title, Description: spec.Hint}}
+			if spec.Kind == "Infrast" {
+				params := initial.Profiles[0].Tasks[0].Params
+				params["facility"] = []any{"Dorm", "Reception", "Training"}
+				params["fiammetta_recovery_enabled"] = true
+				params["mode"] = 0
+			}
 			a, tt := mount(t, initial, actions)
 			if !tt.HasExactText(spec.Title) {
 				t.Fatalf("missing title %s", spec.Title)
 			}
+			// Search includes all fields, including ones outside the active
+			// theme. Infrastructure instead exposes named rooms and strategies.
 			if len(parameterGroups[spec.Kind]) > 0 {
 				click(t, tt, "搜索全部参数")
+			}
+			var sections []string
+			equivalent := map[string]string{}
+			if spec.Kind == "Infrast" {
+				sections = append(sections, tt.Texts()...)
+				for _, label := range []string{"设施", "宿舍与会客", "干员", "排班", "排班表"} {
+					click(t, tt, label)
+					sections = append(sections, tt.Texts()...)
+				}
+				click(t, tt, "智能排班")
+				equivalent = map[string]string{"mode": "排班方式", "facility": "选择常用设施", "plan_by_time": "按时段", "cycle_plan": "成功后轮换"}
 			}
 			for _, f := range spec.Fields {
 				if spec.Kind == "Fight" && !slices.Contains(fightKeys, f.Key) {
 					continue
 				}
-				if !tt.HasExactText(f.Title) {
+				title := f.Title
+				if name := equivalent[f.Key]; name != "" {
+					title = name
+				}
+				if !tt.HasExactText(title) && !slices.Contains(sections, title) {
 					t.Errorf("missing %s", f.Key)
 				}
 			}

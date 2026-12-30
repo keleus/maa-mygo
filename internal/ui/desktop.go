@@ -270,6 +270,8 @@ func (a *desktop) dialogs() {
 	ui.DialogFor(a.timerEdit, a.timerDialog)
 	ui.DialogFor(a.targetEdit, a.targetDialog)
 	ui.DialogFor(a.stageValue, a.stageDialog)
+	ui.DialogFor(a.shiftPicker, a.shiftLibraryDialog)
+	ui.DialogFor(a.shiftEdit, a.shiftTimeDialog)
 	ui.DialogFor(a.resultDetail, a.resultDialog)
 	ui.Dialog(a.builtins, a.builtinDialog)
 }

@@ -64,7 +64,7 @@ func (a *desktop) inspector(doc *document, q *queue, d *taskDraft, editing *ui.S
 		}
 	})
 	ui.ScrollView().TrackScroll(scroll).Style(flex, s.Padding(14, 16), s.Gap(func() float32 {
-		if size.Get().Height < 700 {
+		if size.Get().Height < 700 || d.task.Kind == "Infrast" {
 			return 10
 		}
 		return 14
@@ -74,13 +74,17 @@ func (a *desktop) inspector(doc *document, q *queue, d *taskDraft, editing *ui.S
 			a.textField(d.name).Placeholder(d.kind.Name).Label("任务别名").LabelledBy(label).Style(input, flex)
 			ui.Switch(d.enabled, "启用任务").Disabled(a.editorLocked)
 		})
-		if len(parameterGroups[d.task.Kind]) == 0 {
+		if d.task.Kind != "Infrast" && len(parameterGroups[d.task.Kind]) == 0 {
 			ui.Divider().Style(s.Background(line))
 		}
 		ui.Show(d.rawMode, func() {
 			ui.Text("任务参数 · JSON").Style(caption)
 			a.textArea(d.raw).Label("JSON 参数").Style(s.Height(246), s.Padding(12), s.Radius(8), s.Background(tint))
 		}, func() {
+			if d.task.Kind == "Infrast" {
+				a.infrastructure(d)
+				return
+			}
 			if d.task.Kind != "Fight" {
 				a.parameters(d)
 				return

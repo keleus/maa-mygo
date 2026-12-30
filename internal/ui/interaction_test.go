@@ -211,3 +211,64 @@ func TestNavigationAtMinimumHeight(t *testing.T) {
 		checkWidth(t, tt, w)
 	}
 }
+
+func TestCompactTaskGroupsFitMinimumWidth(t *testing.T) {
+	b := newService()
+	a, tt := mount(t, b.snapshot(), b.actions())
+	tt.SetTitleBar(ui.TitleBar{Left: 80, Height: 66, Bottom: 40})
+	tt.Resize(360, 600)
+	for _, k := range a.doc.Peek().base.Kinds {
+		click(t, tt, "添加任务")
+		if err := tt.ChooseMenuItem(k.Name); err != nil {
+			t.Fatal(err)
+		}
+		d := a.doc.Peek().queue().current()
+		if d.task.Kind != k.ID {
+			t.Fatalf("missing editor for %s", k.Name)
+		}
+		count := max(len(parameterGroups[k.ID]), 1)
+		switch k.ID {
+		case "Infrast":
+			count = 4
+		case "Fight":
+			count = 2
+		}
+		for i := 0; i < count; i++ {
+			d.tab.Set(i)
+			tt.Frame()
+			checkWidth(t, tt, 360)
+		}
+		click(t, tt, "返回队列")
+	}
+}
+
+func TestInactiveInvalidFieldsStayReachable(t *testing.T) {
+	b := newService()
+	a, tt := mount(t, b.snapshot(), b.actions())
+	click(t, tt, "第 4 项 · 基建换班")
+	replace(t, tt, "心情阈值", "1.2")
+	click(t, tt, "轮换")
+	click(t, tt, "保存")
+	if !a.status.Peek().failed || !tt.HasText("心情阈值") {
+		t.Fatal("mode change hid invalid input", tt.Texts())
+	}
+	click(t, tt, "30%")
+	click(t, tt, "第 3 项 · 公开招募")
+	tt.Scroll(ui.Point{X: 760, Y: 360}, 0, 2000)
+	click(t, tt, "使用加急许可")
+	tt.Scroll(ui.Point{X: 760, Y: 360}, 0, 2000)
+	replace(t, tt, "加急次数", "bad")
+	click(t, tt, "使用加急许可")
+	tt.Scroll(ui.Point{X: 760, Y: 360}, 0, -2000)
+	click(t, tt, "时长")
+	click(t, tt, "定时计划")
+	click(t, tt, "保存")
+	if !a.status.Peek().failed || a.page.Peek() != queuePage || !tt.HasText("加急次数") {
+		t.Fatal("disabled option blocked a save without a path to recovery", tt.Texts())
+	}
+	replace(t, tt, "加急次数", "")
+	click(t, tt, "保存")
+	if a.status.Peek().failed || a.doc.Peek().changed() {
+		t.Fatal("could not correct invalid fields", tt.Texts())
+	}
+}
