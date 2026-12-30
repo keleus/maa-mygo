@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/keleus/maa-mygo/internal/model"
+	"github.com/keleus/maa-mygo/internal/shift"
 	"github.com/keleus/maa-mygo/internal/store"
 )
 
@@ -411,6 +412,30 @@ type ShiftCycle struct {
 	Active bool
 }
 
+// NextShift reads the same per-profile cursor for the editor preview and
+// execution. Only a successful execution commits the next cursor.
+func NextShift(home, profileID, name string, initial, count int) int {
+	if initial < 0 || initial >= count || !filepath.IsLocal(profileID) || filepath.Base(profileID) != profileID {
+		return -1
+	}
+	index, _, _ := shiftCursor(home, profileID, name, initial, count)
+	return index
+}
+
+func shiftCursor(home, profileID, name string, initial, count int) (int, string, map[string]any) {
+	key := fmt.Sprintf("%s#%d", name, initial)
+	path := filepath.Join(resultDir(home, profileID), "Shifts.json")
+	saved, err := decodeObject(path)
+	if err != nil {
+		saved = map[string]any{}
+	}
+	selected := initial
+	if n, ok := numeric(saved[key]); ok && n >= 0 {
+		selected = int(n)
+	}
+	return selected % count, key, saved
+}
+
 // PrepareShiftCycle chooses the persisted next plan but does not commit it.
 // Complete must be written only after the Infrast chain succeeds.
 func PrepareShiftCycle(home, profileID string, source, resolved model.Task) (ShiftCycle, error) {
@@ -420,7 +445,7 @@ func PrepareShiftCycle(home, profileID string, source, resolved model.Task) (Shi
 		return state, nil
 	}
 	file, _ := resolved.Params["filename"].(string)
-	data, err := store.ReadDocument(file, 16<<20)
+	data, err := store.ReadDocument(file, shift.RuntimeFileSize)
 	if err != nil {
 		return state, errors.New("无法读取排班表或缺少方案")
 	}
@@ -432,17 +457,8 @@ func PrepareShiftCycle(home, profileID string, source, resolved model.Task) (Shi
 	}
 	name, _ := source.Params["filename"].(string)
 	initial := integer(source.Params["plan_index"], 0)
-	state.Key = fmt.Sprintf("%s#%d", name, initial)
-	path := filepath.Join(resultDir(home, profileID), "Shifts.json")
-	state.State, err = decodeObject(path)
-	if err != nil {
-		state.State = map[string]any{}
-	}
-	selected := initial
-	if n, ok := numeric(state.State[state.Key]); ok && n >= 0 {
-		selected = int(n)
-	}
-	selected %= len(table.Plans)
+	selected, key, saved := shiftCursor(home, profileID, name, initial, len(table.Plans))
+	state.Key, state.State = key, saved
 	state.Task.Params["plan_index"] = selected
 	state.Next = (selected + 1) % len(table.Plans)
 	state.Active = true

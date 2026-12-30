@@ -523,7 +523,7 @@ func (q *queueRun) runInfrast(source model.Task) error {
 		return nil
 	}
 	resolved := tasks[len(tasks)-1]
-	if source.Params["plan_by_time"] == true {
+	if intParam(source.Params["mode"]) == 10000 && source.Params["plan_by_time"] == true {
 		path, _ := resolved.Params["filename"].(string)
 		index, err := shift.Select(path, q.now)
 		if errors.Is(err, shift.ErrNoMatchingPlan) {
@@ -547,6 +547,15 @@ func (q *queueRun) runInfrast(source model.Task) error {
 		number := intParam(cycle.Task.Params["plan_index"]) + 1
 		if q.progress != nil {
 			q.progress(worker.Progress{ID: source.ID, State: model.Running, ShiftNumber: number})
+		}
+		if q.log != nil {
+			rule := "固定方案"
+			if source.Params["plan_by_time"] == true {
+				rule = "按时段 · 队列启动 " + q.now.Format("15:04")
+			} else if cycle.Active {
+				rule = "成功后轮换"
+			}
+			q.log(fmt.Sprintf("基建排班 · %s · 本次使用第 %d 班", rule, number))
 		}
 	}
 	rooms := 0

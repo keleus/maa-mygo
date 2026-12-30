@@ -20,6 +20,9 @@ import (
 // MaxFileSize is the maximum allowed shift schedule file size (32 MB).
 const MaxFileSize int64 = 32 << 20
 
+// RuntimeFileSize is the smaller limit for documents submitted to MaaCore.
+const RuntimeFileSize = 16 << 20
+
 var (
 	// ErrNoMatchingPlan indicates that no shift plan covers the requested time.
 	ErrNoMatchingPlan = errors.New("当前时间不在排班表的任一时段内")
@@ -107,8 +110,12 @@ func ResolvePath(layers []string, ref string) (string, error) {
 			return "", errors.New("排班表名称无效")
 		}
 		for _, root := range slices.Backward(layers) {
-			candidate := filepath.Join(root, "resource", "custom_infrast", name)
-			if info, err := os.Stat(candidate); err == nil && info.Mode().IsRegular() {
+			dir := filepath.Join(root, "resource", "custom_infrast")
+			if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
+				continue
+			}
+			candidate := filepath.Join(dir, name)
+			if info, err := os.Lstat(candidate); err == nil && info.Mode().IsRegular() {
 				return candidate, nil
 			}
 		}
@@ -146,6 +153,12 @@ func IsCopy(home, path string) bool {
 // Read parses a shift schedule from a resolved file path in tolerant read-only
 // mode (invalid individual period entries are skipped, matching Rust Shift::read).
 func Read(path string) (*Table, error) {
+	return ReadManaged("", "", path)
+}
+
+// ReadManaged keeps the original reference and hides generated UUID suffixes
+// for managed copies. Its matching rules are identical to Read.
+func ReadManaged(home, key, path string) (*Table, error) {
 	if path == "" {
 		return nil, errors.New("未选择排班表")
 	}
@@ -157,7 +170,7 @@ func Read(path string) (*Table, error) {
 	if err != nil {
 		return nil, err
 	}
-	return buildTable(doc, path, "", false)
+	return buildTable(doc, path, key, IsCopy(home, path))
 }
 
 // Select reads the shift schedule at the already-resolved real path and returns
@@ -234,6 +247,17 @@ func openDraft(home, key, path string, managed bool) (*Draft, error) {
 		Table:    *tbl,
 		CopyOnly: copyOnly,
 	}, nil
+}
+
+// Clone creates an independent set of editable periods. All drafts can share
+// the immutable original JSON because Save replaces that buffer wholesale.
+func (d *Draft) Clone() *Draft {
+	copy := *d
+	copy.Table.Plans = slices.Clone(d.Table.Plans)
+	for i := range copy.Table.Plans {
+		copy.Table.Plans[i].Periods = slices.Clone(d.Table.Plans[i].Periods)
+	}
+	return &copy
 }
 
 // Source returns the canonical path of the opened shift file.
@@ -394,8 +418,12 @@ func (d *Draft) SaveCopy(destPath string) error {
 
 // SaveManagedCopy renders the draft and saves it as a new non-clobbering copy
 // inside <home>/custom_infrast, returning the created file path.
-func (d *Draft) SaveManagedCopy(home string) (string, error) {
-	rendered, err := d.Render()
+func (d *Draft) SaveManagedCopy(home string, rooms ...Room) (string, error) {
+	source, err := d.withRooms(rooms)
+	if err != nil {
+		return "", err
+	}
+	rendered, err := renderDocument(source, d.Table.Plans)
 	if err != nil {
 		return "", err
 	}
@@ -418,6 +446,13 @@ func buildTable(doc *docSpans, path, key string, isCopy bool) (*Table, error) {
 		title, ok = fileTitle(path, isCopy)
 		if !ok {
 			return nil, errors.New("排班表缺少标题")
+		}
+	} else if isCopy {
+		// An optional local label lives in the managed filename. Keep the
+		// author's title intact, including characters unsafe in filenames.
+		stem := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
+		if label, ok := copyLabel(stem); ok && label != sanitizeCopyTitle(title) {
+			title = label
 		}
 	}
 	plans := make([]Plan, 0, len(doc.plans))
@@ -448,16 +483,24 @@ func fileTitle(path string, isCopy bool) (string, bool) {
 	if dot := strings.LastIndexByte(base, '.'); dot > 0 {
 		stem = base[:dot]
 	}
-	// Do not show or accumulate the unique suffix when copying an untitled table.
+	if isCopy {
+		if name, ok := copyLabel(stem); ok {
+			return name, true
+		}
+	}
+	return stem, true
+}
+
+func copyLabel(stem string) (string, bool) {
 	const uuidLen = 36
-	if isCopy && len(stem) >= uuidLen+1 {
+	if len(stem) > uuidLen+1 {
 		split := len(stem) - uuidLen
 		prefix, id := stem[:split], stem[split:]
 		if name, ok := strings.CutSuffix(prefix, "-"); ok && isHyphenatedUUID(id) {
 			return name, true
 		}
 	}
-	return stem, true
+	return "", false
 }
 
 func isHyphenatedUUID(s string) bool {
@@ -502,6 +545,15 @@ func sanitizeCopyTitle(title string) string {
 	return name
 }
 
+// ValidateCopyLabel accepts an empty label to retain the original title.
+func ValidateCopyLabel(label string) error {
+	label = strings.TrimSpace(label)
+	if label != "" && sanitizeCopyTitle(label) != label {
+		return errors.New("副本名限 40 个字符，不能以点开头或包含斜杠、冒号和控制字符")
+	}
+	return nil
+}
+
 func newUUIDv4() (string, error) {
 	var b [16]byte
 	if _, err := rand.Read(b[:]); err != nil {
@@ -513,6 +565,9 @@ func newUUIDv4() (string, error) {
 }
 
 func writeManagedCopy(home, title string, data []byte) (string, error) {
+	if len(data) > RuntimeFileSize {
+		return "", errors.New("排班表超过 16 MB，无法用于基建换班")
+	}
 	if home == "" {
 		return "", errors.New("未指定配置目录")
 	}

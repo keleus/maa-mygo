@@ -58,6 +58,7 @@ type Actions struct {
 	Results    func() ([]Result, error)
 	Stages     func(client, query string, openOnly bool) []Stage
 	Builtins   func(query string) []Result
+	Shifts     *ShiftLibrary
 }
 
 type Result struct{ Name, Summary, Path string }

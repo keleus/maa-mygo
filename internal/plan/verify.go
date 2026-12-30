@@ -5,14 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
-	"slices"
-	"strings"
 
 	"github.com/keleus/maa-mygo/internal/catalog"
 	"github.com/keleus/maa-mygo/internal/copilot"
 	"github.com/keleus/maa-mygo/internal/model"
+	"github.com/keleus/maa-mygo/internal/shift"
 	"github.com/keleus/maa-mygo/internal/store"
 )
 
@@ -132,24 +129,12 @@ func (v *Verification) expand(home string, layers []string, profileID string, t 
 }
 
 func resolveShift(layers []string, p map[string]any) error {
-	path, _ := p["filename"].(string)
-	if name, builtin := strings.CutPrefix(path, "builtin://"); builtin {
-		if filepath.Base(name) != name || !strings.HasSuffix(name, ".json") {
-			return errors.New("排班表名称无效")
-		}
-		path = ""
-		for _, root := range slices.Backward(layers) {
-			candidate := filepath.Join(root, "resource", "custom_infrast", name)
-			if f, err := os.Lstat(candidate); err == nil && f.Mode().IsRegular() {
-				path = candidate
-				break
-			}
-		}
-		if path == "" {
-			return errors.New("当前资源版本未提供此排班表，请重新选择")
-		}
+	ref, _ := p["filename"].(string)
+	path, err := shift.ResolvePath(layers, ref)
+	if err != nil {
+		return err
 	}
-	data, err := store.ReadDocument(path, 16<<20)
+	data, err := store.ReadDocument(path, shift.RuntimeFileSize)
 	var file struct {
 		Plans []json.RawMessage `json:"plans"`
 	}

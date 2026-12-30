@@ -329,15 +329,24 @@ func TestTimeSelectedShiftNeverAdvancesCycleState(t *testing.T) {
 	}
 	p := shiftSource(path)
 	p.Tasks[0].Params["plan_by_time"] = true
+	p.Tasks[0].Params["plan_index"] = 0
 	core := &fakeCore{}
 	groups := map[string][]model.Task{p.Tasks[0].ID: {resolvedShiftTask(p, path)}}
 	q := newQueueForTest(t, home, p, Queue, core, groups)
 	q.now = time.Date(2026, 12, 29, 13, 0, 0, 0, time.Local)
+	var updates []worker.Progress
+	var logs []string
+	q.progress = func(v worker.Progress) { updates = append(updates, v) }
+	q.log = func(line string) { logs = append(logs, line) }
 	if err := q.runInfrast(p.Tasks[0]); err != nil || len(core.all) != 1 || intParam(core.all[0].params["plan_index"]) != 1 {
 		t.Fatalf("err=%v tasks=%+v", err, core.all)
 	}
 	if _, err := os.Stat(filepath.Join(home, "results", p.ID, "Shifts.json")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("time-selected shift wrote cycle state: %v", err)
+	}
+	if !slices.Equal(updates, []worker.Progress{{ID: p.Tasks[0].ID, State: model.Running, ShiftNumber: 2}}) ||
+		!strings.Contains(strings.Join(logs, "\n"), "队列启动 13:00 · 本次使用第 2 班") {
+		t.Fatalf("did not publish actual plan: %+v %v", updates, logs)
 	}
 }
 
@@ -559,6 +568,23 @@ func TestCopilotRowProgressAndSafeLogs(t *testing.T) {
 		out := strings.Join(lines, "\n")
 		if err != nil || !slices.Equal(progress, want) || !strings.Contains(out, "释放技能 · 芬") || strings.Contains(out, "secret") || len(core.all) != 1 {
 			t.Fatal(kind, err, progress, out)
+		}
+	}
+}
+
+func TestInfrastOtherModesIgnoreSavedTableStrategy(t *testing.T) {
+	for _, mode := range []int{0, 20000} {
+		p := shiftSource("")
+		task := &p.Tasks[0]
+		task.Params["mode"], task.Params["plan_by_time"] = mode, true
+		core := &fakeCore{}
+		native := nativeTask(p, *task)
+		q := newQueueForTest(t, t.TempDir(), p, Queue, core, map[string][]model.Task{task.ID: {native}})
+		if err := q.runInfrast(*task); err != nil || len(core.all) != 1 || core.all[0].params["filename"] != nil || core.all[0].params["plan_index"] != nil {
+			t.Fatalf("mode %d retained table side effects: %v %+v", mode, err, core.all)
+		}
+		if task.Params["plan_by_time"] != true || task.Params["filename"] == nil {
+			t.Fatal("switching modes discarded the saved choice")
 		}
 	}
 }

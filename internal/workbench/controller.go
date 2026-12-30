@@ -28,7 +28,7 @@ func New(home string, file *store.SettingsFile, settings *model.Settings, verify
 }
 
 func (c *controller) actions() Actions {
-	return Actions{Save: c.save, Verify: c.check, NewID: model.NewID, Refresh: c.refresh, Configure: c.configure}
+	return Actions{Save: c.save, Verify: c.check, NewID: model.NewID, Refresh: c.refresh, Configure: c.configure, Shifts: NewShiftLibrary(c.home)}
 }
 
 func (c *controller) refresh() Snapshot {
