@@ -611,13 +611,14 @@ func TestCloseWhileRunningAndResidentHide(t *testing.T) {
 		b := newService()
 		b.status.Busy = true
 		a := newDesktop(b.snapshot(), b.actions())
+		defer a.setResident(false)
 		win := a.open()
 		defer win.Destroy()
 		if _, err := win.CapturePage(); err != nil {
 			t.Error(err)
 		}
 		win.Close()
-		if win.IsDestroyed() || !a.confirmStop.Peek() {
+		if win.IsDestroyed() || !a.confirmStop.Peek() || mygo.App.ActivationPolicy() != mygo.ActivationPolicyRegular {
 			t.Error("active job closed without confirmation")
 		}
 		a.confirmStop.Set(false)
@@ -625,7 +626,7 @@ func TestCloseWhileRunningAndResidentHide(t *testing.T) {
 		// status item, even on the fake desktop.
 		a.tray = &mygo.Tray{}
 		win.Close()
-		if win.IsDestroyed() || a.confirmStop.Peek() || win.IsVisible() {
+		if win.IsDestroyed() || a.confirmStop.Peek() || win.IsVisible() || mygo.App.ActivationPolicy() != mygo.ActivationPolicyAccessory {
 			t.Error("resident close did not preserve the window")
 		}
 		a.quitting = true

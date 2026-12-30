@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"os"
+	"time"
 
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
@@ -41,11 +42,26 @@ var pages = []struct {
 	{updatesPage, "更新中心", ui.Key4, "4"},
 }
 
+func (a *desktop) setResident(resident bool) {
+	if a.resident == resident {
+		return
+	}
+	a.resident = resident
+	if mygo.App.ActivationPolicy() == mygo.ActivationPolicyProhibited {
+		return
+	}
+	if resident {
+		mygo.App.Dock.Hide()
+	} else {
+		mygo.App.Dock.Show()
+	}
+}
+
 func (a *desktop) showWindow() {
 	if os.Getenv("MAA_MAC_TEST") == "1" {
 		return
 	}
-	a.resident = false
+	a.setResident(false)
 	if a.win == nil {
 		a.readStatus()
 		if a.refreshing && a.actions.Refresh != nil {
@@ -147,11 +163,19 @@ func (a *desktop) syncTrayIcon() {
 	if a.tray == nil {
 		return
 	}
-	busy := a.busy()
-	if busy == a.trayBusy {
+	a.updateTrayIcon(a.busy(), mygo.Theme.Preferences().ReduceMotion)
+}
+
+func (a *desktop) updateTrayIcon(busy, reduceMotion bool) {
+	animate := busy && !reduceMotion
+	if busy == a.trayBusy && animate == (a.animation != nil) {
 		return
 	}
+	a.stopTrayAnimation()
 	opts := trayOptions(busy)
+	if animate {
+		opts.Icon = assets.TrayFrames()[0]
+	}
 	if err := a.tray.SetIcon(opts.Icon, opts.IconIsTemplate); err != nil {
 		a.fail(fmt.Errorf("无法更新菜单栏图标 · %w", err))
 		return
@@ -159,6 +183,44 @@ func (a *desktop) syncTrayIcon() {
 	a.tray.SetToolTip(opts.ToolTip)
 	a.tray.SetAccessibilityLabel(opts.ToolTip)
 	a.trayBusy = busy
+	if animate {
+		a.startTrayAnimation()
+	}
+}
+
+type trayAnimation struct {
+	timer *time.Timer
+	frame int
+}
+
+func (a *desktop) startTrayAnimation() {
+	const interval = 150 * time.Millisecond
+	frames := assets.TrayFrames()
+	anim := &trayAnimation{}
+	a.animation = anim
+	// Only schedule another frame after the main thread has drawn this one.
+	// A stopped timer may already have queued its callback on the main thread.
+	anim.timer = time.AfterFunc(interval, func() {
+		mygo.RunOnMain(func() {
+			if a.animation != anim {
+				return
+			}
+			anim.frame = (anim.frame + 1) % len(frames)
+			if err := a.tray.SetIcon(frames[anim.frame], true); err != nil {
+				a.stopTrayAnimation()
+				a.fail(fmt.Errorf("无法更新菜单栏图标 · %w", err))
+				return
+			}
+			anim.timer.Reset(interval)
+		})
+	})
+}
+
+func (a *desktop) stopTrayAnimation() {
+	if a.animation != nil {
+		a.animation.timer.Stop()
+		a.animation = nil
+	}
 }
 
 func (a *desktop) syncTray() {
@@ -168,18 +230,21 @@ func (a *desktop) syncTray() {
 	settings := a.doc.Peek().base.Settings
 	if settings == nil || !settings.MenuBar {
 		if a.tray != nil {
+			a.stopTrayAnimation()
 			a.tray.Destroy()
 			a.unpin()
 			a.unpin = nil
 			a.tray = nil
+			if a.resident {
+				a.showWindow()
+			}
 		}
 		return
 	}
 	if a.tray != nil {
 		return
 	}
-	busy := a.busy()
-	opts := trayOptions(busy)
+	opts := trayOptions(false)
 	opts.Menu = a.trayMenu()
 	tray, err := mygo.NewTray(opts)
 	if err != nil {
@@ -187,7 +252,8 @@ func (a *desktop) syncTray() {
 		return
 	}
 	tray.SetAccessibilityLabel(opts.ToolTip)
-	a.tray, a.trayBusy = tray, busy
+	a.tray, a.trayBusy = tray, false
+	a.syncTrayIcon()
 	a.unpin = mygo.App.OnWindowAllClosed(func() {})
 	tray.OnMenuWillOpen(func() { tray.SetMenu(a.trayMenu()) })
 }

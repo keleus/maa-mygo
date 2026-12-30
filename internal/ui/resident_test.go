@@ -9,6 +9,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/apptest"
+	"github.com/keleus/maa-mygo/assets"
 	"github.com/keleus/maa-mygo/internal/model"
 	"github.com/keleus/maa-mygo/internal/workbench"
 )
@@ -18,7 +19,18 @@ func TestTrayTemplateIcons(t *testing.T) {
 	if bytes.Equal(idle.Icon, busy.Icon) || idle.ToolTip == busy.ToolTip {
 		t.Fatal("tray does not distinguish idle and running states")
 	}
-	for _, opts := range []mygo.TrayOptions{idle, busy} {
+	icons := []mygo.TrayOptions{idle, busy}
+	for i, frame := range assets.TrayFrames() {
+		for _, other := range icons {
+			if bytes.Equal(frame, other.Icon) {
+				t.Fatalf("duplicate running frame %d", i)
+			}
+		}
+		opts := busy
+		opts.Icon = frame
+		icons = append(icons, opts)
+	}
+	for _, opts := range icons {
 		if opts.Title != "" || !opts.IconIsTemplate || opts.ToolTip == "" {
 			t.Fatal("expected an image-only tray with a template and tooltip")
 		}
@@ -48,18 +60,47 @@ func TestTrayTemplateIcons(t *testing.T) {
 
 func TestResidentTrayIconChangesWithoutWindow(t *testing.T) {
 	apptest.Reset()
+	b := newService()
+	var a *desktop
 	mygo.RunOnMain(func() {
-		b := newService()
-		a := newDesktop(b.snapshot(), b.actions())
+		a = newDesktop(b.snapshot(), b.actions())
 		a.tray = &mygo.Tray{}
 		b.status.Busy = true
 		a.statusChanged()
-		if !a.trayBusy {
+		if !a.trayBusy || a.animation == nil {
 			t.Error("resident operation did not switch to the running icon")
+		}
+	})
+	defer mygo.RunOnMain(a.stopTrayAnimation)
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		var advanced bool
+		mygo.RunOnMain(func() { advanced = a.animation != nil && a.animation.frame > 0 })
+		if advanced {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("resident tray animation never advanced")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	mygo.RunOnMain(func() {
+		anim := a.animation
+		a.statusChanged()
+		if a.animation != anim {
+			t.Error("a service update restarted the animation")
+		}
+		a.updateTrayIcon(true, true)
+		if !a.trayBusy || a.animation != nil {
+			t.Error("reduce motion should use a static running icon")
+		}
+		a.syncTrayIcon()
+		if a.animation == nil {
+			t.Error("animation did not resume")
 		}
 		b.status.Busy = false
 		a.statusChanged()
-		if a.trayBusy {
+		if a.trayBusy || a.animation != nil {
 			t.Error("resident operation did not restore the idle icon")
 		}
 	})
@@ -100,6 +141,7 @@ func TestCleanResidentCloseAndRestore(t *testing.T) {
 		trimmed := 0
 		actions.TrimCaches = func() { trimmed++ }
 		a := newDesktop(b.snapshot(), actions)
+		defer a.setResident(false)
 		a.tray = &mygo.Tray{}
 		w := a.open()
 		defer w.Destroy()
@@ -111,6 +153,9 @@ func TestCleanResidentCloseAndRestore(t *testing.T) {
 		q.selected.Set(q.tasks.Peek()[1].task.ID)
 		q.current().name.Set("draft")
 		w.Close()
+		if mygo.App.ActivationPolicy() != mygo.ActivationPolicyAccessory {
+			t.Error("resident window still has a Dock icon")
+		}
 		if w.IsDestroyed() || trimmed != 0 {
 			t.Error("disposed a live draft")
 			return
@@ -121,7 +166,10 @@ func TestCleanResidentCloseAndRestore(t *testing.T) {
 			t.Error("clean renderer retained")
 			return
 		}
-		a.resident = false
+		a.setResident(false)
+		if mygo.App.ActivationPolicy() != mygo.ActivationPolicyRegular {
+			t.Error("reopening did not restore the Dock icon")
+		}
 		next := a.open()
 		defer next.Destroy()
 		if _, err := next.CapturePage(); err != nil || a.doc.Peek().queue().current() != q.current() {
@@ -136,20 +184,23 @@ func TestNotifiedDesktopDoesNotPoll(t *testing.T) {
 	calls := 0
 	actions.Status = func() workbench.Status { calls++; return b.status }
 	actions.Changes = make(chan struct{}, 1)
-	a, tt := mount(t, b.snapshot(), actions)
-	tt.Frame()
-	base := calls
-	tt.Advance(time.Minute)
-	if calls != base {
-		t.Fatalf("idle polls %d", calls-base)
-	}
-	b.status.Completed++
-	b.ready = false
-	a.statusChanged()
-	tt.Frame()
-	if a.doc.Peek().base.CoreReady {
-		t.Fatal("missed short operation")
-	}
+	mygo.RunOnMain(func() {
+		a, tt := mount(t, b.snapshot(), actions)
+		a.tray = &mygo.Tray{}
+		tt.Frame()
+		base := calls
+		tt.Advance(time.Minute)
+		if calls != base || a.animation != nil {
+			t.Errorf("idle tray scheduled work, polls %d", calls-base)
+		}
+		b.status.Completed++
+		b.ready = false
+		a.statusChanged()
+		tt.Frame()
+		if a.doc.Peek().base.CoreReady {
+			t.Error("missed short operation")
+		}
+	})
 }
 
 func TestResidentServiceEvents(t *testing.T) {
@@ -184,6 +235,8 @@ func TestResidentServiceEvents(t *testing.T) {
 		changes <- struct{}{}
 	})
 	defer mygo.RunOnMain(func() {
+		a.stopTrayAnimation()
+		a.setResident(false)
 		if a.win != nil {
 			a.win.Destroy()
 		}

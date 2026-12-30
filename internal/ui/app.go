@@ -21,6 +21,8 @@ func Run(initial workbench.Snapshot, actions workbench.Actions) error {
 	mygo.App.WhenReady(func() {
 		a := newDesktop(initial, actions)
 		a.installMenus()
+		mygo.Theme.OnUpdated(a.syncTrayIcon)
+		mygo.App.OnQuit(a.stopTrayAnimation)
 		a.listen()
 		if actions.Resume != nil {
 			mygo.Power.OnResume(actions.Resume)
@@ -78,6 +80,7 @@ type desktop struct {
 	win                                      *mygo.Window
 	tray                                     *mygo.Tray
 	trayBusy                                 bool
+	animation                                *trayAnimation
 	unpin                                    func()
 	bounds                                   mygo.Rectangle
 	resident                                 bool
@@ -127,7 +130,7 @@ func (a *desktop) open() *mygo.Window {
 		if a.tray != nil && !a.quitting {
 			// The service and tray outlive the renderer. Keep the view while
 			// it owns a callback, unfinished composition, dialog or dirty draft.
-			a.resident = true
+			a.setResident(true)
 			if a.busy() || a.editing() {
 				e.PreventDefault()
 				win.Hide()
