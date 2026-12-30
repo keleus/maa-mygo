@@ -23,7 +23,7 @@ def frame():
 
 
 def completion_adb(folder):
-    """A private ADB endpoint that records commands and accepts Bilibili game closure."""
+    """A private ADB endpoint. Only the isolated skill replay opts into recording taps."""
     (folder / "fixture.png").write_bytes(frame())
     commands = folder / "commands"
     commands.touch()
@@ -32,6 +32,10 @@ def completion_adb(folder):
 set -eu
 cd "$MAA_MAC_HOME"
 test -f .maamac-test
+if test -f .record-skill-taps && [[ "$*" =~ ^-s\ fixture\ shell\ input\ tap\ [0-9]+\ [0-9]+$ ]]; then
+  echo "$*" >> intercepted-taps
+  exit 0
+fi
 echo "$*" >> commands
 case "$*" in
   devices) printf 'List of devices attached\nfixture\tdevice\n';;

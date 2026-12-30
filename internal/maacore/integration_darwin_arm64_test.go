@@ -14,15 +14,8 @@ import (
 	"time"
 )
 
-// Run with -tags maacore_integration -run TestIsolatedMaaCore -count=1 in
-// test_support.isolated_test(runtime=True). Use MAA_MAC_CORE_TEST=offline,
-// MAA_MAC_CORE_TEST=ios for region/platform resources without connecting,
-// or completion_adb(folder) and MAA_MAC_CORE_TEST=fixture for callbacks.
-func TestIsolatedMaaCore(t *testing.T) {
-	mode := os.Getenv("MAA_MAC_CORE_TEST")
-	if mode != "offline" && mode != "ios" && mode != "fixture" {
-		t.Skip("requires an explicit isolated MaaCore test mode")
-	}
+func isolatedCoreConfig(t *testing.T, mode string) Config {
+	t.Helper()
 	home := os.Getenv("MAA_MAC_HOME")
 	tmp, err := filepath.EvalSymlinks(os.TempDir())
 	if err != nil || os.Getenv("MAA_MAC_TEST") != "1" || filepath.Dir(home) != tmp ||
@@ -68,6 +61,28 @@ func TestIsolatedMaaCore(t *testing.T) {
 		}
 		cfg.Layers = append(cfg.Layers, dir)
 	}
+	if mode == "fixture" {
+		if info, err := os.Lstat(adb); err != nil || !info.Mode().IsRegular() {
+			t.Fatal("missing private fake-adb")
+		}
+		data, err := os.ReadFile(adb)
+		if err != nil || !bytes.Contains(data, []byte("test -f .maamac-test")) || !bytes.Contains(data, []byte("cat fixture.png")) {
+			t.Fatal("requires test_support.completion_adb")
+		}
+	}
+	return cfg
+}
+
+// Run with -tags maacore_integration -run TestIsolatedMaaCore -count=1 in
+// test_support.isolated_test(runtime=True). Use MAA_MAC_CORE_TEST=offline,
+// MAA_MAC_CORE_TEST=ios for region/platform resources without connecting,
+// or completion_adb(folder) and MAA_MAC_CORE_TEST=fixture for callbacks.
+func TestIsolatedMaaCore(t *testing.T) {
+	mode := os.Getenv("MAA_MAC_CORE_TEST")
+	if mode != "offline" && mode != "ios" && mode != "fixture" {
+		t.Skip("requires an explicit isolated MaaCore test mode")
+	}
+	cfg := isolatedCoreConfig(t, mode)
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	core, err := Open(cfg)
@@ -77,13 +92,6 @@ func TestIsolatedMaaCore(t *testing.T) {
 	defer core.Close()
 	t.Logf("MaaCore %s, %d layers", core.Version(), len(cfg.Layers))
 	if mode == "fixture" {
-		if info, err := os.Lstat(adb); err != nil || !info.Mode().IsRegular() {
-			t.Fatal("missing private fake-adb")
-		}
-		data, err := os.ReadFile(adb)
-		if err != nil || !bytes.Contains(data, []byte("test -f .maamac-test")) || !bytes.Contains(data, []byte("cat fixture.png")) {
-			t.Fatal("requires test_support.completion_adb")
-		}
 		if err := core.Connect(); err != nil {
 			t.Fatal(err)
 		}
