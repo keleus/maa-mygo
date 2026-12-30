@@ -273,7 +273,7 @@ func (a *desktop) updates(doc *document) {
 						}
 					})
 				})
-				a.flag(f.flag["auto_coreml"], "战斗权重更新后自动在后台编译")
+				a.flag(f.flag["auto_coreml"], "模型权重更新后自动在后台编译")
 				ui.Text("开启后，若从未成功编译，先在后台编译一次。之后仅在模型权重变化时编译。期间新任务使用官方核心，验证通过后从下一次任务开始加速。").Style(muted)
 				ui.Show(func() bool { return a.live.Get().CompileResult != "" }, func() {
 					ui.Text(func() string { return a.live.Get().CompileResult }).Selectable().Style(muted)

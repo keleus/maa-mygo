@@ -20,7 +20,7 @@ if #available(macOS 14.4, *) {
         let url = URL(fileURLWithPath: path)
         let name = url.deletingPathExtension().lastPathComponent
         let config = MLModelConfiguration()
-        config.computeUnits = name.hasSuffix("32") ? .cpuAndGPU : .cpuAndNeuralEngine
+        config.computeUnits = (name.hasSuffix("32") || name == "det" || name == "rec") ? .cpuAndGPU : .cpuAndNeuralEngine
         let plan = try await MLComputePlan.load(contentsOf: url, configuration: config)
         var counts: [String: Int] = [:]
         switch plan.modelStructure {

@@ -55,6 +55,18 @@ const usage = `MaaMyGO · Apple Silicon
   --run [配置名]              在已选设备执行任务队列`
 
 func main() {
+	// Control and probes load MaaCore directly. Re-exec before taking a lock
+	// so libmalloc sees the same environment as a scheduled worker.
+	if len(os.Args) > 1 && (os.Args[1] == "--control" || os.Args[1] == "--probe-runtime") {
+		if env, changed := worker.CoreEnv(); changed {
+			binary, err := os.Executable()
+			if err == nil {
+				err = syscall.Exec(binary, os.Args, env)
+			}
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+	}
 	if err := run(os.Args[1:]); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		if len(os.Args) == 1 && !store.TestMode() && !mygo.App.IsReady() {

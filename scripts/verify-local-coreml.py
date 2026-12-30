@@ -29,7 +29,7 @@ def check_copy(root):
             raise ValueError(f"fixture link leaves the isolated copy: {item.name}")
 
 
-def verify(seed, variant, samples, cold):
+def verify(seed, variant, samples, cold, change):
     rt = json.loads((seed / "installation.json").read_bytes())["active"]
     version = rt["core"].split("+mygo.coreml.local.")[0]
     if (not rt.get("ci_run") or not re.fullmatch("[0-9a-f]{40}", rt.get("ci_commit", ""))
@@ -46,8 +46,11 @@ def verify(seed, variant, samples, cold):
                 raise ValueError("missing or invalid test source")
             subprocess.run(["/bin/cp", "-cR", src, dest], env=env, check=True)
             check_copy(dest)
+        # Swift module caches record absolute paths and cannot be relocated.
+        shutil.rmtree(home / "coreml-cache/swift", ignore_errors=True)
+        env["MYGO_TEST_CHANGE"] = change
         if cold:
-            for name in ("models", "objects", "swift"):
+            for name in ("models", "objects"):
                 cached = home / "coreml-cache" / name
                 if cached.exists():
                     shutil.rmtree(cached)
@@ -71,8 +74,11 @@ def verify(seed, variant, samples, cold):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--seed", required=True, type=Path, help="trusted profile containing an official Alpha and its local build cache")
-    parser.add_argument("--skill", type=Path, help="optional compatible replacement for skill_ready_cls.onnx")
+    variants = parser.add_mutually_exclusive_group()
+    variants.add_argument("--change", choices=["skill", "direction", "bars", "det", "rec"], default="skill",
+                          help="change one model's metadata and verify independent conversion and rollback")
+    variants.add_argument("--skill", type=Path, help="optional compatible replacement for skill_ready_cls.onnx")
     parser.add_argument("--samples", action="store_true", help="download seven checksummed samples to test the active overlay")
     parser.add_argument("--cold", action="store_true", help="start without compiled models, objects or Swift modules in the private copy")
     args = parser.parse_args()
-    verify(args.seed.resolve(), args.skill, args.samples, args.cold)
+    verify(args.seed.resolve(), args.skill, args.samples, args.cold, args.change)

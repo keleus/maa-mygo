@@ -76,14 +76,47 @@ func TestWeightComparisonUsesLastLayerPerModel(t *testing.T) {
 	}
 }
 
+func TestOCRWeightsUseIndependentOverrides(t *testing.T) {
+	home, rt := localSeed(t)
+	u := updater{ctx: t.Context(), home: home}
+	baseline, err := u.effectiveWeights(rt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt.Resource, rt.OTA = "2026-06-01 00:00:00", "222"
+	resource := filepath.Join(home, "resources", rt.Resource, "resource", "PaddleOCR")
+	ota := filepath.Join(home, "ota", rt.OTA, "resource", "PaddleOCR")
+	localFile(t, filepath.Join(resource, "det", "inference.onnx"), "new detector")
+	localFile(t, filepath.Join(ota, "rec", "inference.onnx"), "new recognizer")
+	selected, err := u.effectiveWeights(rt)
+	if err != nil || strings.Join(changedWeights(baseline, selected), ",") != "文字检测,文字识别" {
+		t.Fatal(selected, err)
+	}
+	localFile(t, filepath.Join(resource, "rec", "inference.onnx"), "hidden")
+	localFile(t, filepath.Join(ota, "det", "inference.onnx"), "det")
+	next, err := u.effectiveWeights(rt)
+	if err != nil || strings.Join(changedWeights(selected, next), ",") != "文字检测" {
+		t.Fatal(next, err)
+	}
+	if err := os.Rename(ota, ota+"-real"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(ota+"-real", ota); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := u.effectiveWeights(rt); err == nil {
+		t.Fatal("accepted linked OCR parent")
+	}
+}
+
 func localSeed(t *testing.T) (string, store.Runtime) {
 	t.Helper()
 	home := t.TempDir()
 	run := uint64(88)
 	rt := store.Runtime{Core: "v2.0.0-7-gabcdef0123", CIRun: &run, CICommit: "abcdef0123" + strings.Repeat("1", 30), Base: "2026-01-01 00:00:00"}
 	seedRuntime(t, home, rt, []byte("universal"))
-	for _, spec := range battleWeights {
-		localFile(t, filepath.Join(home, "runtime", rt.Core, "resource", "onnx", spec.stem+".onnx"), spec.key)
+	for _, spec := range modelWeights {
+		localFile(t, filepath.Join(home, "runtime", rt.Core, "resource", spec.file), spec.key)
 	}
 	writeInstallation(t, home, store.Installation{Active: rt})
 	return home, rt
@@ -105,23 +138,23 @@ func fakeBuild(t *testing.T, stage string, job localBuild) {
 	localFile(t, filepath.Join(path, "libMaaCore.dylib"), "arm64")
 	localFile(t, filepath.Join(path, "resource", "version.json"), `{"last_updated":"2026-01-01 00:00:00"}`)
 	weights := map[string]string{}
-	for _, spec := range battleWeights {
+	for _, spec := range modelWeights {
 		localFile(t, filepath.Join(path, "resource", "mygo-coreml", spec.key+".mlmodelc", "coremldata.bin"), "data")
-		localFile(t, filepath.Join(path, "resource", "onnx", spec.stem+".onnx"), spec.key)
+		localFile(t, filepath.Join(path, "resource", spec.file), spec.key)
 		weights[spec.key] = job.Weights[spec.key].Digest
 	}
 	checks := map[string]any{
-		"onnx":    map[string][]int{"hits": {0, 0, 0}, "failures": {0, 0, 0}},
-		"native":  map[string][]int{"hits": {3, 2, 1}, "failures": {0, 0, 0}},
-		"overlay": map[string][]int{"hits": {0, 2, 1}, "failures": {1, 0, 0}},
-		"missing": map[string][]int{"hits": {0, 0, 0}, "failures": {1, 1, 1}},
+		"onnx":    map[string][]int{"hits": {0, 0, 0, 0, 0}, "failures": {0, 0, 0, 0, 0}},
+		"native":  map[string][]int{"hits": {3, 2, 1, 1, 5}, "failures": {0, 0, 0, 0, 0}},
+		"overlay": map[string][]int{"hits": {0, 2, 1, 1, 0}, "failures": {1, 0, 0, 0, 1}},
+		"missing": map[string][]int{"hits": {0, 0, 0, 0, 0}, "failures": {1, 1, 1, 1, 1}},
 	}
 	result, _ := json.Marshal(map[string]any{"version": job.Version, "commit": job.Commit, "checks": checks, "weights": weights})
 	localFile(t, filepath.Join(stage, "verified.json"), string(result))
 }
 
 func TestResourceRefreshOnlyBuildsChangedEffectiveWeights(t *testing.T) {
-	for _, mode := range []string{"queued", "queued-disabled", "queued-same", "queued-preempted", "disabled", "no-model", "same-bytes", "changed", "invalid-model", "compile-failed", "replay-failed", "probe-failed", "cancelled"} {
+	for _, mode := range []string{"queued", "queued-ocr", "queued-disabled", "queued-same", "queued-preempted", "disabled", "no-model", "same-bytes", "changed", "invalid-model", "compile-failed", "replay-failed", "probe-failed", "cancelled"} {
 		t.Run(mode, func(t *testing.T) {
 			fixture, server := newUpdateFixture(t)
 			useFixtureConfig(t, server)
@@ -136,6 +169,9 @@ func TestResourceRefreshOnlyBuildsChangedEffectiveWeights(t *testing.T) {
 				"base/resource/onnx/skill_ready_cls.onnx": []byte("new"),
 			}
 			switch mode {
+			case "queued-ocr":
+				delete(files, "base/resource/onnx/skill_ready_cls.onnx")
+				files["base/resource/PaddleOCR/rec/inference.onnx"] = []byte("new rec")
 			case "no-model":
 				delete(files, "base/resource/onnx/skill_ready_cls.onnx")
 			case "same-bytes", "queued-same":
@@ -204,7 +240,7 @@ func TestResourceRefreshOnlyBuildsChangedEffectiveWeights(t *testing.T) {
 				wantCalls = 0
 			}
 			wantQueued := 0
-			if mode == "queued" || mode == "queued-preempted" {
+			if mode == "queued" || mode == "queued-ocr" || mode == "queued-preempted" {
 				wantQueued = 1
 			}
 			if queued != wantQueued {
@@ -273,9 +309,9 @@ func TestLocalBuildGuards(t *testing.T) {
 				case "wrong-result":
 					path := filepath.Join(stage, "verified.json")
 					raw, _ := os.ReadFile(path)
-					localFile(t, path, strings.Replace(string(raw), `"hits":[3,2,1]`, `"hits":[3,0,1]`, 1))
+					localFile(t, path, strings.Replace(string(raw), `"hits":[3,2,1,1,5]`, `"hits":[3,2,1,1,0]`, 1))
 				case "missing-model":
-					return os.Remove(filepath.Join(stage, job.Version, "resource", "mygo-coreml", "bars.mlmodelc", "coremldata.bin"))
+					return os.Remove(filepath.Join(stage, job.Version, "resource", "mygo-coreml", "det.mlmodelc", "coremldata.bin"))
 				}
 				return nil
 			}

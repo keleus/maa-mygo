@@ -56,8 +56,8 @@ func TestCompileLocalCoreML(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("本机编译到切换共 %.2f 秒，源码和工具已缓存", time.Since(started).Seconds())
-	if os.Getenv("MYGO_TEST_COLD_BUILD") == "1" && strings.Count(log.String(), "模型已重新转换") != len(battleWeights) {
-		t.Fatal("expected a fresh conversion of all three models")
+	if os.Getenv("MYGO_TEST_COLD_BUILD") == "1" && strings.Count(log.String(), "模型已重新转换") != len(modelWeights) {
+		t.Fatal("expected a fresh conversion of all five models")
 	}
 	first := state().Active
 	if first.OfficialCore() != original.Core || first.Core == original.Core || !strings.Contains(log.String(), "回放通过") {
@@ -65,8 +65,18 @@ func TestCompileLocalCoreML(t *testing.T) {
 	}
 	// A valid ModelProto appended doc_string exercises a changed digest without
 	// changing replay classifications. The script may supply new trained weights.
-	const name = "skill_ready_cls.onnx"
-	base := filepath.Join(home, "runtime", original.Core, "resource", "onnx", name)
+	selected := modelWeights[0]
+	if key := os.Getenv("MYGO_TEST_CHANGE"); key != "" {
+		for _, spec := range modelWeights {
+			if spec.key == key {
+				selected = spec
+			}
+		}
+		if key != selected.key {
+			t.Fatal("unknown test model", key)
+		}
+	}
+	base := filepath.Join(home, "runtime", original.Core, "resource", selected.file)
 	input, err := os.ReadFile(base)
 	if err != nil {
 		t.Fatal(err)
@@ -80,11 +90,12 @@ func TestCompileLocalCoreML(t *testing.T) {
 	}
 	after := cloneRuntime(first)
 	after.Resource = "2099-12-31 00:00:00"
-	dir := filepath.Join(home, "resources", after.Resource, "resource", "onnx")
+	overlay := filepath.Join(home, "resources", after.Resource, "resource", selected.file)
+	dir := filepath.Dir(overlay)
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, name), changed, 0600); err != nil {
+	if err := os.WriteFile(overlay, changed, 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := u.activate(state(), after); err != nil {
@@ -97,16 +108,20 @@ func TestCompileLocalCoreML(t *testing.T) {
 	}
 	t.Logf("检测变动到切换共 %.2f 秒，源码和工具已缓存", time.Since(started).Seconds())
 	second := state().Active
-	if second.Core == first.Core || second.Resource != after.Resource || !strings.Contains(log.String(), "已更新技能权重") {
+	if second.Core == first.Core || second.Resource != after.Resource || !strings.Contains(log.String(), "已更新"+selected.label+"权重") {
 		t.Fatal("overlay did not get a matching runtime")
 	}
-	for _, line := range []string{"技能模型已重新转换", "朝向模型已复用缓存", "血条模型已复用缓存"} {
+	for _, spec := range modelWeights {
+		line := spec.label + "模型已复用缓存"
+		if spec == selected {
+			line = spec.label + "模型已重新转换"
+		}
 		if !strings.Contains(log.String(), line) {
 			t.Fatal("incorrect per-model reuse", line)
 		}
 	}
 	for _, version := range []string{original.Core, first.Core, second.Core} {
-		retained, err := os.ReadFile(filepath.Join(home, "runtime", version, "resource", "onnx", name))
+		retained, err := os.ReadFile(filepath.Join(home, "runtime", version, "resource", selected.file))
 		if err != nil || !bytes.Equal(retained, input) {
 			t.Fatal("overlay leaked into immutable base", version, err)
 		}

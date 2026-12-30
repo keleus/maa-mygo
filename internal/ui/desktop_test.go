@@ -196,10 +196,10 @@ func TestProductionDeviceAndUpdates(t *testing.T) {
 		t.Fatal(tt.Texts())
 	}
 	click(t, tt, "内测版 Alpha")
-	if !tt.HasText("战斗权重更新后自动在后台编译") || tt.HasText("在本机编译") {
+	if !tt.HasText("模型权重更新后自动在后台编译") || tt.HasText("在本机编译") {
 		t.Fatal("need installed Alpha before compiling")
 	}
-	click(t, tt, "战斗权重更新后自动在后台编译")
+	click(t, tt, "模型权重更新后自动在后台编译")
 	click(t, tt, "按所选渠道自动更新 MaaCore")
 	click(t, tt, "安装核心并同步资源")
 	waitForCheck(t, a, tt)

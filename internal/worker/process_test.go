@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -57,6 +58,10 @@ func child(mode string) int {
 		fmt.Fprintln(os.Stdout, "untrusted chatter")
 		fmt.Fprintln(os.Stdout, "@maa received")
 		switch mode {
+		case "cache":
+			if os.Getenv("MallocLargeCache") != os.Getenv("MAA_TEST_EXPECT_CACHE") {
+				return errors.New("wrong libmalloc setting")
+			}
 		case "progress":
 			if !req.Sessions {
 				return errors.New("combat events not requested")
@@ -341,5 +346,31 @@ func TestQueueProgressIsSeparateFromDisplayLogs(t *testing.T) {
 	}
 	if len(sessions) != 1 || sessions[0].Stage != "1-7" || sessions[0].Times != 6 || sessions[0].Drops["30012"] != 8 {
 		t.Fatal(sessions)
+	}
+}
+
+func TestCoreAllocatorEnvironment(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS libmalloc")
+	}
+	r, req := fixture(t)
+	t.Setenv(fixtureFlag, "cache")
+	t.Setenv("MallocLargeCache", "1")
+	for _, want := range []string{"1", "0"} {
+		if want == "0" {
+			if err := os.Unsetenv("MallocLargeCache"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		t.Setenv("MAA_TEST_EXPECT_CACHE", want)
+		if err := r.Verify(t.Context(), req.Runtime, req.Profile, func(string) {}); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.Revisit(t.Context(), req.Runtime, req.Profile, 1, nil, func(string) {}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, ok := os.LookupEnv("MallocLargeCache"); ok {
+		t.Fatal("changed the parent process")
 	}
 }

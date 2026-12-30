@@ -15,7 +15,7 @@ sys.path.insert(0, str(ROOT / "builder"))
 from coreml import build, check, compiler, models, preflight
 
 OFFLINE = "MAA_MAC_TEST" in os.environ
-LABEL = {"skill": "技能", "direction": "朝向", "bars": "血条"}
+LABEL = {"skill": "技能", "direction": "朝向", "bars": "血条", "det": "文字检测", "rec": "文字识别"}
 
 
 def report(line):
@@ -34,9 +34,9 @@ def inspect_placement(runtime):
         raise ValueError("Core ML returned an incomplete compute plan")
     for k, name in LABEL.items():
         counts = plan[k]
-        report(f"{name}计算计划 · 首选神经网络引擎 {counts.get('ANE', 0)} 层，CPU {counts.get('CPU', 0)} 层")
-    if not any(c.get("ANE", 0) for c in plan.values()):
-        raise ValueError("三个模型均未计划使用神经网络引擎，已跳过切换")
+        report(f"{name}计算计划 · 首选神经网络引擎 {counts.get('ANE', 0)} 层，GPU {counts.get('GPU', 0)} 层，CPU {counts.get('CPU', 0)} 层")
+    if not any(plan[k].get("ANE", 0) for k in ("skill", "direction", "bars")):
+        raise ValueError("战斗模型均未计划使用神经网络引擎，已跳过切换")
     return plan
 
 
@@ -61,9 +61,10 @@ def source_tree(source, commit, cache):
     git("init", "-q")
     git("remote", "add", "origin", "https://github.com/MaaAssistantArknights/MaaAssistantArknights.git")
     git("sparse-checkout", "init", "--cone")
-    git("sparse-checkout", "set", "src/MaaCore", "include", "3rdparty", "tools", "cmake", "resource/onnx")
+    git("sparse-checkout", "set", "src/MaaCore", "include", "3rdparty", "tools", "cmake", "resource/onnx", "resource/PaddleOCR")
     objects = source / ".git/objects/pack"
-    saved = cache / commit
+    # Earlier sparse checkouts did not include the OCR weights.
+    saved = cache / ("ocr-" + commit)
     if saved.is_symlink():
         raise ValueError("unexpected source cache link")
     if saved.is_dir():
@@ -86,7 +87,7 @@ def source_tree(source, commit, cache):
             clone(objects, Path(d) / "pack")
             (Path(d) / "pack").rename(saved)
         for old in cache.iterdir():
-            if old != saved and re.fullmatch("[0-9a-f]{40}", old.name) and old.is_dir() and not old.is_symlink():
+            if old != saved and re.fullmatch("(ocr-)?[0-9a-f]{40}", old.name) and old.is_dir() and not old.is_symlink():
                 shutil.rmtree(old)
 
 
@@ -184,6 +185,11 @@ def main():
     source_tree(source, job["commit"], cache / "source")
     originals = prepare_runtime(job, source, runtime)
     build.prepare_source(source, downloads)
+    core = source / "src/MaaCore"
+    subprocess.run(["/usr/bin/patch", "-f", "-F", "0", "-p1", "-i", ROOT / "ocr.patch"],
+                   cwd=core, stdin=subprocess.DEVNULL, check=True)
+    with (core / "MacOcr.h").open("xb") as dest:
+        dest.write((ROOT / "MacOcr.h").read_bytes())
     report("4/7 · 转换变更的 Core ML 模型，核对神经网络计算计划…")
     identities, changed = stage_models(runtime, cache / "models", source / "src/MaaCore/MacModelHashes.h")
     if any(identities[k]["onnx"] != v["sha256"] for k, v in job["weights"].items()):
@@ -195,7 +201,7 @@ def main():
     stats = compiler.compile_core(source, work / "build", runtime.name, cache / "objects", build.PINS,
                                   parallel=max(1, min(6, (os.cpu_count() or 4) - 2)), downloads=downloads)
     build.install_libraries(work / "build", runtime)
-    report("6/7 · 离线回放战斗、宿舍时钟与模型回退…")
+    report("6/7 · 离线回放战斗、基建文字、宿舍时钟与模型回退…")
     checks = replay(runtime, cache / "fixtures")
     for name in changed:
         entry = cache / "models" / name

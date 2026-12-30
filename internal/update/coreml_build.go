@@ -32,7 +32,9 @@ var uvAsset = releaseAsset{
 	size: 14761448, digest: "sha256:9f29a3f22aff771cb5695eb5e3f77e359177e6d09ea0278b0aa3928ec6b63fb1",
 }
 
-//go:embed localbuilder/run.py localbuilder/Placement.swift
+var localBuildFiles = [...]string{"run.py", "Placement.swift", "builder.patch", "ocr.patch", "MacOcr.h"}
+
+//go:embed localbuilder/*.py localbuilder/*.swift localbuilder/*.patch localbuilder/*.h
 var localScripts embed.FS
 
 func (u *updater) reportBuild(message string, done, total int) {
@@ -143,7 +145,7 @@ func (u *updater) compileLocal(stage string, job localBuild) error {
 	if err := run(uv, "pip", "install", "--python", python, "--require-hashes", "--only-binary=:all:", "-r", "builder/coreml/requirements.txt"); err != nil {
 		return err
 	}
-	for _, file := range []string{"run.py", "Placement.swift"} {
+	for _, file := range localBuildFiles {
 		data, err := localScripts.ReadFile("localbuilder/" + file)
 		if err != nil {
 			return err
@@ -151,6 +153,10 @@ func (u *updater) compileLocal(stage string, job localBuild) error {
 		if err := os.WriteFile(filepath.Join(stage, file), data, 0600); err != nil {
 			return err
 		}
+	}
+	// Extend only the checked, disposable builder copy. The cached ZIP stays immutable.
+	if err := run("/usr/bin/patch", "-f", "-F", "0", "-d", "builder/coreml", "-p1", "-i", filepath.Join(stage, "builder.patch")); err != nil {
+		return fmt.Errorf("应用本机 OCR 扩展失败: %w", err)
 	}
 	payload, err := json.Marshal(job)
 	if err != nil {
@@ -217,7 +223,7 @@ func (w *compileLog) flush() {
 	if line == "" {
 		return
 	}
-	for _, spec := range battleWeights {
+	for _, spec := range modelWeights {
 		if strings.HasPrefix(line, spec.key+": reused ") {
 			w.report("4/7 · "+spec.label+"模型已复用缓存", 0, 0)
 			return

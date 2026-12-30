@@ -14,12 +14,14 @@ import (
 	"github.com/keleus/maa-mygo/internal/store"
 )
 
-// The same three inputs, in the same order, as MaaCore's ResourceLoader and
+// The same five inputs, in the same order, as MaaCore's ResourceLoader and
 // the pinned model converter. Later resource layers take precedence per file.
-var battleWeights = [...]struct{ key, stem, label string }{
-	{"skill", "skill_ready_cls", "技能"},
-	{"direction", "deploy_direction_cls", "朝向"},
-	{"bars", "operators_det", "血条"},
+var modelWeights = [...]struct{ key, file, label string }{
+	{"skill", "onnx/skill_ready_cls.onnx", "技能"},
+	{"direction", "onnx/deploy_direction_cls.onnx", "朝向"},
+	{"bars", "onnx/operators_det.onnx", "血条"},
+	{"det", "PaddleOCR/det/inference.onnx", "文字检测"},
+	{"rec", "PaddleOCR/rec/inference.onnx", "文字识别"},
 }
 
 type weight struct {
@@ -41,16 +43,20 @@ func (u *updater) effectiveWeights(rt store.Runtime) (map[string]weight, error) 
 		return nil, err
 	}
 	weights := make(map[string]weight)
-	for _, spec := range battleWeights {
+	for _, spec := range modelWeights {
+	lookup:
 		for i := len(layers) - 1; i >= 0; i-- {
-			dir := filepath.Join(layers[i], "resource", "onnx")
-			if _, err := os.Lstat(dir); errors.Is(err, os.ErrNotExist) {
-				continue
+			dir := filepath.Join(layers[i], "resource")
+			for _, part := range strings.Split(filepath.Dir(spec.file), string(filepath.Separator)) {
+				dir = filepath.Join(dir, part)
+				if _, err := os.Lstat(dir); errors.Is(err, os.ErrNotExist) {
+					continue lookup
+				}
+				if !regularDirectory(dir) {
+					return nil, fmt.Errorf("%s模型目录无效", spec.label)
+				}
 			}
-			if !regularDirectory(dir) {
-				return nil, fmt.Errorf("%s模型目录无效", spec.label)
-			}
-			path := filepath.Join(dir, spec.stem+".onnx")
+			path := filepath.Join(dir, filepath.Base(spec.file))
 			info, err := os.Lstat(path)
 			if errors.Is(err, os.ErrNotExist) {
 				continue
@@ -74,7 +80,7 @@ func (u *updater) effectiveWeights(rt store.Runtime) (map[string]weight, error) 
 
 func changedWeights(before, after map[string]weight) []string {
 	var changed []string
-	for _, spec := range battleWeights {
+	for _, spec := range modelWeights {
 		if before[spec.key].Digest != after[spec.key].Digest {
 			changed = append(changed, spec.label)
 		}
@@ -102,7 +108,7 @@ func (u *updater) optimizeChangedWeights(before, after store.Runtime) error {
 	if err == nil {
 		changed := changedWeights(old, weights)
 		if len(changed) == 0 {
-			u.log("战斗权重未变化，跳过本机编译")
+			u.log("模型权重未变化，跳过本机编译")
 			return contextError(u.ctx)
 		}
 		if before.Core == "" {
@@ -175,7 +181,7 @@ func (u *updater) buildCoreML(next *store.Runtime, tx *transaction) error {
 	if strings.Contains(official.Core, "+") || !u.runtimeReady(official) {
 		return errors.New("缺少匹配的官方通用版，请先安装官方 Alpha")
 	}
-	u.reportBuild("1/7 · 核对已安装的 Alpha、资源层和战斗权重…", 0, 0)
+	u.reportBuild("1/7 · 核对已安装的 Alpha、资源层和模型权重…", 0, 0)
 	commit, err := u.sourceCommit(official)
 	if err != nil {
 		return err
@@ -188,7 +194,15 @@ func (u *updater) buildCoreML(next *store.Runtime, tx *transaction) error {
 	// also restore the fingerprints that matched the previous resource layer.
 	hash := sha256.New()
 	fmt.Fprintln(hash, builderCommit, commit)
-	for _, spec := range battleWeights {
+	// The embedded OCR extension can change independently of the pinned builder.
+	for _, name := range localBuildFiles {
+		data, err := localScripts.ReadFile("localbuilder/" + name)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(hash, "%s %x\n", name, sha256.Sum256(data))
+	}
+	for _, spec := range modelWeights {
 		fmt.Fprintln(hash, weights[spec.key].Digest)
 	}
 	version := fmt.Sprintf("%s%s%x", official.Core, store.LocalCoreMLSuffix, hash.Sum(nil)[:12])
@@ -252,25 +266,26 @@ func (u *updater) verifyLocalBuild(stage string, job localBuild) error {
 			Failures []int `json:"failures"`
 		} `json:"checks"`
 	}
-	if json.Unmarshal(data, &result) != nil || result.Version != job.Version || result.Commit != job.Commit || len(result.Weights) != 3 {
+	if json.Unmarshal(data, &result) != nil || result.Version != job.Version || result.Commit != job.Commit || len(result.Weights) != len(modelWeights) {
 		return errors.New("本机回放版本与目标不一致")
 	}
-	for _, spec := range battleWeights {
+	for _, spec := range modelWeights {
 		if result.Weights[spec.key] != job.Weights[spec.key].Digest ||
 			!regularFile(filepath.Join(stage, job.Version, "resource", "mygo-coreml", spec.key+".mlmodelc", "coremldata.bin")) {
 			return fmt.Errorf("%s模型与回放结果不一致", spec.label)
 		}
 	}
 	// The pinned replay contains three skill crops, two directions and one
-	// detector frame. Both fallback tests also check failed initializations.
+	// battle frame, three clocks, a Chinese page and two different short
+	// crops. Repeating the original crop must not trigger more predictions.
 	for _, want := range []struct {
 		mode           string
 		hits, failures []int
 	}{
-		{"onnx", []int{0, 0, 0}, []int{0, 0, 0}},
-		{"native", []int{3, 2, 1}, []int{0, 0, 0}},
-		{"overlay", []int{0, 2, 1}, []int{1, 0, 0}},
-		{"missing", []int{0, 0, 0}, []int{1, 1, 1}},
+		{"onnx", []int{0, 0, 0, 0, 0}, []int{0, 0, 0, 0, 0}},
+		{"native", []int{3, 2, 1, 1, 5}, []int{0, 0, 0, 0, 0}},
+		{"overlay", []int{0, 2, 1, 1, 0}, []int{1, 0, 0, 0, 1}},
+		{"missing", []int{0, 0, 0, 0, 0}, []int{1, 1, 1, 1, 1}},
 	} {
 		report := result.Checks[want.mode]
 		if !slices.Equal(report.Hits, want.hits) || !slices.Equal(report.Failures, want.failures) {

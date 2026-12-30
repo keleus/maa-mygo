@@ -1,0 +1,209 @@
+--- a/models.py
++++ b/models.py
+@@ -15,4 +15,6 @@
+     ("direction", "deploy_direction_cls", 96, (1, 4), "NeuralNetwork"),
+     ("bars", "operators_det", 640, (1, 5, 8400), "MLProgram"),
++    ("det", "det", (544, 960), (1, 1, 544, 960), "MLProgram"),
++    ("rec", "rec", (48, 320), (1, 40, 18710), "MLProgram"),
+ )
+
+@@ -24,5 +26,11 @@
+
+ def weights(runtime):
+-    return {key: runtime / "resource/onnx" / (stem + ".onnx") for key, stem, *_ in SPECS}
++    return {key: (runtime / "resource/PaddleOCR" / stem / "inference.onnx" if key in ("det", "rec")
++                  else runtime / "resource/onnx" / (stem + ".onnx")) for key, stem, *_ in SPECS}
++
++
++def input_shape(size):
++    h, w = size if isinstance(size, tuple) else (size, size)
++    return (1, 3, h, w)
+
+
+@@ -62,12 +70,15 @@
+     y, = graph.output
+     names = ("images", "output0") if key == "bars" else ("input", "output")
++    ocr = key in ("det", "rec")
++    if ocr:
++        names = ("x", "fetch_name_0")
+     if (x.name, y.name) != names:
+         raise ValueError(f"{key}: input/output names changed")
+-    for tensor, expected in [(x, (1, 3, size, size)), (y, shape)]:
++    for tensor, expected in [(x, input_shape(size)), (y, shape)]:
+         info = tensor.type.tensor_type
+         if info.elem_type != onnx.TensorProto.FLOAT:
+             raise ValueError("expected float input/output")
+         for i, (dim, value) in enumerate(zip(info.shape.dim, expected, strict=True)):
+-            if dim.dim_value != value and not (i == 0 and key == "skill" and dim.dim_param):
++            if dim.dim_value != value and not ((ocr or (i == 0 and key == "skill")) and dim.dim_param):
+                 raise ValueError(f"{key} model shape changed")
+     if key == "direction":
+@@ -92,5 +103,5 @@
+     import onnxruntime as ort
+     key, _, size, expected, fmt = spec
+-    shape = (1, 3, size, size)
++    shape = input_shape(size)
+     model = specialize(source, spec)
+     opts = ort.SessionOptions()
+@@ -105,5 +116,5 @@
+         opts.enable_profiling = True
+         opts.profile_file_prefix = str(work / "trace")
+-        provider = {"ModelFormat": fmt, "MLComputeUnits": "CPUAndNeuralEngine",
++        provider = {"ModelFormat": fmt, "MLComputeUnits": "CPUAndGPU" if key in ("det", "rec") else "CPUAndNeuralEngine",
+                     "RequireStaticInputShapes": "1", "ModelCacheDirectory": str(work / "cache")}
+         session = ort.InferenceSession(str(work / "model.onnx"), sess_options=opts,
+--- a/preflight.py
++++ b/preflight.py
+@@ -27,5 +27,5 @@
+     # Same shape checks, direction head removal and FP16 graph as the Mac converter.
+     adapted = models.specialize(path, spec)
+-    image = np.random.default_rng(42).random((1, 3, size, size), dtype=np.float32)
++    image = np.random.default_rng(42).random(models.input_shape(size), dtype=np.float32)
+     original = predict(path.read_bytes(), image, shape)
+     candidate = predict(adapted.SerializeToString(), image, shape)
+--- a/native/MacModels.h
++++ b/native/MacModels.h
+@@ -8,5 +8,5 @@
+ namespace mygo
+ {
+-enum Model : int { Skill, Direction, Bars, Count };
++enum Model : int { Skill, Direction, Bars, Detection, Recognition, Count };
+
+ // Resource and OTA layers can override an ONNX file after initial registration.
+--- a/native/MacModels.mm
++++ b/native/MacModels.mm
+@@ -32,4 +32,6 @@
+     { "direction", "deploy_direction_cls", 96, 96, 4 },
+     { "bars", "operators_det", 640, 640, 5 * 8400 },
++    { "det", "PaddleOCR/det", 544, 960, 544 * 960 },
++    { "rec", "PaddleOCR/rec", 48, 320, 40 * 18710 },
+ };
+ static_assert(std::size(specs) == mygo::Count);
+@@ -94,5 +96,6 @@
+     }
+     MLModelConfiguration* config = [MLModelConfiguration new];
+-    config.computeUnits = MLComputeUnitsCPUAndNeuralEngine;
++    config.computeUnits = kind == mygo::Detection || kind == mygo::Recognition
++        ? MLComputeUnitsCPUAndGPU : MLComputeUnitsCPUAndNeuralEngine;
+     NSError* error = nil;
+     NSURL* url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:path.c_str()]];
+@@ -112,4 +115,6 @@
+     case mygo::Direction: return @[ @1, @4 ];
+     case mygo::Bars: return @[ @1, @5, @8400 ];
++    case mygo::Detection: return @[ @1, @1, @544, @960 ];
++    case mygo::Recognition: return @[ @1, @40, @18710 ];
+     default: return nil;
+     }
+@@ -135,5 +140,22 @@
+         return false;
+     }
+-    id<MLFeatureProvider> prediction = [model predictionFromFeatures:features error:&error];
++    // Let Core ML write straight into FastDeploy's contiguous FP32 storage.
++    // It may decline the backing. Keep the checked strided copy in that case.
++    MLMultiArray* backing = nil;
++    if (kind == mygo::Recognition || kind == mygo::Detection) {
++        NSArray* strides = kind == mygo::Recognition ? @[ @(40 * 18710), @18710, @1 ]
++                                                     : @[ @(544 * 960), @(544 * 960), @960, @1 ];
++        backing = [[MLMultiArray alloc] initWithDataPointer:output.data()
++            shape:outputShape(kind) dataType:MLMultiArrayDataTypeFloat32 strides:strides deallocator:nil error:&error];
++    }
++    id<MLFeatureProvider> prediction = nil;
++    if (backing) {
++        MLPredictionOptions* options = [MLPredictionOptions new];
++        options.outputBackings = @{ outKey: backing };
++        prediction = [model predictionFromFeatures:features options:options error:&error];
++    }
++    if (!prediction) {
++        prediction = [model predictionFromFeatures:features error:&error];
++    }
+     MLMultiArray* result = [prediction featureValueForName:outKey].multiArrayValue;
+     if (!result || result.dataType != MLMultiArrayDataTypeFloat32 || result.count != spec.output_count ||
+@@ -142,4 +164,7 @@
+                 error ? error.localizedDescription.UTF8String : "unexpected output");
+         return false;
++    }
++    if (result == backing) {
++        return std::ranges::all_of(output, [](float x) { return std::isfinite(x); });
+     }
+     // Handle padded rows without changing the logical order of the tensor.
+--- a/probe.py
++++ b/probe.py
+@@ -42,4 +42,8 @@
+         dest.parent.mkdir(parents=True)
+         dest.write_bytes((runtime / name).read_bytes() + b"\x32\x03ota")  # ModelProto.doc_string
++        rec = "resource/PaddleOCR/rec/inference.onnx"
++        dest = home / "ota" / rec
++        dest.parent.mkdir(parents=True)
++        dest.write_bytes((runtime / rec).read_bytes() + b"\x32\x03ota")
+         require(load(os.fsencode(home / "ota")), "load model overlay")
+     handle = bind("AsstCreate", ptr)()
+@@ -63,4 +67,34 @@
+             require(code == 20003 and item["what"] == "OcrEvalItem" and item["details"]["ok"], "OCR callback")
+             clocks.append([w["text"] for w in item["details"]["results"]])
++        # Full-frame detection followed by recognition of multiple Chinese lines.
++        cn = (runtime / "resource/ocr_compat/client_cn.png").read_bytes()
++        require(ocr(cn, format="png", roi=[0, 0, 1280, 720], without_det=False), "Chinese OCR")
++        (code, data), = events
++        events.clear()
++        item = json.loads(data)
++        require(code == 20003 and item["details"]["ok"], "Chinese OCR callback")
++        words = [(w["text"], w["rect"]) for w in item["details"]["results"]]
++        # A seven-line page can send variable-width batches to ONNX. Require
++        # an actual Core ML recognition on an isolated short Chinese line too.
++        previous = count(4, 0)
++        require(ocr(cn, format="png", roi=[73, 45, 152, 54]), "Chinese line")
++        (code, data), = events
++        events.clear()
++        line = json.loads(data)["details"]
++        require(code == 20003 and line["ok"] and [w["text"] for w in line["results"]] == ["开始行动"],
++                "Chinese line recognition")
++        require(count(4, 0) - previous == int(mode == "native"), "Chinese line backend")
++        # The same pixels must reuse the raw result. A same-sized different
++        # crop must run the model even when it produces the same text.
++        for x, expected in ((73, 0), (72, 1), (73, 0)):
++            previous = count(4, 0)
++            require(ocr(cn, format="png", roi=[x, 45, 152, 54]), "repeat Chinese line")
++            (code, data), = events
++            events.clear()
++            repeated = json.loads(data)["details"]
++            require(code == 20003 and repeated["ok"], "repeated OCR callback")
++            if x == 73:
++                require(repeated["results"] == line["results"], "repeated line text, score and location")
++            require(count(4, 0) - previous == expected * int(mode == "native"), "line cache invalidation")
+         results = {}
+         for row in json.loads((fixtures / "samples.json").read_text()):
+@@ -76,6 +110,6 @@
+                 require(code == kind, "battle callback")
+                 results[name] = json.loads(data)["values"]
+-        counts = {k: [count(i, j) for i in range(3)] for j, k in enumerate(("hits", "failures", "reviews"))}
+-        report = dict(version=version, clocks=clocks, results=results, **counts)
++        counts = {k: [count(i, j) for i in range(5)] for j, k in enumerate(("hits", "failures", "reviews"))}
++        report = dict(version=version, clocks=clocks, words=words, results=results, **counts)
+         Path("result.json").write_text(json.dumps(report, allow_nan=False))
+     finally:
+--- a/check.py
++++ b/check.py
+@@ -14,10 +14,10 @@
+ CASES = json.loads(SAMPLES.read_text())
+ # Expected successful Core ML predictions and failed model initializations
+-# for skill, direction, bars. A disabled backend should not be attempted.
++# for skill, direction, bars, text detection and recognition. A disabled backend should not be attempted.
+ COUNTS = {
+-    "onnx": ([0, 0, 0], [0, 0, 0]),
+-    "native": ([3, 2, 1], [0, 0, 0]),
+-    "overlay": ([0, 2, 1], [1, 0, 0]),
+-    "missing": ([0, 0, 0], [1, 1, 1]),
++    "onnx": ([0, 0, 0, 0, 0], [0, 0, 0, 0, 0]),
++    "native": ([3, 2, 1, 1, 5], [0, 0, 0, 0, 0]),
++    "overlay": ([0, 2, 1, 1, 0], [1, 0, 0, 0, 1]),
++    "missing": ([0, 0, 0, 0, 0], [1, 1, 1, 1, 1]),
+ }
+
+@@ -80,4 +80,7 @@
+     if report["version"] != version or (report["hits"], report["failures"]) != COUNTS[mode]:
+         raise ValueError(f"incorrect version or backend counts: {report}")
++    if (report["words"] != baseline["words"] or len(report["words"]) != 7
++            or not any("基建" in word for word, _ in report["words"])):
++        raise ValueError("Chinese OCR changed text or geometry")
+     if report["clocks"] != [["17:29:57"]] * 3:
+         raise ValueError(f"incorrect dorm clock: {report['clocks']}")

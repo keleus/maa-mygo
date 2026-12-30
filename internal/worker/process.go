@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -88,6 +89,16 @@ func (r Runner) Verify(ctx context.Context, rt store.Runtime, p model.Profile, l
 	return r.Execute(ctx, rt, p, "Verify", log)
 }
 
+// CoreEnv configures libmalloc before the process starts. Setting this inside
+// Go main is too late. Keep an explicit caller override and leave the UI alone.
+func CoreEnv() (env []string, changed bool) {
+	env = os.Environ()
+	if _, set := os.LookupEnv("MallocLargeCache"); runtime.GOOS == "darwin" && !set {
+		return append(env, "MallocLargeCache=0"), true
+	}
+	return env, false
+}
+
 // Execute runs one isolated MaaCore job. Non-queue operations retain the
 // existing two-minute parent deadline; queue jobs are bounded by the caller
 // and the profile's run limit inside the worker.
@@ -106,7 +117,8 @@ func (r Runner) Execute(ctx context.Context, rt store.Runtime, p model.Profile, 
 		return errors.New("缺少实例锁")
 	}
 	cmd.ExtraFiles = []*os.File{r.Lock}
-	cmd.Env = append(os.Environ(), lockFlag+"=3")
+	env, _ := CoreEnv()
+	cmd.Env = append(env, lockFlag+"=3")
 	return r.supervise(ctx, cmd, req, log, 10*time.Second)
 }
 
@@ -122,7 +134,8 @@ func (r Runner) Revisit(ctx context.Context, rt store.Runtime, p model.Profile, 
 		return errors.New("缺少实例锁")
 	}
 	cmd.ExtraFiles = []*os.File{r.Lock}
-	cmd.Env = append(os.Environ(), lockFlag+"=3")
+	env, _ := CoreEnv()
+	cmd.Env = append(env, lockFlag+"=3")
 	return r.supervise(ctx, cmd, req, log, 10*time.Second)
 }
 
