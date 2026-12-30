@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build and verify locally. Publishing requires explicit release notes.
+# Build and verify locally, or pass annotated release notes to the Ubuntu workflow.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 [[ $# -eq 0 || ( $# -eq 2 && $1 == --publish && -s $2 ) ]] || {
@@ -28,6 +28,12 @@ if [[ $# == 2 ]]; then
         echo "Local tag $tag already exists." >&2
         exit 1
     fi
+    # One publisher only. CI validates the version before signing.
+    test "$(awk '$1 == "Version" && $2 == "=" {print $3}' internal/client/release.go)" = "\"$version\""
+    git tag -a "$tag" "$commit" --cleanup=verbatim -F "$2"
+    git push origin "refs/tags/$tag"
+    echo "Pushed $tag. Follow the release at https://github.com/$repo/actions/workflows/mygo.yml"
+    exit 0
 fi
 scripts/package.sh --prepare
 test "$(lipo -archs dist/MaaMyGO.app/Contents/MacOS/MaaMyGO)" = arm64
@@ -36,12 +42,3 @@ scripts/dmg.sh
 (cd dist && shasum -a 256 -c "$file.sha256")
 python3 -B scripts/test-mygo.py
 check_source
-if [[ $# == 0 ]]; then exit 0; fi
-digest="sha256:$(shasum -a 256 "dist/$file" | cut -d' ' -f1)"
-git tag -a "$tag" "$commit" -m "MaaMyGO $tag"
-git push origin "refs/tags/$tag"
-gh release create "$tag" "dist/$file" --repo "$repo" --verify-tag --draft \
-    --title "MaaMyGO $tag" --notes-file "$2"
-id=$(gh release view "$tag" --repo "$repo" --json databaseId --jq .databaseId)
-test "$(gh api "repos/$repo/releases/$id" --jq '.assets | if length == 1 then .[0].digest else "" end')" = "$digest"
-gh release edit "$tag" --repo "$repo" --draft=false --latest

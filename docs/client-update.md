@@ -56,4 +56,20 @@ MaaMyGO 沿用 `local.maamac.desktop` 和 `~/Library/Application Support/MaaMac/
 
 客户端仅查询 [keleus/maa-mygo 的稳定发行版](https://github.com/keleus/maa-mygo/releases)，检查版本、附件名称、大小、SHA-256、应用标识、架构与签名身份。自动安装需要单独开启，且会等待无待执行任务、无休息回访、无未保存编辑的空闲时机。替换或重新启动准备失败时会尝试恢复旧应用。
 
-Actions 中的临时签名构建供手工验收，有效期 14 天。推送主分支只生成构建产物，不创建版本标签或公开发行版。正式发行需另行签名。用户自签的客户端若与发行签名不一致，需手动升级。
+Actions 中的临时签名构建供手工验收，有效期 14 天。推送主分支只生成构建产物，不创建版本标签或公开发行版。用户自签的客户端若与发行签名不一致，需手动升级。
+
+### 维护者发布步骤
+
+1. 同步更新 `mygo.json` 和 `internal/client/release.go` 中的版本号，将改动提交并推送至 `main`。
+2. 在该提交上创建并推送 `v主版本.次版本.修订号` 标签。可在 Mac 上执行 `scripts/release-local.sh --publish /path/to/notes.md`，也可用下方命令直接推送。附注标签的说明会写入发布页，轻量标签使用上次发布以来的提交摘要。
+3. 在 [GitHub Actions](https://github.com/keleus/maa-mygo/actions/workflows/mygo.yml) 查看测试、签名和发布结果。发布任务会核对标签指向、版本号和 DMG 校验值，确认 GitHub 草稿中的附件与签名任务输出一致后，才将它设为最新正式版。上传中断时，检查草稿和运行日志，避免重复发版。
+
+```sh
+tag="v$(jq -r .version mygo.json)"
+git tag -a "$tag" -F /path/to/notes.md
+git push origin "refs/tags/$tag"
+```
+
+工作流在 Ubuntu 上交叉编译并使用 `rcodesign` 签名。发行凭据来自 GitHub 环境 `macos-release` 的 Secret `MAAMAC_SIGNING_IDENTITY_BASE64`，内容为包含证书与私钥的 PEM 文件的 Base64 编码。只有签名步骤读取该值。发布任务单独获得写入 Release 的权限。普通推送和拉取请求不使用发行凭据。
+
+需要演练时，从 Actions 手动选择 `main` 并勾选 `signing_test`。工作流会生成保留一天的 `MaaMyGO-signed-arm64`，不会创建标签或 Release。可下载其中的 DMG 和同名校验文件，在 Mac 上用 `python3 -B scripts/verify-dmg.py 文件路径` 核对签名与隔离启动。直接运行不带参数的 `scripts/release-local.sh` 仍可在本机签名和打包。

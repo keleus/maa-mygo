@@ -3,14 +3,22 @@ name: Build MaaMyGO for Apple Silicon
 on:
   push:
     branches: [main]
+    tags: ['v*']
   pull_request:
   workflow_dispatch:
+    inputs:
+      signing_test:
+        description: Sign a test DMG on main without publishing a release
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   build:
+    outputs:
+      release: ${{ steps.mode.outputs.release }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -21,15 +29,23 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
+          fetch-depth: 0
+      - name: Check release source and version
+        id: mode
+        if: github.repository == 'keleus/maa-mygo' && ((github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted) || (github.event_name == 'workflow_dispatch' && inputs.signing_test))
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          scripts/release-ci.sh check
+          echo 'release=true' >> "$GITHUB_OUTPUT"
       - uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417 # v6.3.0
         with:
           go-version-file: go.mod
-      - name: Install headless rendering and signing tools
+      - name: Install headless rendering tools
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libpangocairo-1.0-0 libcairo2 fontconfig fonts-wqy-microhei
           fc-match 'sans:lang=zh-cn'
-          scripts/ci-signing-tool.sh >> "$GITHUB_PATH"
           echo "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
       - name: Verify dependencies and run headless tests
         run: |
@@ -37,14 +53,19 @@ jobs:
           go mod verify
           go mod tidy -diff
           python3 -B scripts/test-mygo.py
-      - name: Cross-compile the standalone client and build a DMG
+          python3 -B scripts/test-release-ci.py
+      - name: Cross-compile the standalone client and build a test DMG
+        if: steps.mode.outputs.release != 'true'
         run: |
+          tools=$(scripts/ci-signing-tool.sh)
+          export PATH="$tools:$PATH"
           scripts/package.sh
           scripts/dmg.sh
           git diff --exit-code -- go.mod go.sum
           cd dist
           sha256sum --check MaaMyGO-*.dmg.sha256
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.mode.outputs.release != 'true'
         with:
           name: MaaMyGO-macOS-arm64
           path: |
@@ -53,3 +74,74 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 14
+
+  sign:
+    needs: build
+    if: needs.build.outputs.release == 'true'
+    environment: macos-release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      digest: ${{ steps.image.outputs.digest }}
+    env:
+      CGO_ENABLED: '0'
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417 # v6.3.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Prepare the arm64 client on a fresh runner
+        run: |
+          scripts/ci-signing-tool.sh >> "$GITHUB_PATH"
+          echo "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
+          go mod download
+          go mod verify
+          scripts/package.sh --prepare
+          git diff --exit-code -- go.mod go.sum
+      - name: Sign and verify the release identity
+        env:
+          MAAMAC_SIGNING_IDENTITY_BASE64: ${{ secrets.MAAMAC_SIGNING_IDENTITY_BASE64 }}
+        run: scripts/sign-release-linux.sh
+      - name: Build and checksum the signed DMG
+        id: image
+        run: |
+          scripts/dmg.sh
+          cd dist
+          sha256sum --check MaaMyGO-*.dmg.sha256
+          echo "digest=$(cut -d' ' -f1 MaaMyGO-*.dmg.sha256)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: MaaMyGO-signed-arm64
+          path: |
+            dist/MaaMyGO-*.dmg
+            dist/MaaMyGO-*.dmg.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  publish:
+    needs: sign
+    if: github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted && github.repository == 'keleus/maa-mygo'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency: maamygo-stable-release
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: MaaMyGO-signed-arm64
+          path: dist
+      - name: Publish the verified DMG
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SIGNED_DIGEST: ${{ needs.sign.outputs.digest }}
+        run: scripts/release-ci.sh publish
