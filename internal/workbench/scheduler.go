@@ -29,7 +29,7 @@ func (m maintenance) started(name string, now time.Time) {
 	}
 }
 
-func (m maintenance) due(cfg *model.Settings, now time.Time, ready bool) string {
+func (m maintenance) due(cfg *model.Settings, now time.Time, ready, compiling bool) string {
 	if cfg.Onboarding != "complete" {
 		return ""
 	}
@@ -49,7 +49,10 @@ func (m maintenance) due(cfg *model.Settings, now time.Time, ready bool) string 
 		if last.IsZero() || last.After(now) || now.Sub(last) >= time.Duration(cfg.UpdateHours)*time.Hour ||
 			(ok && now.Before(next) && !now.Before(lead) && last.Before(lead)) {
 			delete(m, check.name) // remember preflight even when the device is busy
-			if first == "" {
+			// Keep preflight checks due even when a build spans the timer.
+			// Runtime writers share its lock. Wait for the compiler's wake-up
+			// without occupying the device queue or blocking client checks.
+			if first == "" && (!compiling || check.name == "auto-client") {
 				first = check.name
 			}
 		}
@@ -189,7 +192,7 @@ func (s *service) tick(now time.Time) (deadline time.Time) {
 		}
 	}()
 	s.status.Next = nextLabel(cfg, now)
-	due := s.maintenance.due(cfg, now, len(layers) > 0)
+	due := s.maintenance.due(cfg, now, len(layers) > 0, s.build != nil)
 	s.revisits = slices.DeleteFunc(s.revisits, func(r *rest.Revisit) bool {
 		_, _, ok := r.Source(cfg, now)
 		return !ok || !r.Plan.AvoidTimers(cfg, now)
@@ -203,7 +206,7 @@ func (s *service) tick(now time.Time) (deadline time.Time) {
 		}
 	}
 	auto := cfg.Onboarding == "complete" && cfg.AutoClient && cfg.AutoInstallClient && !s.autoBlocked
-	s.status.CanAutoInstall = auto && s.prepared != nil && len(s.revisits) == 0 && !imminent(cfg, now)
+	s.status.CanAutoInstall = auto && s.build == nil && s.prepared != nil && len(s.revisits) == 0 && !imminent(cfg, now)
 	if s.active != nil || s.foreground > 0 {
 		return
 	}

@@ -18,9 +18,8 @@ import (
 	"github.com/keleus/maa-mygo/internal/worker"
 )
 
-// A service belongs to the process, not to a window. active is the exclusive
-// lease for all device, runtime and client operations. Timers can be claimed
-// while a worker is running. Their profile snapshots are immutable.
+// A service belongs to the process, not to a window. Device operations stay
+// serialized. A separate build may run alongside them using immutable inputs.
 type service struct {
 	editor  *controller
 	runner  worker.Runner
@@ -34,6 +33,7 @@ type service struct {
 	// I/O and user callbacks run without mu. Scheduler ticks run on one goroutine.
 	mu               sync.Mutex
 	active           *operation
+	build            *operation
 	waiting          []model.Profile
 	revisits         []*rest.Revisit
 	closing, editing bool
@@ -53,6 +53,7 @@ type operation struct {
 	started              time.Time
 	name                 string
 	automatic, preempted bool
+	official             bool // Pin the universal runtime at job admission during compilation.
 	ctx                  context.Context
 	cancel               context.CancelFunc
 	done                 chan struct{}
@@ -61,13 +62,13 @@ type operation struct {
 func newService(home string, file *store.SettingsFile, settings *model.Settings, runner worker.Runner) *service {
 	ctx, cancel := context.WithCancel(context.Background())
 	c := &controller{home: home, file: file, saved: settings.Clone()}
+	s := &service{editor: c, runner: runner, ctx: ctx, cancel: cancel, wake: make(chan struct{}, 1), maintenance: make(maintenance), update: update.RunWithOptions, performHost: host.Perform}
 	c.verify = func(ctx context.Context, rt store.Runtime, p model.Profile, log func(string)) error {
 		if err := copilot.Prepare(ctx, home, p, log); err != nil {
 			return err
 		}
-		return runner.Verify(ctx, rt, p, log)
+		return runner.Verify(ctx, s.jobRuntime(rt, log), p, log)
 	}
-	s := &service{editor: c, runner: runner, ctx: ctx, cancel: cancel, wake: make(chan struct{}, 1), maintenance: make(maintenance), update: update.RunWithOptions, performHost: host.Perform}
 	s.changes = make(chan struct{}, 1)
 	s.journal.notify = s.notify
 	s.performRun = s.execute
@@ -100,6 +101,7 @@ func Start(home string, file *store.SettingsFile, settings *model.Settings, runn
 	}
 	a.Perform = s.perform
 	a.Stop = s.stop
+	a.CancelCompile = s.cancelCompile
 	a.Status = s.snapshot
 	a.Changes = s.changes
 	a.Resume = s.signal
@@ -167,7 +169,7 @@ func (s *service) snapshot() Status {
 	status := s.status
 	status.Busy = s.active != nil || len(s.waiting) > 0
 	status.Automatic = s.active != nil && s.active.automatic
-	status.CanAutoInstall = status.CanAutoInstall && !status.Busy && !s.editing && !s.status.Restart
+	status.CanAutoInstall = status.CanAutoInstall && !status.Busy && s.build == nil && !s.editing && !s.status.Restart
 	s.mu.Unlock()
 	status.Lines, status.Execution = s.journal.snapshot()
 	return status
@@ -190,7 +192,7 @@ var labels = map[string]string{
 // finish even on cancellation or an unsuccessful native process exit.
 func (s *service) beginLocked(parent context.Context, name string, automatic bool) *operation {
 	ctx, cancel := context.WithCancel(parent)
-	op := &operation{started: time.Now(), name: name, automatic: automatic, ctx: ctx, cancel: cancel, done: make(chan struct{})}
+	op := &operation{started: time.Now(), name: name, automatic: automatic, official: s.build != nil, ctx: ctx, cancel: cancel, done: make(chan struct{})}
 	s.active = op
 	s.status.Title = labels[name]
 	s.notify()
@@ -226,7 +228,9 @@ func (s *service) finish(op *operation, err error) {
 		s.maintenance.deferAction(op.name)
 	}
 	s.status.Title = title
-	s.status.CompileMessage, s.status.CompileDone, s.status.CompileTotal = "", 0, 0
+	if s.build == nil {
+		s.clearCompileLocked()
+	}
 	s.active = nil
 	s.status.Completed++
 	s.notify()
@@ -249,6 +253,12 @@ func (s *service) acquire(ctx context.Context, name string) (*operation, error) 
 		}
 		if err := ctx.Err(); err != nil {
 			return nil, err
+		}
+		if s.build != nil {
+			switch name {
+			case "check", "setup", "install", "resources", "rollback", "use-official-core", "install-client":
+				return nil, errors.New("请等待后台编译完成，或在更新中心取消编译")
+			}
 		}
 		if len(s.waiting) != 0 {
 			return nil, errors.New("定时任务正在排队，请稍后重试")
@@ -295,11 +305,10 @@ func (s *service) manual(ctx context.Context, name string, report func(string), 
 }
 
 func (s *service) updateRuntime(ctx context.Context, name string, cfg *model.Settings, log func(string)) error {
-	options := update.Options{AutoCoreML: cfg.AutoCoreML, CompileProgress: func(message string, done, total int) {
-		s.mu.Lock()
-		s.status.CompileMessage, s.status.CompileDone, s.status.CompileTotal = message, done, total
-		s.mu.Unlock()
-		s.notify()
+	options := update.Options{AutoCoreML: cfg.AutoCoreML, CompileProgress: s.compileProgress, QueueCoreML: func() {
+		if err := s.startCompile(true); err != nil {
+			log("未启动后台编译 · " + err.Error())
+		}
 	}}
 	return s.update(ctx, s.editor.home, name, cfg.CoreChannel, options, log)
 }
@@ -307,6 +316,15 @@ func (s *service) updateRuntime(ctx context.Context, name string, cfg *model.Set
 func (s *service) perform(ctx context.Context, name, arg string, log func(string)) error {
 	if _, ok := labels[name]; !ok {
 		return fmt.Errorf("不支持的操作 %q", name)
+	}
+	if name == "build-coreml" {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if store.TestMode() {
+			return errors.New("测试模式禁止联网编译核心")
+		}
+		return s.startCompile(false)
 	}
 	return s.manual(ctx, name, log, func(ctx context.Context, log func(string)) error {
 		cfg := s.editor.settings()
@@ -331,7 +349,7 @@ func (s *service) perform(ctx context.Context, name, arg string, log func(string
 				s.journal.beginRun(p, name)
 			}
 			return s.performRun(ctx, p, mode, nil, log)
-		case "check", "setup", "install", "resources", "rollback", "build-coreml", "use-official-core":
+		case "check", "setup", "install", "resources", "rollback", "use-official-core":
 			if store.TestMode() && name != "rollback" && name != "use-official-core" {
 				return errors.New("测试模式禁止联网更新运行库")
 			}

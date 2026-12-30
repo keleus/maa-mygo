@@ -224,6 +224,7 @@ func (a *desktop) device(doc *document, q *queue) {
 
 func (a *desktop) updates(doc *document) {
 	f := doc.settings.global
+	blocked := func() bool { return a.noAction() || a.live.Get().Compiling }
 	settingsPanel("核心与资源", nil, func() {
 		if !doc.base.CoreReady {
 			ui.Column().Style(s.NoShrink(true), s.Gap(8), s.Padding(14), s.Radius(10), s.Background(soft)).Children(func() {
@@ -239,33 +240,44 @@ func (a *desktop) updates(doc *document) {
 		a.choices(f.text["channel"], "核心渠道", choice{"stable", "稳定版 Stable"}, choice{"beta", "公测版 Beta"}, choice{"alpha", "内测版 Alpha"})
 		ui.Row().Style(s.Wrap(true), s.Gap(8), s.NoShrink(true)).Children(func() {
 			if !doc.base.CoreReady {
-				ui.PrimaryButton("安装核心并同步资源").Style(control).Disabled(a.noAction).OnClick(func() { a.perform("setup", "") })
+				ui.PrimaryButton("安装核心并同步资源").Style(control).Disabled(blocked).OnClick(func() { a.perform("setup", "") })
 			} else {
-				ui.PrimaryButton("安装所选渠道").Style(smallButton).Disabled(a.noAction).OnClick(func() { a.perform("install", "") })
-				a.action("同步资源", "resources")
+				ui.PrimaryButton("安装所选渠道").Style(smallButton).Disabled(blocked).OnClick(func() { a.perform("install", "") })
+				a.action("同步资源", "resources").Disabled(blocked)
 			}
-			a.action("检查更新", "check")
-			ui.Button("回退核心").Style(smallButton).Disabled(a.noAction).OnClick(func() {
+			a.action("检查更新", "check").Disabled(blocked)
+			ui.Button("回退核心").Style(smallButton).Disabled(blocked).OnClick(func() {
 				a.ask("回退到上一个版本？", "将切换到上次保留的核心与资源。", "确认回退", func() { a.perform("rollback", "") })
 			})
 		})
 		a.flag(f.flag["auto_resource"], "自动更新游戏资源与活动关卡")
 		a.flag(f.flag["auto_core"], "按所选渠道自动更新 MaaCore")
-		ui.Show(func() bool { return doc.base.AlphaReady || f.text["channel"].Get() == "alpha" }, func() {
+		ui.Show(func() bool {
+			return a.live.Get().Compiling || doc.base.AlphaReady || f.text["channel"].Get() == "alpha"
+		}, func() {
 			ui.Column().Style(s.NoShrink(true), s.Gap(8), s.Padding(12), s.Background(tint), s.Radius(10)).Children(func() {
 				ui.Row().Style(s.NoShrink(true), s.Wrap(true), s.Gap(8)).Children(func() {
 					ui.Text("本机 Core ML 加速").Style(caption, s.TextColor(ink))
-					if doc.base.AlphaReady {
-						ui.Spacer()
-						ui.Button("在本机编译").Style(smallButton).Disabled(a.noAction).OnClick(func() {
+					ui.Spacer()
+					ui.Show(func() bool { return a.live.Get().Compiling }, func() {
+						ui.Button("取消编译").Style(smallButton).Disabled(a.actions.CancelCompile == nil).OnClick(a.actions.CancelCompile)
+					}, func() {
+						if !doc.base.AlphaReady {
+							return
+						}
+						ui.Button("在本机编译").Style(smallButton).Disabled(blocked).OnClick(func() {
 							a.ask("为当前 Alpha 编译加速版？", "将下载并编译对应源码，离线回放战斗和基建样本。通过后自动切换，官方核心会保留。首次可能需要几分钟，可随时取消。", "开始编译", func() { a.perform("build-coreml", "") })
 						})
 						if doc.base.LocalCoreML {
 							a.action("切回官方核心", "use-official-core")
 						}
-					}
+					})
 				})
-				a.flag(f.flag["auto_coreml"], "战斗权重更新后尝试本机优化")
+				a.flag(f.flag["auto_coreml"], "战斗权重更新后自动在后台编译")
+				ui.Text("仅在技能、朝向或血条模型权重变化时自动编译。编译期间新任务使用官方核心，验证通过后从下一次任务开始加速。").Style(muted)
+				ui.Show(func() bool { return a.live.Get().CompileResult != "" }, func() {
+					ui.Text(func() string { return a.live.Get().CompileResult }).Selectable().Style(muted)
+				})
 				ui.Show(func() bool { return a.live.Get().CompileTotal > 0 }, func() {
 					ui.Text(func() string {
 						live := a.live.Get()
@@ -301,14 +313,14 @@ func (a *desktop) updates(doc *document) {
 		ui.Row().Style(s.NoShrink(true), s.Wrap(true), s.Gap(8)).Children(func() {
 			a.action("检查新版", "check-client")
 			a.action("下载更新", "download-client").Disabled(func() bool { return a.noAction() || !a.live.Get().CanDownload })
-			ui.Button("安装并重启").Style(smallButton).Disabled(func() bool { return a.noAction() || !a.live.Get().CanInstall }).
+			ui.Button("安装并重启").Style(smallButton).Disabled(func() bool { return blocked() || !a.live.Get().CanInstall }).
 				OnClick(func() {
 					a.ask("安装新版并重启？", "将保存当前设置并退出 "+appName+"，安装完成后会自动重新打开。", "确认安装", func() { a.perform("install-client", "confirm") })
 				})
 		})
 		a.flag(f.flag["auto_client"], "自动检查客户端更新")
 		a.flag(f.flag["auto_install_client"], "空闲时自动安装客户端并重启")
-		ui.Text("自动安装会等待当前任务完成、编辑已保存且没有弹出窗口。").Style(muted)
+		ui.Text("自动安装会等待当前任务和编译完成、编辑已保存且没有弹出窗口。").Style(muted)
 		a.recentOutput()
 	})
 }

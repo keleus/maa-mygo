@@ -1,6 +1,7 @@
 package update
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -82,16 +83,22 @@ func changedWeights(before, after map[string]weight) []string {
 }
 
 func (u *updater) optimizeChangedWeights(before, after store.Runtime) error {
+	// The installation is already committed. A timer can preempt the parent
+	// update here, but a subsequent no-op refresh won't see this change again.
+	reader := *u
+	if u.queueCoreML != nil {
+		reader.ctx = context.WithoutCancel(u.ctx)
+	}
 	var old map[string]weight
-	if before.CIRun != nil {
+	if before.Core != "" && u.runtimeReady(before) {
 		var err error
-		old, err = u.effectiveWeights(before)
+		old, err = reader.effectiveWeights(before)
 		if err != nil {
 			u.log("旧权重无法核对，跳过本机优化 · " + err.Error())
 			return contextError(u.ctx)
 		}
 	}
-	weights, err := u.effectiveWeights(after)
+	weights, err := reader.effectiveWeights(after)
 	if err == nil {
 		changed := changedWeights(old, weights)
 		if len(changed) == 0 {
@@ -99,6 +106,10 @@ func (u *updater) optimizeChangedWeights(before, after store.Runtime) error {
 			return contextError(u.ctx)
 		}
 		u.log("已更新" + strings.Join(changed, "、") + "权重，尝试在本机优化…")
+		if u.queueCoreML != nil {
+			u.queueCoreML()
+			return contextError(u.ctx)
+		}
 		err = u.run(actionBuildCoreML)
 	}
 	if err != nil {

@@ -39,6 +39,10 @@ var runMu sync.Mutex
 type Options struct {
 	AutoCoreML      bool                                  // Explicit user preference. Never inferred from an update channel.
 	CompileProgress func(message string, done, total int) // Only Ninja reports a numerical total.
+	// QueueCoreML hands a committed weight change to the desktop scheduler.
+	// It must not wait for the build: the current update still owns runMu.
+	// Short-lived CLI callers leave this nil and build synchronously.
+	QueueCoreML func()
 }
 
 // Run performs one runtime update operation.  home must be the already chosen
@@ -75,7 +79,7 @@ func RunWithOptions(ctx context.Context, home, action, channel string, opts Opti
 	runMu.Lock()
 	defer runMu.Unlock()
 
-	u := updater{ctx: ctx, home: clean, channel: channel, log: log, cfg: configForRun, autoCoreML: opts.AutoCoreML, compileProgress: opts.CompileProgress}
+	u := updater{ctx: ctx, home: clean, channel: channel, log: log, cfg: configForRun, autoCoreML: opts.AutoCoreML, compileProgress: opts.CompileProgress, queueCoreML: opts.QueueCoreML}
 	return u.run(action)
 }
 
@@ -120,6 +124,7 @@ type updater struct {
 	log             func(string)
 	cfg             runtimeConfig
 	autoCoreML      bool
+	queueCoreML     func()
 	compileProgress func(string, int, int)
 }
 

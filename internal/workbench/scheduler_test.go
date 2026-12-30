@@ -158,8 +158,12 @@ func TestPreflightAndPowerRevalidation(t *testing.T) {
 	cfg.AutoCore = true
 	cfg.UpdateLeadMinutes = 5
 	s.maintenance.started("install", now.Add(-10*time.Minute))
-	if s.maintenance.due(cfg, now.Add(-8*time.Minute), true) != "" || s.maintenance.due(cfg, now.Add(-3*time.Minute), true) != "auto-core" {
+	if s.maintenance.due(cfg, now.Add(-8*time.Minute), true, false) != "" || s.maintenance.due(cfg, now.Add(-3*time.Minute), true, false) != "auto-core" {
 		t.Fatal("preflight window")
+	}
+	s.maintenance.started("install", now.Add(-10*time.Minute))
+	if s.maintenance.due(cfg, now.Add(-3*time.Minute), true, true) != "" || s.maintenance.due(cfg, now.Add(time.Minute), true, false) != "auto-core" {
+		t.Fatal("background compilation should defer preflight without losing it")
 	}
 	cfg.Profiles[0].AfterQueue = model.Actions{"sleep"}
 	p := cfg.Profiles[0].Clone()

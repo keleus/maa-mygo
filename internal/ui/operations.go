@@ -74,7 +74,11 @@ func (a *desktop) perform(action, argument string) {
 	}
 	perform := a.actions.Perform
 	name := actionNames[action]
-	a.start(action, "正在"+name+"…", name+"完成", func(ctx context.Context, log func(string)) error {
+	success := name + "完成"
+	if action == "build-coreml" {
+		success = "" // The independent compiler publishes its own progress and result.
+	}
+	a.start(action, "正在"+name+"…", success, func(ctx context.Context, log func(string)) error {
 		return perform(ctx, action, argument, log)
 	})
 }

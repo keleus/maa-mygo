@@ -148,7 +148,24 @@ func (d deviceConfig) hiddenLaunch() bool {
 }
 
 func (d deviceConfig) bluestacks() bool {
-	return !d.play() && d.launch != "" && filepath.Base(d.launch) == filepath.Base(BlueStacksApp)
+	return !d.play() && isBlueStacksApp(d.launch)
+}
+
+func isBlueStacksApp(path string) bool {
+	return filepath.Base(path) == filepath.Base(BlueStacksApp)
+}
+
+// IsBlueStacksTarget also recognizes an already running instance without an
+// auto-launch app. Never infer BlueStacks from a hard-coded port alone.
+func IsBlueStacksTarget(launch, address string) bool {
+	if launch != "" {
+		return isBlueStacksApp(launch)
+	}
+	if !strings.HasPrefix(address, "127.0.0.1:") && !strings.HasPrefix(address, "localhost:") {
+		return false
+	}
+	_, err := defaultEnv().bluestacksInstance(address)
+	return err == nil
 }
 
 func parseDevice(values map[string]any, allowEmptyAddress bool) (deviceConfig, error) {

@@ -140,6 +140,15 @@ def stage_models(runtime, cache, header):
         except (KeyError, TypeError, ValueError):
             report(f"{LABEL[name]}缓存校验失败，将重新转换")
         changed.append(name)
+    # The pinned converter handles each cache miss separately. Show the plan
+    # before conversion starts, including cold or invalidated caches.
+    plan = []
+    if changed:
+        plan.append("转换" + "、".join(LABEL[k] for k in changed) + "模型")
+    reused = [label for k, label in LABEL.items() if k not in changed]
+    if reused:
+        plan.append("复用" + "、".join(reused) + "模型")
+    report("4/7 · " + "，".join(plan))
     return models.prepare(runtime, staged, header), changed
 
 

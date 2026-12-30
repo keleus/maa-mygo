@@ -15,7 +15,7 @@
 
 **客户端包不含 MaaCore 或游戏资源。** 替换应用不会改写核心。启动后的自动更新读取本地设置。若启用了核心自动更新，选定的 Stable、Beta 或 Alpha 渠道决定更新目标。已安装的 Alpha 不会被额外锁定。资源和客户端各有独立开关。
 
-Apple Silicon 上安装官方 Alpha 后，可以在「更新中心 → 本机 Core ML 加速」选择「在本机编译」，也可以开启「战斗权重更新后尝试本机优化」。后者默认关闭。需要 Xcode 命令行工具，首次构建需要联网。详见[使用和回退说明](docs/client-update.md#本机-core-ml-加速)。
+Apple Silicon 上安装官方 Alpha 后，可以在「更新中心 → 本机 Core ML 加速」选择「在本机编译」，也可以开启「战斗权重更新后自动在后台编译」。后者默认关闭。编译期间手动和定时任务照常使用官方核心。需要 Xcode 命令行工具，首次构建需要联网。详见[使用和回退说明](docs/client-update.md#本机-core-ml-加速)。
 
 [maa-core-delta](https://github.com/keleus/maa-core-delta) 自动跟进 Alpha，保留历史 Stable 和 Beta 附件。客户端有匹配的直达补丁时会优先使用，无法使用补丁时自动切换到完整包。还原结果必须与官方发布或 CI 附件的大小和 SHA-256 一致。
 
@@ -39,7 +39,7 @@ scripts/package.sh
 scripts/dmg.sh
 ```
 
-生成的应用、DMG 和 SHA-256 文件位于 `dist/`。macOS 上可用 `python3 -B scripts/verify-dmg.py dist/MaaMyGO-v0.4.8-macos-aarch64.dmg` 只读挂载并验签。
+生成的应用、DMG 和 SHA-256 文件位于 `dist/`。macOS 上可用 `python3 -B scripts/verify-dmg.py dist/MaaMyGO-v0.4.9-macos-aarch64.dmg` 只读挂载并验签。
 
 [GitHub Actions 工作流](.github/workflows/mygo.yml) 在 Ubuntu 上运行无窗口测试、交叉编译、使用 `rcodesign` 临时签名，并由 [go-dmg-writer](https://github.com/JetBrains/go-dmg-writer) 生成磁盘镜像。Linux 本地构建可照工作流安装字体、渲染库，并先运行 `export PATH="$(scripts/ci-signing-tool.sh):$PATH"`。验证 macOS 系统行为、实测动态库和正式签名仍需 Mac。
 

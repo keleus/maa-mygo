@@ -198,6 +198,9 @@ func (a *desktop) trayMenu() *mygo.Menu {
 		state = a.actions.Status()
 	}
 	label := "空闲"
+	if state.Compiling {
+		label = "正在后台编译 Core ML"
+	}
 	if state.Busy || a.job.Peek() != nil {
 		label = state.Title
 		if label == "" {

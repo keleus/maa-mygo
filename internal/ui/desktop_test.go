@@ -116,15 +116,20 @@ func TestLocalCoreMLRequiresConfirmationAndSupportsOfficialSwitch(t *testing.T) 
 	actions.Refresh = func() workbench.Snapshot { return view }
 	a, tt := mount(t, view, actions)
 	click(t, tt, "更新中心")
-	a.live.Set(workbench.Status{Busy: true, Automatic: true, CompileMessage: "6/7 · 离线回放中"})
+	a.live.Set(workbench.Status{Compiling: true, CompileMessage: "6/7 · 离线回放中"})
 	tt.Frame()
-	if !tt.HasText("6/7 · 离线回放中") || !tt.HasText("取消编译") {
+	if !tt.HasText("6/7 · 离线回放中") || !tt.HasText("取消编译") || !tt.HasText("运行队列") || tt.HasExactText("停止") {
 		t.Fatal("automatic builds need visible stages and cancellation")
 	}
-	a.live.Set(workbench.Status{Busy: true, Automatic: true, CompileDone: 42, CompileTotal: 280})
+	a.live.Set(workbench.Status{Compiling: true, CompileDone: 42, CompileTotal: 280})
 	tt.Frame()
 	if !tt.HasText("编译与链接 · 42 / 280") {
 		t.Fatal("missing live compile progress")
+	}
+	a.live.Set(workbench.Status{Busy: true, CompileResult: "Core ML 后台编译失败 · 回放未通过"})
+	tt.Frame()
+	if !tt.HasText("回放未通过") || tt.HasText("取消编译") || !tt.HasExactText("停止") {
+		t.Fatal("build failure must remain visible during an unrelated task")
 	}
 	a.live.Set(b.status)
 	tt.Frame()
@@ -149,15 +154,16 @@ func TestCoreMLControlsAcrossLayouts(t *testing.T) {
 	view.AlphaReady, view.LocalCoreML = true, true
 	view.CoreLabel = "内测版 #19806 · v6.24.0-beta.1-4-g1b4a608889 · 本机 Core ML"
 	actions := b.actions()
-	stops := 0
+	stops, cancels := 0, 0
 	actions.Stop = func() { stops++ }
+	actions.CancelCompile = func() { cancels++ }
 	a, tt := mount(t, view, actions)
 	click(t, tt, "更新中心")
 	tt.SetTitleBar(ui.TitleBar{Left: 80, Height: 66, Bottom: 40})
 	for _, width := range []float32{1060, 900, 360} {
 		tt.Resize(width, 600)
 		checkWidth(t, tt, width)
-		a.live.Set(workbench.Status{Busy: true, Automatic: true, CompileDone: 42, CompileTotal: 280})
+		a.live.Set(workbench.Status{Compiling: true, CompileDone: 42, CompileTotal: 280})
 		tt.Frame()
 		checkWidth(t, tt, width)
 		if !tt.HasText("编译与链接 · 42 / 280") || !tt.HasText("取消编译") {
@@ -169,11 +175,15 @@ func TestCoreMLControlsAcrossLayouts(t *testing.T) {
 	click(t, tt, "在本机编译")
 	checkWidth(t, tt, 360)
 	click(t, tt, "取消")
-	a.live.Set(workbench.Status{Busy: true, Automatic: true, CompileMessage: "6/7 · 离线回放中"})
+	a.live.Set(workbench.Status{Busy: true, Compiling: true, CompileMessage: "6/7 · 离线回放中"})
 	tt.Frame()
 	click(t, tt, "取消编译")
-	if stops != 1 || len(b.requests) != 0 {
+	if stops != 0 || cancels != 1 || len(b.requests) != 0 {
 		t.Fatal("expected only the running build to be cancelled")
+	}
+	click(t, tt, "停止")
+	if stops != 1 || cancels != 1 {
+		t.Fatal("stopping a task must not cancel the build")
 	}
 }
 
@@ -186,10 +196,10 @@ func TestProductionDeviceAndUpdates(t *testing.T) {
 		t.Fatal(tt.Texts())
 	}
 	click(t, tt, "内测版 Alpha")
-	if !tt.HasText("战斗权重更新后尝试本机优化") || tt.HasText("在本机编译") {
+	if !tt.HasText("战斗权重更新后自动在后台编译") || tt.HasText("在本机编译") {
 		t.Fatal("need installed Alpha before compiling")
 	}
-	click(t, tt, "战斗权重更新后尝试本机优化")
+	click(t, tt, "战斗权重更新后自动在后台编译")
 	click(t, tt, "按所选渠道自动更新 MaaCore")
 	click(t, tt, "安装核心并同步资源")
 	waitForCheck(t, a, tt)

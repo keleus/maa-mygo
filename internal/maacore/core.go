@@ -1,6 +1,7 @@
 package maacore
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,6 +23,7 @@ type Config struct {
 type device struct {
 	client, touch, capture, adb, address string
 	gpu, pause, lite, gzip               bool
+	rawByNC                              bool
 }
 
 func parseDevice(values map[string]any) (device, error) {
@@ -132,8 +134,15 @@ func initialize(cfg Config, d device, a *api) (*Core, error) {
 	if d.gpu && a.setStatic(2, "webgpu:0") == 0 {
 		return nil, errors.New("WebGPU 不可用")
 	}
-	if err := loadResources(cfg.Layers, d, a.load); err != nil {
+	var loaded []string
+	if err := loadResources(cfg.Layers, d, func(path string) uint8 {
+		loaded = append(loaded, path)
+		return a.load(path)
+	}); err != nil {
 		return nil, err
+	}
+	if preferRawByNC(cfg.Device, d) {
+		d.rawByNC = loadCaptureProfiles(cfg.Home, loaded, a.load)
 	}
 	q, token := registerInbox()
 	handle := a.create(a.callback, token)
@@ -229,8 +238,16 @@ func (c *Core) Close() {
 
 func (c *Core) Version() string { return c.version }
 
-// Connect is the only entry point that initiates a device connection.
 func (c *Core) Connect() error {
+	return c.ConnectWithLog(context.Background(), nil)
+}
+
+// ConnectWithLog probes capture before any tasks start. Never replay a task
+// or a device action to recover from a failed connection.
+func (c *Core) ConnectWithLog(ctx context.Context, log func(string)) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if err := c.ready(); err != nil {
 		return err
 	}
@@ -254,7 +271,26 @@ func (c *Core) Connect() error {
 			d.adb = "'" + d.adb + "'"
 		}
 	}
-	if c.api.connect(c.handle, d.adb, d.address, d.connectionConfig()) == 0 {
+	config := d.connectionConfig()
+	if d.rawByNC {
+		if c.api.connect(c.handle, d.adb, d.address, rawConfig) != 0 {
+			if log != nil {
+				log("蓝叠截图 · RawByNc")
+			}
+			return nil
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := c.ready(); err != nil {
+			return err
+		}
+		if log != nil {
+			log("蓝叠 RawByNc 连接失败，回退到 PNG 截图")
+		}
+		config = pngConfig
+	}
+	if c.api.connect(c.handle, d.adb, d.address, config) == 0 {
 		return errors.New("连接失败，请检查设备地址、游戏窗口及截图权限")
 	}
 	return nil

@@ -121,7 +121,7 @@ func fakeBuild(t *testing.T, stage string, job localBuild) {
 }
 
 func TestResourceRefreshOnlyBuildsChangedEffectiveWeights(t *testing.T) {
-	for _, mode := range []string{"disabled", "no-model", "same-bytes", "changed", "invalid-model", "compile-failed", "replay-failed", "probe-failed", "cancelled"} {
+	for _, mode := range []string{"queued", "queued-disabled", "queued-same", "queued-preempted", "disabled", "no-model", "same-bytes", "changed", "invalid-model", "compile-failed", "replay-failed", "probe-failed", "cancelled"} {
 		t.Run(mode, func(t *testing.T) {
 			fixture, server := newUpdateFixture(t)
 			useFixtureConfig(t, server)
@@ -136,7 +136,7 @@ func TestResourceRefreshOnlyBuildsChangedEffectiveWeights(t *testing.T) {
 			switch mode {
 			case "no-model":
 				delete(files, "base/resource/onnx/skill_ready_cls.onnx")
-			case "same-bytes":
+			case "same-bytes", "queued-same":
 				files["base/resource/onnx/skill_ready_cls.onnx"] = []byte("skill")
 			case "invalid-model":
 				files["base/resource/onnx/skill_ready_cls.onnx"] = nil
@@ -174,9 +174,23 @@ func TestResourceRefreshOnlyBuildsChangedEffectiveWeights(t *testing.T) {
 					return nil
 				}
 			}
-			opts := Options{AutoCoreML: mode != "disabled"}
-			err := RunWithOptions(ctx, home, actionAutoResources, "alpha", opts, func(s string) { lines = append(lines, s) })
-			if mode == "cancelled" {
+			opts := Options{AutoCoreML: !strings.HasSuffix(mode, "disabled")}
+			queued := 0
+			if strings.HasPrefix(mode, "queued") {
+				opts.QueueCoreML = func() {
+					queued++
+					if now, err := store.ReadInstallation(home); err != nil || now.Active.Resource != version {
+						t.Fatal("queued before commit", now, err)
+					}
+				}
+			}
+			err := RunWithOptions(ctx, home, actionAutoResources, "alpha", opts, func(s string) {
+				lines = append(lines, s)
+				if mode == "queued-preempted" && strings.HasPrefix(s, "已就绪") {
+					cancel()
+				}
+			})
+			if mode == "cancelled" || mode == "queued-preempted" {
 				if !errors.Is(err, context.Canceled) {
 					t.Fatal(err)
 				}
@@ -184,8 +198,15 @@ func TestResourceRefreshOnlyBuildsChangedEffectiveWeights(t *testing.T) {
 				t.Fatal(err)
 			}
 			wantCalls := 1
-			if mode == "disabled" || mode == "no-model" || mode == "same-bytes" || mode == "invalid-model" {
+			if opts.QueueCoreML != nil || mode == "disabled" || mode == "no-model" || mode == "same-bytes" || mode == "invalid-model" {
 				wantCalls = 0
+			}
+			wantQueued := 0
+			if mode == "queued" || mode == "queued-preempted" {
+				wantQueued = 1
+			}
+			if queued != wantQueued {
+				t.Fatalf("queued %d builds, want %d, log %v", queued, wantQueued, lines)
 			}
 			if calls != wantCalls {
 				t.Fatalf("unexpected calls %d, log %v", calls, lines)

@@ -81,6 +81,16 @@ func probe(home, raw string) error {
 	if err != nil {
 		return err
 	}
+	// A background build may probe its candidate while the official core
+	// is running. Give the probe its own MaaCore logs and writable state.
+	if rt.Core != rt.OfficialCore() {
+		dir, err := os.MkdirTemp(home, ".coreml-probe-*")
+		if err != nil {
+			return err
+		}
+		defer os.RemoveAll(dir)
+		home = dir
+	}
 	return withCore(maacore.Config{Home: home, Version: rt.Core, Layers: layers}, func(c *maacore.Core) error {
 		logLine("核心加载验证通过 · " + c.Version())
 		return nil
@@ -111,7 +121,7 @@ func controlSession(home string, p model.Profile) error {
 		return err
 	}
 	return withCore(maacore.Config{Home: home, Version: inst.Active.Core, Layers: layers, Device: p.Device}, func(c *maacore.Core) error {
-		if err := c.Connect(); err != nil {
+		if err := c.ConnectWithLog(ctx, logLine); err != nil {
 			return err
 		}
 		logLine("设备已连接")

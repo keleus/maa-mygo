@@ -42,6 +42,13 @@ case "$*" in
   *'shell echo '*) echo 11111111;;
   *'getprop ro.build.version.release'*) echo 13;;
   *'wm size'*) printf '1280\n720\n';;
+  *'screencap | nc '*)
+    test -f fixture.raw
+    args="$*"
+    python3 -c 'import socket, sys, time
+time.sleep(0.1)
+with socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=3) as s:
+    s.sendall(open("fixture.raw", "rb").read())' "${args##* }";;
   *'screencap -p'*) cat fixture.png;;
   '-s fixture shell am force-stop com.hypergryph.arknights.bilibili') exit 0;;
   *) exit 1;;

@@ -43,12 +43,9 @@ func (a *desktop) header(doc *document, compact bool, dirty *ui.Memo[bool]) {
 				if a.stopping.Get() {
 					return "正在停止…"
 				}
-				job, live := a.job.Get(), a.live.Get()
+				job := a.job.Get()
 				if job != nil && job.action == "verify" {
 					return "取消验证"
-				}
-				if live.CompileMessage != "" || live.CompileTotal > 0 || job != nil && job.action == "build-coreml" {
-					return "取消编译"
 				}
 				return "停止"
 			}).Style(control, s.TextColor(s.Palette.Danger)).Disabled(a.stopping).OnClick(a.stop)
@@ -294,6 +291,9 @@ func (a *desktop) footer(doc *document, compact bool) {
 				state := a.live.Get()
 				if state.Busy && state.Title != "" {
 					return state.Title
+				}
+				if state.Compiling {
+					return "正在后台编译 Core ML"
 				}
 				if compact && state.Next != "" {
 					return state.Next

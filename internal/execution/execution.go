@@ -801,7 +801,7 @@ func ExecuteWithEvents(ctx context.Context, home string, rt store.Runtime, p mod
 			if log != nil {
 				log("已载入 " + rt.Label())
 			}
-			if err := c.Connect(); err != nil {
+			if err := c.ConnectWithLog(ctx, log); err != nil {
 				return err
 			}
 			if log != nil {
@@ -867,7 +867,7 @@ func ExecuteWithEvents(ctx context.Context, home string, rt store.Runtime, p mod
 		}
 		needsConnection := slices.ContainsFunc(checks.Tasks, func(t model.Task) bool { return t.Kind != "VideoRecognition" })
 		if needsConnection {
-			if err := c.Connect(); err != nil {
+			if err := c.ConnectWithLog(ctx, log); err != nil {
 				return err
 			}
 			if log != nil {
@@ -930,7 +930,7 @@ func Revisit(ctx context.Context, home string, rt store.Runtime, p model.Profile
 		layers = append(layers, patch)
 	}
 	return withCore(maacore.Config{Home: home, Version: rt.Core, Layers: layers, Device: p.Device}, func(c *maacore.Core) error {
-		if err := c.Connect(); err != nil {
+		if err := c.ConnectWithLog(ctx, log); err != nil {
 			return err
 		}
 		return withRunLimit(ctx, time.Duration(p.RunLimitMinutes)*time.Minute, log, func(runCtx context.Context) error {
