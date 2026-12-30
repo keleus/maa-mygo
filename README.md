@@ -2,14 +2,14 @@
 
 **MaaMyGO** 是面向 Apple Silicon Mac 的非官方《明日方舟》自动化客户端。界面和任务管理使用 [MyGo](https://github.com/egoist/mygo) 与 Go 编写，游戏识别和操作交给 [MaaCore](https://github.com/MaaAssistantArknights/MaaAssistantArknights)。支持 macOS 14 及以上版本。
 
-[下载 CI 构建](https://github.com/keleus/maa-mygo/actions/workflows/mygo.yml) · [使用指南](docs/guide.md) · [界面与交互规范](docs/ui-design.md) · [版本与更新](docs/client-update.md) · [识别性能测试](docs/recognition.md)
+[下载正式版](https://github.com/keleus/maa-mygo/releases/latest) · [使用指南](docs/guide.md) · [界面与交互规范](docs/ui-design.md) · [版本与更新](docs/client-update.md) · [识别性能测试](docs/recognition.md)
 
 **常用入口**　[配置基建排班表](docs/guide.md#基建排班表) · [设置定时范围](docs/guide.md#定时与完成后动作) · [查看执行进度](docs/guide.md#任务执行)
 
 ## 安装与升级
 
-1. 登录 GitHub，在 [Actions](https://github.com/keleus/maa-mygo/actions/workflows/mygo.yml) 打开最近一次成功的 `main` 构建，下载 `MaaMyGO-macOS-arm64`。解压后可在该目录运行 `shasum -a 256 -c *.dmg.sha256`。
-2. 打开 DMG，把 `MaaMyGO.app` 拖到「应用程序」。CI 构建使用临时签名，未经 Apple 公证，macOS 可能阻止首次打开。
+1. 已安装的用户可在「更新中心」检查客户端新版。首次安装请在[最新正式版](https://github.com/keleus/maa-mygo/releases/latest)下载 `MaaMyGO-v版本号-macos-aarch64.dmg`，用 `shasum -a 256 文件路径` 对照发布说明中的校验值。
+2. 打开 DMG，把 `MaaMyGO.app` 拖到「应用程序」。正式版使用项目发行证书签名，未经 Apple 公证，macOS 可能阻止首次打开。
 3. **从 MaaMac 升级**时，先正常退出旧应用，再打开 MaaMyGO。两者沿用同一个数据目录和实例锁。原有配置、MaaCore、游戏资源和识别结果可继续使用。首次全新安装则在「更新中心」选择渠道，点击「安装核心并同步资源」。
 4. 在「设备连接」选择区服和连接方式，测试连接。检查「任务队列」中启用的任务、理智药及源石上限，先点「验证队列」，确认后再运行。
 
@@ -39,7 +39,7 @@ scripts/package.sh
 scripts/dmg.sh
 ```
 
-生成的应用、DMG 和 SHA-256 文件位于 `dist/`。macOS 上可用 `python3 -B scripts/verify-dmg.py dist/MaaMyGO-v0.4.7-macos-aarch64.dmg` 只读挂载并验签。
+生成的应用、DMG 和 SHA-256 文件位于 `dist/`。macOS 上可用 `python3 -B scripts/verify-dmg.py dist/MaaMyGO-v0.4.8-macos-aarch64.dmg` 只读挂载并验签。
 
 [GitHub Actions 工作流](.github/workflows/mygo.yml) 在 Ubuntu 上运行无窗口测试、交叉编译、使用 `rcodesign` 临时签名，并由 [go-dmg-writer](https://github.com/JetBrains/go-dmg-writer) 生成磁盘镜像。Linux 本地构建可照工作流安装字体、渲染库，并先运行 `export PATH="$(scripts/ci-signing-tool.sh):$PATH"`。验证 macOS 系统行为、实测动态库和正式签名仍需 Mac。
 
