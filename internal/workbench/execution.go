@@ -18,19 +18,34 @@ import (
 type Execution struct {
 	CopilotProfile string // Set only for a direct run from the Copilot workspace.
 	ID             string
+	ProfileID      string
 	Profile        string
 	Action         string
-	Started        time.Time
+	Started, Ended time.Time
 	State          model.TaskState
 	Lines          []string
 	Nodes          []Node
 }
 
 type Node struct {
-	CopilotRow int
-	Summary    string
-	Task       model.Task
-	State      model.TaskState
+	Started, Ended time.Time
+	CopilotRow     int
+	ShiftNumber    int
+	Summary        string
+	Task           model.Task
+	State          model.TaskState
+}
+
+// Mark transitions once, on the new snapshot. A task filtered out before
+// starting has no duration, even when it is later displayed as skipped.
+func (n *Node) transition(state model.TaskState, at time.Time) {
+	if state == model.Running && n.Started.IsZero() {
+		n.Started = at
+	}
+	if state != model.Running && !n.Started.IsZero() && n.Ended.IsZero() {
+		n.Ended = at
+	}
+	n.State = state
 }
 
 func queueAction(name string) bool {
@@ -43,7 +58,7 @@ func queueAction(name string) bool {
 
 func (h *history) beginRun(p model.Profile, action string) {
 	run := &Execution{
-		ID: model.NewID(), Profile: p.Name, Action: labels[action],
+		ID: model.NewID(), ProfileID: p.ID, Profile: p.Name, Action: labels[action],
 		Started: time.Now(), State: model.Running,
 	}
 	if action == "copilot-run" {
@@ -114,6 +129,23 @@ func (h *history) progress(update worker.Progress) {
 		return
 	}
 	run := *h.run
+	if update.ShiftNumber != 0 {
+		// Resolution happens after Running. Publish a new node without
+		// restarting its clock or changing the submitted task parameters.
+		if update.ShiftNumber < 1 || update.State != model.Running || update.CopilotRow != 0 {
+			return
+		}
+		for i, n := range run.Nodes {
+			if n.Task.ID == update.ID && n.Task.Kind == "Infrast" && n.State == model.Running && n.ShiftNumber == 0 {
+				run.Nodes = slices.Clone(run.Nodes)
+				run.Nodes[i].ShiftNumber = update.ShiftNumber
+				h.run = &run
+				h.invalidate()
+				return
+			}
+		}
+		return
+	}
 	if run.CopilotProfile != "" && len(run.Nodes) > 1 {
 		if !run.advanceCopilot(update) {
 			return
@@ -133,7 +165,7 @@ func (h *history) progress(update worker.Progress) {
 			return
 		}
 		run.Nodes = slices.Clone(run.Nodes)
-		run.Nodes[i].State = update.State
+		run.Nodes[i].transition(update.State, time.Now())
 		h.run = &run
 		h.invalidate()
 		return
@@ -157,9 +189,9 @@ func (run *Execution) advanceCopilot(update worker.Progress) bool {
 		}
 		run.Nodes = slices.Clone(run.Nodes)
 		for i := max(current, 0); i < next; i++ {
-			run.Nodes[i].State = model.Completed
+			run.Nodes[i].transition(model.Completed, time.Now())
 		}
-		run.Nodes[next].State = model.Running
+		run.Nodes[next].transition(model.Running, time.Now())
 		return true
 	}
 	if current < 0 {
@@ -172,10 +204,10 @@ func (run *Execution) advanceCopilot(update worker.Progress) bool {
 	if update.State == model.Completed || update.State == model.Skipped {
 		// Older cores may only report the final result for the whole list.
 		for i := current; i < len(run.Nodes); i++ {
-			run.Nodes[i].State = update.State
+			run.Nodes[i].transition(update.State, time.Now())
 		}
 	} else {
-		run.Nodes[current].State = update.State
+		run.Nodes[current].transition(update.State, time.Now())
 	}
 	return true
 }
@@ -187,6 +219,7 @@ func (h *history) endRun(err error) {
 		return
 	}
 	run := *h.run
+	run.Ended = time.Now()
 	switch {
 	case errors.Is(err, context.Canceled):
 		run.State = model.Stopped
@@ -203,7 +236,7 @@ func (h *history) endRun(err error) {
 		case model.Waiting:
 			run.Nodes[i].State = model.Unstarted
 		case model.Running:
-			run.Nodes[i].State = run.State
+			run.Nodes[i].transition(run.State, run.Ended)
 		}
 	}
 	h.run = &run

@@ -46,6 +46,15 @@ func TestExecutionJournalSeparatesJobsAndKeepsTaskSnapshots(t *testing.T) {
 	if run.State != model.Failed || run.Nodes[0].State != model.Skipped || run.Nodes[1].State != model.Failed || run.Nodes[2].State != model.Unstarted {
 		t.Fatal("incorrect terminal state", run.Nodes)
 	}
+	if run.ProfileID != p.ID || run.Started.IsZero() || run.Ended.Before(run.Started) ||
+		!run.Nodes[0].Started.IsZero() || !run.Nodes[0].Ended.IsZero() ||
+		run.Nodes[1].Started.Before(run.Started) || run.Nodes[1].Ended.Before(run.Nodes[1].Started) ||
+		run.Nodes[1].Ended.After(run.Ended) || !run.Nodes[2].Started.IsZero() {
+		t.Fatal("incorrect profile or node timestamps", run.Nodes)
+	}
+	if !prior.Ended.IsZero() || !prior.Nodes[1].Started.IsZero() {
+		t.Fatal("timing changed a published snapshot")
+	}
 	if prior.Nodes[0].Task.Params["stage"] != "1-7" || prior.Nodes[0].State != model.Waiting || len(prior.Lines) != 1 || prior.State != model.Running {
 		t.Fatal("published snapshot mutated")
 	}
@@ -189,5 +198,28 @@ func TestExecutionCopilotBatchResultWithoutRowCallbacks(t *testing.T) {
 		if run.Nodes[0].State != state || run.Nodes[1].State != wantSecond || run.advanceCopilot(worker.Progress{ID: task.ID, State: model.Running, CopilotRow: 4}) {
 			t.Fatal("terminal state lost", state, run.Nodes)
 		}
+	}
+}
+
+func TestExecutionPublishesSelectedShiftWithoutChangingSubmittedConfig(t *testing.T) {
+	s, _ := clockFixture(t)
+	p := &s.editor.saved.Profiles[0]
+	task := model.NewTask("Infrast")
+	task.Params["mode"], task.Params["plan_index"], task.Params["cycle_plan"] = 10000, 0, true
+	p.Tasks = []model.Task{task}
+	h := &s.journal
+	h.beginRun(*p, "run")
+	resolve := func(n int) { h.progress(worker.Progress{ID: task.ID, State: model.Running, ShiftNumber: n}) }
+	resolve(1)
+	h.progress(worker.Progress{ID: task.ID, State: model.Running})
+	prior := s.snapshot().Execution
+	resolve(3)
+	resolve(2)
+	h.progress(worker.Progress{ID: task.ID, State: model.Completed})
+	resolve(4)
+	h.endRun(nil)
+	n := s.snapshot().Execution.Nodes[0]
+	if prior.Nodes[0].ShiftNumber != 0 || n.ShiftNumber != 3 || n.Task.Params["plan_index"] != 0 || n.State != model.Completed || n.Started != prior.Nodes[0].Started {
+		t.Fatal("late update mutated prior snapshot or queue", prior.Nodes, n)
 	}
 }
