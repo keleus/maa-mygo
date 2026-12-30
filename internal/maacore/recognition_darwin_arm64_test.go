@@ -36,7 +36,7 @@ func TestRecognitionRegion(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer core.Close()
-	if strings.HasSuffix(cfg.Version, "-mygo-perf") {
+	if strings.HasSuffix(cfg.Version, "-mygo-perf") || strings.Contains(cfg.Version, "+mygo.coreml.") {
 		core.api.evalOCR = func() (ocrFunc, error) {
 			t.Fatal("expected in-memory recognition")
 			return nil, nil

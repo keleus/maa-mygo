@@ -34,13 +34,14 @@ class Core:
             f.restype, f.argtypes = result, list(args)
             return f
 
-        self.legacy = bind("AsstEvalOcr", flag, text, CALLBACK, ptr)
         self.destroy = bind("AsstDestroy", None, ptr)
         self.experimental = mode not in ("official", "official-webgpu")
         if self.experimental:
             self.frame = bind("MaaMyGOFrameOcrV1", flag, ptr, ptr, size, text, CALLBACK, ptr)
             self.probe = bind("MaaMyGOBattleProbeV1", flag, ptr, ptr, size, integer, integer, integer, CALLBACK, ptr)
             self.count = bind("MaaMyGOModelCountV1", size, integer, integer)
+        else:
+            self.legacy = bind("AsstEvalOcr", flag, text, CALLBACK, ptr)
         self.version = bind("AsstGetVersion", text)().decode()
         self.events = []
         self.callback = CALLBACK(lambda code, data, cookie: self.events.append((code, data)))

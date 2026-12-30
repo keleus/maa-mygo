@@ -24,10 +24,14 @@ def fetch(env, path, url, digest, limit):
         raise ValueError(f"SHA-256 mismatch: {path.name}")
 
 
-def public_frames(env, folder):
+def public_frames(env, folder, names=None):
     rows = json.loads(LABELS.read_text())
     if len({r["name"] for r in rows}) != len(rows):
         raise ValueError("duplicate sample")
+    if names is not None:
+        rows = [row for row in rows if row["name"] in names]
+        if len(rows) != len(names):
+            raise ValueError("unknown recognition sample")
 
     def download(row):
         name = row["name"]

@@ -16,13 +16,14 @@ import sys
 
 # Keep imported benchmark modules out of the user's working tree.
 sys.dont_write_bytecode = True
-from test_support import completion_adb, isolated_test
+from test_support import completion_adb, go_test, isolated_test
 
 EXPERIMENT = Path(__file__).resolve().parents[1] / "experiments/recognition"
 sys.path.insert(0, str(EXPERIMENT))
 from build import VERSION, build, stage_macos
-from fixtures import prepare, stress_clocks, stress_scenes, stress_skills
-from report import battle, ocr, skill_diff, summarize
+from fixtures import prepare, stress_clocks
+from replay import compare_stress, worker
+from report import ocr, summarize
 
 # Order matches mygo::Model. Official uses the installed ABI, CPU is the
 # matched source build without acceleration. FP16 OCR modes are diagnostic.
@@ -62,15 +63,6 @@ def configure(snapshot, home, env, mode):
         stage_macos(snapshot, home, core, env)
 
 
-def worker(home, env, mode, count, timeout):
-    env["TMPDIR"] = str(home)
-    process = subprocess.run([sys.executable, "-B", EXPERIMENT / "worker.py", mode, str(count)],
-                             env=env, cwd=home, text=True, capture_output=True, timeout=timeout)
-    if process.returncode:
-        raise RuntimeError(f"{mode} exited {process.returncode}\n{process.stdout[-600:]}\n{process.stderr[-2200:]}")
-    return json.loads((home / "result.json").read_text()), process.stderr
-
-
 def run(snapshot, mode, rounds):
     with isolated_test(source=snapshot) as (home, env):
         configure(snapshot, home, env, mode)
@@ -97,45 +89,6 @@ def run(snapshot, mode, rounds):
                 if hits != expected_hits:
                     raise RuntimeError(f"{mode} {key}: {hits} Core ML calls, expected {expected_hits}")
         return result
-
-
-def compare_stress(snapshot, rows, target):
-    crops = stress_skills(snapshot, rows)
-    cases = stress_scenes(snapshot, rows)
-    expected = {"skill": crops.stat().st_size // (64 * 64 * 3),
-                "direction": sum(len(row.get("direction", [])) for row in cases),
-                "bars": sum("bars" in row for row in cases)}
-    if min(expected.values()) < 2:
-        raise ValueError("missing battle stress fixtures")
-    for mode, raw in (("cpu", False), (target, True), (target, False)):
-        print(f"Battle stress ({mode}{', guards disabled' if raw else ''})", flush=True)
-        with isolated_test(source=snapshot) as (home, env):
-            configure(snapshot, home, env, mode)
-            if raw:
-                env["MYGO_ML_UNGUARDED"] = "1"
-            env["MYGO_BENCH_STRESS_INPUT"] = str(snapshot)
-            result, _ = worker(home, env, mode, "stress", 360)
-            if (len(result["scores"]) != expected["skill"] or any(result["failures"].values())
-                    or any(result["hits"][key] != (0 if mode == "cpu" else n) for key, n in expected.items())
-                    or (raw and any(result["reviews"].values()))):
-                raise RuntimeError(f"incorrect stress path: {mode}")
-            if mode == "cpu":
-                reference = result
-            stable = skill_diff(result, reference)
-            print(f"  bar reviews {result['reviews']['bars']}")
-            stable &= battle(cases, result["scenes"], reference["scenes"])
-            if not raw and not stable:
-                raise RuntimeError("guarded battle decisions diverged from CPU")
-
-
-def go_test(package, test, env, timeout=180):
-    process = subprocess.run(["go", "test", "-tags=mygo_nowebview,maacore_integration",
-                              "-count=1", "-run", f"^{test}$", "-v", "./internal/" + package],
-                             cwd=EXPERIMENT.parents[1], env=env, timeout=timeout, text=True,
-                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    if process.returncode or f"--- PASS: {test}" not in process.stdout:
-        raise RuntimeError(process.stdout[-2400:])
-    return process.stdout
 
 
 def compare_regions(snapshot, modes):
@@ -241,7 +194,7 @@ def measure(snapshot, rows, options):
         if options.rules and mode in (*STOCK, "cpu", target, "mac-only-cpu"):
             client(snapshot, mode, rules=True)
     if options.stress and options.native:
-        compare_stress(snapshot, rows, target)
+        compare_stress(snapshot, rows, target, configure)
     if options.regions:
         compare_regions(snapshot, [mode for mode in modes if mode in STOCK or mode in ("cpu", target)])
     if failures:

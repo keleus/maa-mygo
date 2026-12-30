@@ -92,3 +92,13 @@ def isolated_test(runtime=True, source=None):
                "HOME": str(user), "CFFIXED_USER_HOME": str(user)}
         env.pop("MAA_MAC_SMOKE", None)
         yield folder, env
+
+
+def go_test(package, test, env, timeout=180):
+    process = subprocess.run(["go", "test", "-tags=mygo_nowebview,maacore_integration",
+                              "-count=1", "-run", f"^{test}$", "-v", "./internal/" + package],
+                             cwd=Path(__file__).resolve().parents[1], env=env, timeout=timeout, text=True,
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    if process.returncode or f"--- PASS: {test}" not in process.stdout:
+        raise RuntimeError(process.stdout[-2400:])
+    return process.stdout

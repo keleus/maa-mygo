@@ -144,9 +144,25 @@ WebGPU 文字候选包的 P95 依次为 378.13、254.75、0.91、1.56、4.00 毫
 
 ## 交付范围
 
-候选运行库仅在 `.maamac-test` 隔离环境内启用 Core ML。脚本在私有副本中验证 6 个动态库仅含 arm64，并逐一执行 `codesign --verify --strict`。新增的两个动态库使用本地链接器临时签名。该检查不能替代 Developer ID 签名、公证、正式增量升级与回滚验收。
+本仓库 `experiments/recognition` 下的研究构建带 `-mygo-perf` 后缀，仅在 `.maamac-test` 隔离环境内启用 Core ML。可独立分发的版本在 [maa-core-delta](https://github.com/keleus/maa-core-delta/tree/main/coreml) 构建，以 `+mygo.coreml.1` 为版本后缀。它在运行时按实际生效的 ONNX 权重、编译后文件逐模型核对摘要。单模型被资源层覆盖时可回到上游推理路径。启动前设置 `MAA_MYGO_DISABLE_COREML=1` 可以关闭全部战斗加速。
 
-若接入更新渠道，需要将转换后的模型与源核心版本、权重及字典摘要绑定，资源覆盖或更新不匹配时禁止使用旧模型。当前只在构建时校验，尚未实现线上运行库的版本迁移。还应补测不同代际的 Apple Silicon、正式支持的 macOS 版本、各区服的实际界面与连续真机画面。现有客户端的 GPU 开关仍表示 WebGPU，不会在正式应用里自动开启 Core ML。
+客户端仍默认下载官方构建，设备设置中的 GPU 开关控制 WebGPU。独立包使用 ad-hoc 签名，未做 Developer ID 签名和公证。还需补测不同代际的 Apple Silicon、正式支持的 macOS 版本、各区服的实际界面与连续真机画面。
+
+### 验证独立加速包
+
+[验包脚本](../scripts/verify-coreml.py)只在新建的临时目录中工作。它校验 GitHub 的发布者、附件大小和 SHA-256，用现有 Go 更新器解压，再检查动态库架构和签名、模拟设备连接、截图、任务回调和公招四格。包含上游 `ocr_compat` 样本的版本还会验证六个区服。运行时不启动图形界面，不写入日常配置。
+
+```sh
+# 按明确的独立预发布标签下载并回放
+uv run --python 3.13 scripts/verify-coreml.py --tag coreml-r1-v6.23.5 --samples --webgpu
+
+# CI 临时产物先解开外层归档，目录里保留运行库 ZIP 和 manifest.json
+uv run --python 3.13 scripts/verify-coreml.py --local "$ARTIFACT_DIR" --sha256 "$ZIP_SHA256" --samples
+```
+
+只对信任的来源执行验包。使用本地文件时，应独立核对运行库 ZIP 的摘要。`--samples` 下载 7 张带摘要的公开图，再验证 10 个基建和战斗任务判断、3 个技能选格决策、Core ML 技能命中与宿舍两行和三行时钟。`--webgpu` 额外启用 WebGPU 文字路径。
+
+`--stress` 包含 `--samples`，使用全部 35 张公开图生成扰动样本。在同一压缩包的两个独立进程里分别关闭、启用 Core ML，对比技能和方向分类结果、血条框配对及回退次数。发布包始终保留边界复核。本机 M4 对稳定版 v6.23.5 和 Alpha 19806 的本地打包结果复测时，10,947 次技能分类、440 次朝向判断与对应 ONNX 路径相同，319 帧的 964 个血条框全部配对，最低 IoU 为 0.874。技能复核 89 次，血条复核 1 帧。
 
 ## 复测
 
