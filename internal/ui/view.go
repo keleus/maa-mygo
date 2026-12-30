@@ -43,10 +43,11 @@ func (a *desktop) header(doc *document, compact bool, dirty *ui.Memo[bool]) {
 				if a.stopping.Get() {
 					return "正在停止…"
 				}
-				if job := a.job.Get(); job != nil && job.action == "verify" {
+				job, live := a.job.Get(), a.live.Get()
+				if job != nil && job.action == "verify" {
 					return "取消验证"
 				}
-				if job := a.job.Get(); a.live.Get().CompileMessage != "" || job != nil && job.action == "build-coreml" {
+				if live.CompileMessage != "" || live.CompileTotal > 0 || job != nil && job.action == "build-coreml" {
 					return "取消编译"
 				}
 				return "停止"

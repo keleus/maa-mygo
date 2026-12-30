@@ -142,6 +142,41 @@ func TestLocalCoreMLRequiresConfirmationAndSupportsOfficialSwitch(t *testing.T) 
 	b.expect(t, "use-official-core ")
 }
 
+func TestCoreMLControlsAcrossLayouts(t *testing.T) {
+	b := newService()
+	b.settings.CoreChannel = "alpha"
+	view := b.snapshot()
+	view.AlphaReady, view.LocalCoreML = true, true
+	view.CoreLabel = "内测版 #19806 · v6.24.0-beta.1-4-g1b4a608889 · 本机 Core ML"
+	actions := b.actions()
+	stops := 0
+	actions.Stop = func() { stops++ }
+	a, tt := mount(t, view, actions)
+	click(t, tt, "更新中心")
+	tt.SetTitleBar(ui.TitleBar{Left: 80, Height: 66, Bottom: 40})
+	for _, width := range []float32{1060, 900, 360} {
+		tt.Resize(width, 600)
+		checkWidth(t, tt, width)
+		a.live.Set(workbench.Status{Busy: true, Automatic: true, CompileDone: 42, CompileTotal: 280})
+		tt.Frame()
+		checkWidth(t, tt, width)
+		if !tt.HasText("编译与链接 · 42 / 280") || !tt.HasText("取消编译") {
+			t.Errorf("missing automatic build progress or cancellation at %g", width)
+		}
+		a.live.Set(b.status)
+		tt.Frame()
+	}
+	click(t, tt, "在本机编译")
+	checkWidth(t, tt, 360)
+	click(t, tt, "取消")
+	a.live.Set(workbench.Status{Busy: true, Automatic: true, CompileMessage: "6/7 · 离线回放中"})
+	tt.Frame()
+	click(t, tt, "取消编译")
+	if stops != 1 || len(b.requests) != 0 {
+		t.Fatal("expected only the running build to be cancelled")
+	}
+}
+
 func TestProductionDeviceAndUpdates(t *testing.T) {
 	b := newService()
 	b.ready = false
