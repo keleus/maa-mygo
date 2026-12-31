@@ -305,3 +305,68 @@ func TestShiftPresetSafety(t *testing.T) {
 		t.Fatal("rounding left an uncovered minute")
 	}
 }
+
+func TestShiftFillDayGapsUI(t *testing.T) {
+	b, actions, original := shiftFixture(t)
+	const narrow = `{"title":"一图流三换","plans":[
+		{"name":"A班","period":[["08:00","10:00"]]},
+		{"name":"B班","period":[["14:00","16:00"]]},
+		{"name":"C班","period":[["20:00","22:00"]]}
+	]}`
+	if err := os.WriteFile(original, []byte(narrow), 0600); err != nil {
+		t.Fatal(err)
+	}
+	p := b.settings.Profiles[0].Tasks[3].Params
+	p["mode"], p["filename"], p["plan_by_time"] = 10000, original, true
+	a, tt := mount(t, b.snapshot(), actions)
+	tt.Resize(1160, 800)
+	click(t, tt, "第 4 项 · 基建换班")
+	waitText(t, tt, "编辑时段")
+	click(t, tt, "编辑时段")
+	waitText(t, tt, "无缝填满全天")
+	countText := func(needle string) int {
+		n := 0
+		for _, text := range tt.Texts() {
+			if strings.Contains(text, needle) {
+				n++
+			}
+		}
+		return n
+	}
+	if countText("空档 1077 分钟") != 2 {
+		t.Fatal("expected gap warning in both inspector and dialog", tt.Texts())
+	}
+	tt.Resize(360, 600)
+	checkWidth(t, tt, 360)
+	click(t, tt, "无缝填满全天")
+	if !tt.HasExactText("13:59") || !tt.HasExactText("19:59") || !tt.HasExactText("07:59") {
+		t.Fatal("expected seamless end times", tt.Texts())
+	}
+	if countText("空档") != 1 || tt.HasText("重叠") {
+		t.Fatal("dialog gap or overlap remained after seamless fill", tt.Texts())
+	}
+	// Duplicate start time reports an error without corrupting the fields.
+	click(t, tt, "锁定间隔")
+	replace(t, tt, "第 2 班时段 1 开始", "08:00")
+	click(t, tt, "无缝填满全天")
+	if !tt.HasText("存在相同的开始时间") {
+		t.Fatal("expected duplicate start error", tt.Texts())
+	}
+	replace(t, tt, "第 2 班时段 1 开始", "14:00")
+	click(t, tt, "无缝填满全天")
+	click(t, tt, "另存并使用")
+	waitText(t, tt, "已另存排班表")
+	waitText(t, tt, "当前匹配")
+	if tt.HasText("空档") || tt.HasText("重叠") {
+		t.Fatal("saved table still reported gaps or overlaps", tt.Texts())
+	}
+	key := a.doc.Peek().queue().current().fields["filename"].value.Peek()
+	saved, err := actions.Shifts.Preview(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	day := shiftCoverage(saved)
+	if day.gaps != 0 || day.overlaps != 0 || day.owner[16*60+30] != 2 {
+		t.Fatalf("saved coverage = %+v, want 0 gaps/overlaps and 16:30 -> plan 2", day)
+	}
+}

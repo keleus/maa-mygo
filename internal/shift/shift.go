@@ -302,6 +302,45 @@ func (d *Draft) Offset(delta time.Duration) {
 	}
 }
 
+// FillDayGaps preserves every existing period's start time and extends or trims
+// its end time to the minute immediately before the next period's effective
+// start time around the 24-hour clock, eliminating all gaps and overlaps.
+func (d *Draft) FillDayGaps() error {
+	type entry struct {
+		plan, row int
+		startMin  int
+	}
+	var entries []entry
+	for i, plan := range d.Table.Plans {
+		for j, period := range plan.Periods {
+			// A second-precision start rounds up to the first covered minute,
+			// matching CoversClock (with 23:59:xx wrapping to 00:00).
+			startMin := ((period[0].ClockSeconds() + 59) / 60) % 1440
+			entries = append(entries, entry{plan: i, row: j, startMin: startMin})
+		}
+	}
+	if len(entries) == 0 {
+		return errors.New("排班表尚未设置时段")
+	}
+	slices.SortStableFunc(entries, func(a, b entry) int {
+		return a.startMin - b.startMin
+	})
+	for k := 1; k < len(entries); k++ {
+		if entries[k].startMin == entries[k-1].startMin {
+			return errors.New("存在相同的开始时间，请先错开各时段的开始时间")
+		}
+	}
+	for k, e := range entries {
+		nextStart := entries[(k+1)%len(entries)].startMin
+		endMin := (nextStart - 1 + 1440) % 1440
+		end := &d.Table.Plans[e.plan].Periods[e.row][1]
+		if end.ClockSeconds() != endMin*60 {
+			*end = Time{kind: timeMinute, hour: endMin / 60, minute: endMin % 60}
+		}
+	}
+	return nil
+}
+
 // Set updates one period endpoint (side 0 = start, side 1 = end). When linked
 // is true, every endpoint across all plans shifts by the same clock delta first.
 func (d *Draft) Set(planIdx, rowIdx, side int, t Time, linked bool) error {

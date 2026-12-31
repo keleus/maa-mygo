@@ -776,3 +776,144 @@ func TestEscapedJSONSurrogatesMultilineInsertAndNoOpSave(t *testing.T) {
 		t.Fatal("Open accepted invalid UTF-8")
 	}
 }
+
+func TestFillDayGaps(t *testing.T) {
+	assertFullCoverage := func(t *testing.T, tbl *Table) {
+		t.Helper()
+		for m := 0; m < 1440; m++ {
+			matches := 0
+			for _, p := range tbl.Plans {
+				if p.CoversClock(m/60, m%60) {
+					matches++
+				}
+			}
+			if matches != 1 {
+				t.Fatalf("minute %02d:%02d covered by %d plans, want 1", m/60, m%60, matches)
+			}
+		}
+	}
+
+	dir := t.TempDir()
+
+	// 1. Classic narrow 2-hour windows (e.g. yituliu 3-shift schedule).
+	path := filepath.Join(dir, "yituliu.json")
+	raw := `{"title":"243三换","plans":[
+		{"name":"A班","period":[["08:00","10:00"]],"rooms":{"Mfg":[{"operators":["干员A"]}]}},
+		{"name":"B班","period":[["14:00","16:00"]]},
+		{"name":"C班","period":[["20:00","22:00"]]}
+	]}`
+	writeFixture(t, path, []byte(raw))
+	d, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.FillDayGaps(); err != nil {
+		t.Fatal(err)
+	}
+	want := [][2]string{{"08:00", "13:59"}, {"14:00", "19:59"}, {"20:00", "07:59"}}
+	for i, w := range want {
+		got := d.Table.Plans[i].Periods[0]
+		if got[0].String() != w[0] || got[1].String() != w[1] {
+			t.Fatalf("plan %d = %s..%s, want %s..%s", i, got[0], got[1], w[0], w[1])
+		}
+	}
+	assertFullCoverage(t, &d.Table)
+	rendered, err := d.Render()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(rendered), "干员A") || !strings.Contains(string(rendered), `"19:59"`) {
+		t.Fatalf("unexpected rendered JSON: %s", rendered)
+	}
+	// Idempotent on an already seamless table.
+	if err := d.FillDayGaps(); err != nil {
+		t.Fatal(err)
+	}
+	rendered2, err := d.Render()
+	if err != nil || string(rendered2) != string(rendered) {
+		t.Fatalf("second FillDayGaps was not idempotent: %v", err)
+	}
+
+	// 2. Unsorted plans + overlapping periods + multi-period plan + unscheduled plan.
+	path2 := filepath.Join(dir, "mixed.json")
+	raw2 := `{"title":"混合","plans":[
+		{"name":"夜","period":[["20:00","09:30"]]},
+		{"name":"早午","period":[["08:00","15:00"],["18:00","18:30"]]},
+		{"name":"中","period":[["14:00","16:00"]]},
+		{"name":"备用"}
+	]}`
+	writeFixture(t, path2, []byte(raw2))
+	d2, err := Open(path2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d2.FillDayGaps(); err != nil {
+		t.Fatal(err)
+	}
+	if got := d2.Table.Plans[0].Periods[0]; got[0].String() != "20:00" || got[1].String() != "07:59" {
+		t.Fatalf("plan 0 = %v", got)
+	}
+	if got := d2.Table.Plans[1].Periods[0]; got[0].String() != "08:00" || got[1].String() != "13:59" {
+		t.Fatalf("plan 1[0] = %v", got)
+	}
+	if got := d2.Table.Plans[2].Periods[0]; got[0].String() != "14:00" || got[1].String() != "17:59" {
+		t.Fatalf("plan 2 = %v", got)
+	}
+	if got := d2.Table.Plans[1].Periods[1]; got[0].String() != "18:00" || got[1].String() != "19:59" {
+		t.Fatalf("plan 1[1] = %v", got)
+	}
+	if len(d2.Table.Plans[3].Periods) != 0 {
+		t.Fatalf("empty plan should remain empty: %v", d2.Table.Plans[3].Periods)
+	}
+	assertFullCoverage(t, &d2.Table)
+
+	// 3. Single plan, 24:00 preservation, and second-precision starts (including 23:59:30 & 08:00:30..08:00:45).
+	t0800, _ := MinuteTime(8, 0)
+	t1000, _ := MinuteTime(10, 0)
+	dSingle := &Draft{Table: Table{Plans: []Plan{{Name: "单班", Periods: []Period{{t0800, t1000}}}}}}
+	if err := dSingle.FillDayGaps(); err != nil {
+		t.Fatal(err)
+	}
+	if got := dSingle.Table.Plans[0].Periods[0]; got[0].String() != "08:00" || got[1].String() != "07:59" {
+		t.Fatalf("single plan = %v", got)
+	}
+	assertFullCoverage(t, &dSingle.Table)
+
+	t0000, _ := MinuteTime(0, 0)
+	dDayEnd := &Draft{Table: Table{Plans: []Plan{{Name: "全天", Periods: []Period{{t0000, DayEndTime()}}}}}}
+	if err := dDayEnd.FillDayGaps(); err != nil {
+		t.Fatal(err)
+	}
+	if !dDayEnd.Table.Plans[0].Periods[0][1].IsDayEnd() {
+		t.Fatalf("24:00 sentinel was overwritten: %v", dDayEnd.Table.Plans[0].Periods[0][1])
+	}
+
+	t235930, _ := SecondTime(23, 59, 30)
+	t080030, _ := SecondTime(8, 0, 30)
+	t080045, _ := SecondTime(8, 0, 45)
+	dSec := &Draft{Table: Table{Plans: []Plan{
+		{Name: "跨零秒", Periods: []Period{{t235930, t0800}}},
+		{Name: "同分秒", Periods: []Period{{t080030, t080045}}},
+	}}}
+	if err := dSec.FillDayGaps(); err != nil {
+		t.Fatal(err)
+	}
+	assertFullCoverage(t, &dSec.Table)
+
+	// 4. Empty table and duplicate start times fail atomically.
+	dEmpty := &Draft{Table: Table{Plans: []Plan{{Name: "空"}}}}
+	if err := dEmpty.FillDayGaps(); err == nil {
+		t.Fatal("expected error on empty periods")
+	}
+
+	dDup := &Draft{Table: Table{Plans: []Plan{
+		{Name: "A", Periods: []Period{{t0800, t1000}}},
+		{Name: "B", Periods: []Period{{t0800, t1000}}},
+	}}}
+	if err := dDup.FillDayGaps(); err == nil {
+		t.Fatal("expected error on duplicate start times")
+	}
+	if dDup.Table.Plans[0].Periods[0][1] != t1000 || dDup.Table.Plans[1].Periods[0][1] != t1000 {
+		t.Fatal("duplicate start error mutated draft")
+	}
+}

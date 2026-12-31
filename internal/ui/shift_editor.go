@@ -108,6 +108,18 @@ func (e *shiftEditor) offset(minutes int) {
 	}
 }
 
+func (e *shiftEditor) fillGaps() {
+	if e.validation() != "" {
+		return
+	}
+	if err := e.draft.FillDayGaps(); err != nil {
+		e.problem.Set(err.Error())
+		return
+	}
+	e.syncTimes()
+	e.changed()
+}
+
 func (e *shiftEditor) add(i int) {
 	if err := e.draft.Add(i); err != nil {
 		e.problem.Set(err.Error())
@@ -274,12 +286,25 @@ func (a *desktop) shiftTimeForm(e *shiftEditor, invalid *ui.Memo[string], locked
 				}).OnClick(func() { e.offset(n) })
 			}
 		})
-		ui.Text(func() string {
-			if e.linked.Get() {
-				return "修改任一时间会同步平移全表。关闭锁定可单独调整。"
-			}
-			return "独立编辑各时段。结束早于开始表示次日，24:00 表示当天结束。"
-		}).Style(muted, s.NoShrink(true))
+		needsFill := func() bool {
+			e.revision.Get()
+			day := shiftCoverage(&e.draft.Table)
+			return day.gaps > 0 || day.overlaps > 0
+		}
+		ui.Row().Style(s.NoShrink(true), s.Gap(8), s.Align(s.Center)).Children(func() {
+			ui.Text(func() string {
+				if e.linked.Get() {
+					return "修改任一时间会同步平移全表。关闭锁定可单独调整。"
+				}
+				return "独立编辑各时段。结束早于开始表示次日，24:00 表示当天结束。"
+			}).Style(muted, flex)
+			ui.Button("无缝填满全天").Tooltip("保留各时段开始时间，将结束时间顺延至下一时段开始前，消除全天空档和重叠").
+				Style(smallButton, s.NoShrink(true), s.Padding(0, 8), s.When(needsFill, s.Background(soft), s.TextColor(ink), s.BorderWidth(0))).
+				Disabled(func() bool {
+					e.revision.Get()
+					return locked() || invalid.Get() != "" || !e.draft.HasPeriods()
+				}).OnClick(e.fillGaps)
+		})
 		ui.DynamicOn(e.revision.Get, func(_ int) { shiftTimeline(&e.draft.Table, now.Get) })
 	}, func() { e.presets(locked) })
 	ui.ScrollView().Style(flex, s.Gap(10)).Children(func() {
