@@ -47,14 +47,18 @@ func captureBase(loaded []string) map[string]json.RawMessage {
 // Inherit the active CompatMac commands, allowing one method per attempt.
 // The two additional profiles live only in this worker's resource registry.
 func loadCaptureProfiles(home string, loaded []string, load func(string) uint8) bool {
+	return loadProfiles(home, loaded, load, []map[string]string{
+		{"configName": rawConfig, "baseConfig": "CompatMac", "screencapRawWithGzip": "", "screencapEncode": ""},
+		{"configName": pngConfig, "baseConfig": "CompatMac", "screencapRawWithGzip": "", "screencapRawByNC": ""},
+	})
+}
+
+func loadProfiles(home string, loaded []string, load func(string) uint8, entries []map[string]string) bool {
 	config := captureBase(loaded)
 	if config == nil {
 		return false
 	}
-	profiles, err := json.Marshal([]map[string]string{
-		{"configName": rawConfig, "baseConfig": "CompatMac", "screencapRawWithGzip": "", "screencapEncode": ""},
-		{"configName": pngConfig, "baseConfig": "CompatMac", "screencapRawWithGzip": "", "screencapRawByNC": ""},
-	})
+	profiles, err := json.Marshal(entries)
 	if err != nil {
 		return false
 	}

@@ -90,6 +90,7 @@ type instance struct {
 	device         device
 	inbox          *inbox
 	pending        []rawEvent
+	avd            *avdCapture
 	frame          []byte // shared only by explicitly borrowed frames on the owner thread
 	stopped        bool
 }
@@ -146,16 +147,22 @@ func initialize(cfg Config, d device, a *api) (*Core, error) {
 	}); err != nil {
 		return nil, err
 	}
+	var avd *avdCapture
 	if preferRawByNC(cfg.Device, d) {
 		d.rawByNC = loadCaptureProfiles(cfg.Home, loaded, a.load)
+	} else if preferAVD(d) {
+		avd = prepareAVD(cfg.Home, loaded, a.load)
 	}
 	q, token := registerInbox()
 	handle := a.create(a.callback, token)
 	if handle == 0 {
+		if avd != nil {
+			avd.close()
+		}
 		sinks.Delete(token)
 		return nil, errors.New("无法创建核心实例")
 	}
-	c := &Core{&instance{home: cfg.Home, resource: cfg.Layers[0], api: a, handle: handle, token: token, inbox: q, version: version, device: d}}
+	c := &Core{&instance{home: cfg.Home, resource: cfg.Layers[0], api: a, handle: handle, token: token, inbox: q, version: version, device: d, avd: avd}}
 	flag := func(b bool) string {
 		if b {
 			return "1"
@@ -234,6 +241,10 @@ func (c *Core) Close() {
 		c.api.stop(c.handle)
 	}
 	c.api.destroy(c.handle)
+	if c.avd != nil {
+		c.avd.close()
+		c.avd = nil
+	}
 	sinks.Delete(c.token)
 	c.handle = 0
 	c.inbox = nil
@@ -277,10 +288,21 @@ func (c *Core) ConnectWithLog(ctx context.Context, log func(string)) error {
 		}
 	}
 	config := d.connectionConfig()
-	if d.rawByNC {
-		if c.api.connect(c.handle, d.adb, d.address, rawConfig) != 0 {
+	if c.avd != nil || d.rawByNC {
+		profile, label := rawConfig, "蓝叠截图 · RawByNc"
+		config = pngConfig
+		available := true
+		if c.avd != nil {
+			profile, label = avdConfig, "AVD 原生截图 · RawByNc"
+			config = avdPNGConfig
+			available = c.avd.start(c.device)
+		}
+		if available && c.api.connect(c.handle, d.adb, d.address, profile) != 0 {
 			if log != nil {
-				log("蓝叠截图 · RawByNc")
+				if c.avd != nil && c.avd.fallback.Load() {
+					label = "AVD 原生截图不可用，回退到 ADB PNG"
+				}
+				log(label)
 			}
 			return nil
 		}
@@ -291,9 +313,8 @@ func (c *Core) ConnectWithLog(ctx context.Context, log func(string)) error {
 			return err
 		}
 		if log != nil {
-			log("蓝叠 RawByNc 连接失败，回退到 PNG 截图")
+			log(label + " 连接失败，回退到 PNG 截图")
 		}
-		config = pngConfig
 	}
 	if c.api.connect(c.handle, d.adb, d.address, config) == 0 {
 		return errors.New("连接失败，请检查设备地址、游戏窗口及截图权限")
