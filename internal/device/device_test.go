@@ -36,6 +36,8 @@ func testEnv(t *testing.T) (*env, string) {
 		testHome:          func() string { return "" },
 		isDir:             func(string) bool { return true },
 		checkADBFile:      func(string) error { return nil },
+		readAPKManifest:   readAPKManifest,
+		verifyAPK:         verifyAPK,
 		detectTimeout:     2 * time.Second,
 		detectRetryDelay:  time.Millisecond,
 		bootTimeout:       2 * time.Second,
@@ -317,6 +319,50 @@ func TestParseLauncherAndFocus(t *testing.T) {
 	if isFocused(strings.ReplaceAll(window, "arknights/", "arknights.bilibili/"), testGame) {
 		t.Fatal("other client should not match")
 	}
+	for _, multiOK := range []string{
+		"  Display: mDisplayId=2\n  mCurrentFocus=null\n  mFocusedApp=null\n  Display: mDisplayId=0 (organized)\n  " + window + "\n  " + app,
+		"  Display: mDisplayId=0 (organized)\n  " + window + "\n  " + app + "\n  Display: mDisplayId=2\n  mCurrentFocus=null\n  mFocusedApp=null",
+		"  Display: mDisplayId=2\n  mCurrentFocus=Window{ccc u0 com.android.settings/.Main}\n  Display: mDisplayId=0\n  " + window,
+		"  Display: mDisplayId=0\n  " + window + "\n  " + app + "\n  mFocusedApp=null",
+	} {
+		if !isFocused(multiOK, testGame) {
+			t.Fatalf("expected multi-display focused for:\n%s", multiOK)
+		}
+	}
+	for _, multiBad := range []string{
+		"  Display: mDisplayId=2\n  " + window + "\n  Display: mDisplayId=0 (organized)\n  mCurrentFocus=null",
+		"  Display: mDisplayId=2\n  " + window + "\n  Display: mDisplayId=0 (organized)\n  mCurrentFocus=Window{abc u0 SystemDialog}",
+		"  Display: mDisplayId=2\n  " + window,
+		"  Display: mDisplayId=0\n  " + window + "\n  Display: mDisplayId=0\n  " + window,
+		"  Display: mDisplayId=0\n  Display: mDisplayId=2, flags=1\n  " + window,
+		"  " + window + "\n  Display: mDisplayId=0\n  " + window,
+		"  mCurrentFocus=null\n  " + window,
+	} {
+		if isFocused(multiBad, testGame) {
+			t.Fatalf("expected multi-display unfocused for:\n%s", multiBad)
+		}
+	}
+
+	e, _ := testEnv(t)
+	d := deviceConfig{adb: "/fake/adb", address: "emulator-5564", avdName: "Legacy"}
+	var calls []string
+	e.run = func(_ context.Context, _ time.Duration, _ string, args ...string) (reply, error) {
+		cmd := args[len(args)-1]
+		calls = append(calls, cmd)
+		switch cmd {
+		case focusQuery:
+			return okReply("  Display: mDisplayId=0\n")
+		case legacyFocusQuery:
+			return okReply("  " + window + "\n  " + app + "\n")
+		default:
+			t.Fatalf("unexpected focus query: %q", cmd)
+			return reply{}, nil
+		}
+	}
+	player := &androidPlayer{env: e, device: &d, parent: t.Context(), log: func(string) {}}
+	if ok, err := player.gameOpen(t.Context(), testGame); err != nil || !ok || len(calls) != 2 {
+		t.Fatalf("legacy focus fallback = (%v, %v, %v)", ok, err, calls)
+	}
 }
 
 func TestResolvePackageFromLayers(t *testing.T) {
@@ -395,11 +441,37 @@ func TestFullscreenParsing(t *testing.T) {
 			t.Fatalf("fullscreen with %q should not be ready", extra)
 		}
 	}
-	if _, ok := parseWindow(fullscreen+"\n"+caption+"\n"+caption, testGame); ok {
-		t.Fatal("duplicate caption must fail")
+	if w, ok := parseWindow(status+"\n"+caption+"\n"+caption, testGame); !ok || w.caption == nil {
+		t.Fatalf("identical repeated caption from single dump should deduplicate: %+v, %v", w, ok)
+	}
+	if _, ok := parseWindow(fullscreen+"\n"+caption+"\nEmbedded{Caption of Task=7}, frame=[Rect(0, 0 - 1920, 48)]", testGame); ok {
+		t.Fatal("conflicting caption rects must fail")
 	}
 	if _, ok := parseWindow(fullscreen+"\n"+strings.ReplaceAll(caption, "269", "-1"), testGame); ok {
 		t.Fatal("negative rect coordinate must fail")
+	}
+	multiTask := "* Task{111111 #9 type=standard A=10118:com.hypergryph.arknights U=0 visible=false visibleRequested=false mode=freeform translucent=false sz=1}\n" +
+		status + "\n" + caption
+	if w, ok := parseWindow(multiTask, testGame); !ok || w.task != 7 {
+		t.Fatalf("expected task #7 selected from multi-task output: %+v, %v", w, ok)
+	}
+	multiDisplay := "* Task{ac092f #7 type=standard A=10118:com.hypergryph.arknights U=0 visible=true visibleRequested=true mode=freeform translucent=false sz=1}\n" +
+		"  Display: mDisplayId=2\n  mCurrentFocus=null\n  mFocusedApp=null\n" +
+		"  Display: mDisplayId=0 (organized)\n" +
+		"  mCurrentFocus=Window{130b37b u0 com.hypergryph.arknights/com.u8.sdk.U8UnityContext}\n" +
+		"  mFocusedApp=ActivityRecord{2953939 u0 com.hypergryph.arknights/com.u8.sdk.U8UnityContext t7}\n" +
+		caption
+	if w, ok := parseWindow(multiDisplay, testGame); !ok || w.ready() || w.task != 7 {
+		t.Fatalf("multi-display parseWindow = %+v, %v", w, ok)
+	}
+	wrongDisplay := "* Task{ac092f #7 type=standard A=10118:com.hypergryph.arknights U=0 visible=true visibleRequested=true mode=freeform translucent=false sz=1}\n" +
+		"  Display: mDisplayId=2\n" +
+		"  mCurrentFocus=Window{130b37b u0 com.hypergryph.arknights/com.u8.sdk.U8UnityContext}\n" +
+		"  mFocusedApp=ActivityRecord{2953939 u0 com.hypergryph.arknights/com.u8.sdk.U8UnityContext t7}\n" +
+		"  Display: mDisplayId=0 (organized)\n  mCurrentFocus=null\n  mFocusedApp=null\n" +
+		caption
+	if _, ok := parseWindow(wrongDisplay, testGame); ok {
+		t.Fatal("expected parseWindow failure when game is only focused on non-default display")
 	}
 	for _, bad := range []string{
 		strings.ReplaceAll(status, "#7 ", "#70 "),
@@ -510,6 +582,15 @@ func TestPrepareLaunchGameColdAndFullscreen(t *testing.T) {
 			return okReply("package:/system/app/Polaris.apk\n")
 		case strings.HasSuffix(cmd, "pm path com.hypergryph.arknights"):
 			return okReply("package:/data/app/arknights/base.apk\n")
+		case strings.Contains(cmd, "dumpsys activity activities com.hypergryph.arknights"):
+			switch {
+			case isFullscreen:
+				return okReply(strings.ReplaceAll(freeformStatus, "freeform", "fullscreen"))
+			case menuOpen:
+				return okReply(freeformStatus + "\n" + caption + "\n" + menu)
+			default:
+				return okReply(freeformStatus + "\n" + caption)
+			}
 		case strings.Contains(cmd, focusQuery):
 			if gameStarted {
 				return okReply("  mCurrentFocus=Window{130b37b u0 com.hypergryph.arknights/com.u8.sdk.U8UnityContext}\n")
@@ -520,15 +601,6 @@ func TestPrepareLaunchGameColdAndFullscreen(t *testing.T) {
 		case strings.Contains(cmd, "am start --activity-single-top"):
 			gameStarted = true
 			return okReply("Starting: Intent { cmp=com.hypergryph.arknights/com.u8.sdk.U8UnityContext }\n")
-		case strings.Contains(cmd, "dumpsys activity activities com.hypergryph.arknights"):
-			switch {
-			case isFullscreen:
-				return okReply(strings.ReplaceAll(freeformStatus, "freeform", "fullscreen"))
-			case menuOpen:
-				return okReply(freeformStatus + "\n" + caption + "\n" + menu)
-			default:
-				return okReply(freeformStatus + "\n" + caption)
-			}
 		case strings.Contains(cmd, "uiautomator dump"):
 			return okReply(row)
 		case cmd == "-s 127.0.0.1:6610 shell input tap 1579 137":

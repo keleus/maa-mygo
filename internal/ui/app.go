@@ -71,6 +71,7 @@ type desktop struct {
 	confirmDiscard, confirmClose, confirmStop, detail *ui.Signal[bool]
 	remove                                            *ui.Signal[*taskDraft]
 	question                                          *ui.Signal[*question]
+	avdEdit                                           *ui.Signal[*avdDialog]
 	profileEdit                                       *ui.Signal[*profileDialog]
 	timerEdit                                         *ui.Signal[*timerDialog]
 	targetEdit                                        *ui.Signal[*targetDialog]
@@ -108,7 +109,7 @@ func newDesktop(initial workbench.Snapshot, actions workbench.Actions) *desktop 
 		shiftPicker: ui.NewSignal[*taskDraft](nil), shiftEdit: ui.NewSignal[*shiftRequest](nil),
 		confirmDiscard: ui.NewSignal(false), confirmClose: ui.NewSignal(false), confirmStop: ui.NewSignal(false),
 		detail: ui.NewSignal(false), remove: ui.NewSignal[*taskDraft](nil),
-		question: ui.NewSignal[*question](nil), profileEdit: ui.NewSignal[*profileDialog](nil),
+		avdEdit: ui.NewSignal[*avdDialog](nil), question: ui.NewSignal[*question](nil), profileEdit: ui.NewSignal[*profileDialog](nil),
 		timerEdit: ui.NewSignal[*timerDialog](nil), targetEdit: ui.NewSignal[*targetDialog](nil), picking: ui.NewSignal(false),
 	}
 }
@@ -146,7 +147,7 @@ func (a *desktop) open() *mygo.Window {
 		}
 		a.quitAfterClose = a.quitting
 		switch {
-		case a.profileEdit.Peek() != nil || a.timerEdit.Peek() != nil || a.targetEdit.Peek() != nil || a.shiftEdit.Peek() != nil || a.picking.Peek():
+		case a.avdEdit.Peek() != nil || a.profileEdit.Peek() != nil || a.timerEdit.Peek() != nil || a.targetEdit.Peek() != nil || a.shiftEdit.Peek() != nil || a.picking.Peek():
 			// Finish the modal editor or file picker before closing.
 		case a.busy():
 			a.detail.Set(false)
@@ -187,7 +188,7 @@ func (a *desktop) finishClose() {
 func (a *desktop) modal() bool {
 	return a.picking.Peek() || a.confirmClose.Peek() || a.confirmStop.Peek() || a.confirmDiscard.Peek() ||
 		a.detail.Peek() || a.remove.Peek() != nil || a.question.Peek() != nil ||
-		a.timerEdit.Peek() != nil || a.targetEdit.Peek() != nil || a.profileEdit.Peek() != nil || a.shiftPicker.Peek() != nil || a.shiftEdit.Peek() != nil || a.stageValue.Peek() != nil || a.resultDetail.Peek() != nil || a.builtins.Peek() || a.taskPicker.Peek()
+		a.timerEdit.Peek() != nil || a.targetEdit.Peek() != nil || a.avdEdit.Peek() != nil || a.profileEdit.Peek() != nil || a.shiftPicker.Peek() != nil || a.shiftEdit.Peek() != nil || a.stageValue.Peek() != nil || a.resultDetail.Peek() != nil || a.builtins.Peek() || a.taskPicker.Peek()
 }
 
 func (a *desktop) busy() bool { return a.job.Get() != nil || a.live.Get().Busy }

@@ -38,6 +38,60 @@ func (s *service) tool(ctx context.Context, cfg *model.Settings, p model.Profile
 		return err
 	}
 	switch name {
+	case "setup-avd":
+		binding, err := device.SetupAVD(ctx, cfg, arg, log)
+		if err != nil {
+			return err
+		}
+		_, err = s.editor.configure(func(current *model.Settings) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			target := &current.Profiles[current.Selected]
+			if target.ID != p.ID || !reflect.DeepEqual(target.Device, p.Device) {
+				return errors.New("设备配置已变化，未修改当前绑定")
+			}
+			target.Device = binding
+			return nil
+		})
+		if err == nil && arg != "" {
+			if device.CacheProfileIconFromAPK(home, p.ID, arg) == nil {
+				s.viewers.refreshIcon(p.ID)
+			}
+		}
+		return err
+	case "apk-settings":
+		return device.OpenGameUpdateSettings(ctx, p, log)
+	case "install-apk":
+		if err := device.InstallAPK(ctx, p, arg, log); err != nil {
+			return err
+		}
+		if arg != "" {
+			if device.CacheProfileIconFromAPK(home, p.ID, arg) == nil {
+				s.viewers.refreshIcon(p.ID)
+			}
+		}
+		return nil
+	case "avd-icon-extract":
+		if err := device.ExtractInstalledAVDIcon(ctx, home, p, log); err != nil {
+			return err
+		}
+		s.viewers.refreshIcon(p.ID)
+		return nil
+	case "avd-icon-file":
+		if err := device.SaveProfileIconFromFile(home, p.ID, arg); err != nil {
+			return err
+		}
+		s.viewers.refreshIcon(p.ID)
+		log("已更新 AVD 窗口图标")
+		return nil
+	case "avd-icon-clear":
+		if err := device.ClearProfileIcon(home, p.ID); err != nil {
+			return err
+		}
+		s.viewers.refreshIcon(p.ID)
+		log("已恢复默认窗口图标")
+		return nil
 	case "detect-adb":
 		return report(device.Detect(ctx, p.Device))
 	case "request-notifications":
@@ -333,4 +387,35 @@ func (s *service) restoreBook(ctx context.Context, p model.Profile, layers []str
 		log(fmt.Sprintf("已补齐 %d 份作业，请核对关卡和勾选项", len(loaded)))
 	}
 	return err
+}
+
+func (s *service) checkAPK(ctx context.Context, path string, report func(string)) (APKUpdate, error) {
+	var result APKUpdate
+	err := s.manual(ctx, "check-apk", report, func(ctx context.Context, log func(string)) error {
+		cfg := s.editor.settings()
+		profile := cfg.Profiles[cfg.Selected]
+		update, err := device.CheckAPKUpdate(ctx, profile, path, log)
+		if err != nil {
+			return err
+		}
+		result.Summary = update.Summary()
+		result.Apply = func(ctx context.Context, report func(string)) error {
+			return s.manual(ctx, "update-apk", report, func(ctx context.Context, log func(string)) error {
+				cfg := s.editor.settings()
+				current := cfg.Profiles[cfg.Selected]
+				if current.ID != profile.ID || !reflect.DeepEqual(current.Device, profile.Device) {
+					return errors.New("设备配置已变化，请重新检查 APK")
+				}
+				if err := update.Apply(ctx, log); err != nil {
+					return err
+				}
+				if device.CacheProfileIconFromAPK(s.editor.home, profile.ID, path) == nil {
+					s.viewers.refreshIcon(profile.ID)
+				}
+				return nil
+			})
+		}
+		return nil
+	})
+	return result, err
 }

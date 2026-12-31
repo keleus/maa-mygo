@@ -46,6 +46,8 @@ type env struct {
 	testHome          func() string
 	isDir             func(string) bool
 	checkADBFile      func(string) error
+	readAPKManifest   func(string) (apkManifest, error)
+	verifyAPK         func(context.Context, string, int32) (string, error)
 	detectTimeout     time.Duration
 	detectRetryDelay  time.Duration
 	bootTimeout       time.Duration
@@ -64,6 +66,8 @@ func defaultEnv() *env {
 		testMode:          defaultTestMode,
 		testHome:          func() string { return os.Getenv("MAA_MAC_HOME") },
 		isDir:             defaultIsDir,
+		readAPKManifest:   readAPKManifest,
+		verifyAPK:         verifyAPK,
 		detectTimeout:     12 * time.Second,
 		detectRetryDelay:  150 * time.Millisecond,
 		bootTimeout:       90 * time.Second,

@@ -4,23 +4,41 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/keleus/maa-mygo/internal/model"
 )
 
-// Only use the emulator in an SDK installation. In particular, do not
-// interpret an AVD name as a command or search the worker's current directory.
-func (e *env) emulatorPath(adb string) (string, error) {
-	roots := []string{os.Getenv("ANDROID_HOME"), os.Getenv("ANDROID_SDK_ROOT")}
-	if dir := filepath.Dir(adb); filepath.Base(dir) == "platform-tools" {
-		roots = append(roots, filepath.Dir(dir))
+func sdkRootFromADB(adb string) string {
+	if !filepath.IsAbs(adb) {
+		return ""
 	}
-	roots = append(roots, filepath.Join(e.userHome(), "Library", "Android", "sdk"))
+	dir := filepath.Dir(filepath.Clean(adb))
+	if filepath.Base(dir) != "platform-tools" {
+		return ""
+	}
+	root := filepath.Dir(dir)
+	if !filepath.IsAbs(root) || root == "/" {
+		return ""
+	}
+	return root
+}
+
+// Only use the emulator in an SDK installation. Prefer the SDK that owns the
+// configured platform-tools/adb so ADB and Emulator never diverge across SDKs.
+func (e *env) emulatorPath(adb string) (string, error) {
+	roots := []string{
+		sdkRootFromADB(adb),
+		os.Getenv("ANDROID_HOME"),
+		os.Getenv("ANDROID_SDK_ROOT"),
+		filepath.Join(e.userHome(), "Library", "Android", "sdk"),
+	}
 	for _, root := range roots {
 		if !filepath.IsAbs(root) {
 			continue
@@ -46,6 +64,29 @@ func startAVD(path string, args ...string) (<-chan error, error) {
 	return done, nil
 }
 
+// AVDGRPCPort maps an emulator console serial (emulator-5554..5682) to a
+// deterministic loopback gRPC port starting at Android Emulator's default 8554.
+func AVDGRPCPort(serial string) (int, bool) {
+	raw, ok := model.AVDPort(serial)
+	if !ok {
+		return 0, false
+	}
+	console, err := strconv.Atoi(raw)
+	if err != nil || console < 5554 || console%2 != 0 {
+		return 0, false
+	}
+	return 8554 + (console-5554)/2, true
+}
+
+func availableLoopbackPort(port int) bool {
+	ln, err := net.Listen("tcp4", "127.0.0.1:"+strconv.Itoa(port))
+	if err != nil {
+		return false
+	}
+	ln.Close()
+	return true
+}
+
 func (p *androidPlayer) launchAVD(ctx context.Context) (<-chan error, error) {
 	if p.env.testMode() {
 		return nil, errors.New("测试模式下禁止启动外部应用")
@@ -65,6 +106,9 @@ func (p *androidPlayer) launchAVD(ctx context.Context) (<-chan error, error) {
 	}
 	port, _ := model.AVDPort(d.address) // validated by parseDevice
 	args := []string{"-avd", d.avdName, "-port", port, "-no-boot-anim", "-no-snapshot", "-no-metrics"}
+	if grpcPort, ok := AVDGRPCPort(d.address); ok && availableLoopbackPort(grpcPort) {
+		args = append(args, "-grpc", strconv.Itoa(grpcPort), "-grpc-use-token")
+	}
 	if d.launchHidden {
 		args = append(args, "-no-window", "-no-audio")
 	}

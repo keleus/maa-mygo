@@ -26,7 +26,7 @@ var parameterGroups = map[string][]parameterGroup{
 		{"购物清单", "buy_first blacklist"},
 	},
 	"Roguelike": {
-		{"探索", "theme mode starts_count difficulty stop_at_final_boss stop_at_max_level start_with_seed"},
+		{"探索", "theme mode starts_count recover_frozen_game difficulty stop_at_final_boss stop_at_max_level start_with_seed"},
 		{"开局", "blackflow_flight squad roles core_char core_char_list use_support use_nonfriend_support"},
 		{"策略", "investment_enabled investments_count stop_when_investment_full investment_with_more_score start_with_elite_two only_start_with_elite_two refresh_trader_with_dice first_floor_foldartal start_foldartal_list collectible_mode_start_list use_foldartal check_collapsal_paradigms double_check_collapsal_paradigms expected_collapsal_paradigms monthly_squad_auto_iterate monthly_squad_check_comms deep_exploration_auto_iterate collectible_mode_shopping blackflow_strategy blackflow_cultivation_target blackflow_start_animals blackflow_start_rewards blackflow_start_utopia blackflow_start_reward_priority find_playTime_target"},
 		{"准备局", "blackflow_prep_flight collectible_mode_squad collectible_mode_roles collectible_mode_core_char_list"},

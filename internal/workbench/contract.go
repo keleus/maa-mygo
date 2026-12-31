@@ -39,6 +39,13 @@ type Kind struct {
 	Defaults              map[string]any
 }
 
+// APKUpdate captures one verified selection without keeping a temporary file
+// or holding the execution slot while the confirmation dialog is open.
+type APKUpdate struct {
+	Summary string
+	Apply   func(context.Context, func(string)) error
+}
+
 // Actions are supplied by the application. Save commits an edited snapshot
 // atomically and returns a fresh copy. Verify is blocking: run it off the UI
 // thread with an independent snapshot and a cancelable context. Empty taskID
@@ -48,16 +55,18 @@ type Actions struct {
 	Verify    func(ctx context.Context, draft Snapshot, taskID string, log func(string)) error
 	NewID     func() string
 	Configure func(edit func(*model.Settings) error) (Snapshot, error)
-	Perform   func(ctx context.Context, action, argument string, log func(string)) error
+	CheckAPK   func(context.Context, string, func(string)) (APKUpdate, error)
+	OpenViewer func(profileID string, control bool) error
+	HasAVDIcon func(profileID string) bool
+	Perform    func(ctx context.Context, action, argument string, log func(string)) error
 	Refresh   func() Snapshot
 	Status    func() Status
 	// Changes coalesces updates for the single desktop. Read Status for the latest value.
 	Changes       <-chan struct{}
 	Resume        func()
-	TrimCaches    func()
-	Stop          func()
-	CancelCompile func()
-	Editing       func(bool)
+	TrimCaches func()
+	Stop       func()
+	Editing    func(bool)
 	Results       func() ([]Result, error)
 	Stages        func(client, query string, openOnly bool) []Stage
 	ItemNames     func() map[string]string
@@ -73,11 +82,8 @@ type Stage struct {
 }
 
 type Status struct {
-	Compiling                     bool // Independent of the device queue and its Stop action.
-	CompileMessage, CompileResult string
-	CompileDone, CompileTotal     int        // Actual Ninja progress while building an Alpha.
-	Execution                     *Execution // latest admitted queue, independent of general history
-	Automatic                     bool
+	Execution      *Execution // latest admitted queue, independent of general history
+	Automatic      bool
 	Busy                          bool
 	Title                         string
 	Lines                         []string // immutable snapshot, shared until the next journal change

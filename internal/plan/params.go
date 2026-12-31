@@ -84,6 +84,7 @@ func Params(kind string, params, device map[string]any) map[string]any {
 			delete(p, "support_unit_name")
 		}
 	case "Roguelike":
+		delete(p, "recover_frozen_game")
 		for k := range p {
 			if !RogueFieldActive(params, k) {
 				delete(p, k)
@@ -119,7 +120,7 @@ func RogueFieldActive(p map[string]any, key string) bool {
 		return mode == 30003
 	case "squad", "roles", "core_char", "core_char_list", "use_support", "use_nonfriend_support":
 		return mode != 6 && !flight
-	case "stop_at_final_boss", "stop_at_max_level":
+	case "stop_at_final_boss", "stop_at_max_level", "recover_frozen_game":
 		return mode == 0
 	case "monthly_squad_auto_iterate", "monthly_squad_check_comms":
 		return mode == 6

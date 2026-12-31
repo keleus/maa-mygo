@@ -111,28 +111,11 @@ func TestCoreMLRequiresConfirmationAndSupportsOfficialSwitch(t *testing.T) {
 	b.settings.CoreChannel = "alpha"
 	view := b.snapshot()
 	view.AlphaReady, view.CoreMLActive = true, true
-	view.CoreLabel = "内测版 #42 · 本机 Core ML"
+	view.CoreLabel = "内测版 #42 · Core ML r3"
 	actions := b.actions()
 	actions.Refresh = func() workbench.Snapshot { return view }
 	a, tt := mount(t, view, actions)
 	click(t, tt, "更新中心")
-	a.live.Set(workbench.Status{Compiling: true, CompileMessage: "6/7 · 离线回放中"})
-	tt.Frame()
-	if !tt.HasText("6/7 · 离线回放中") || !tt.HasText("取消编译") || !tt.HasText("运行队列") || tt.HasExactText("停止") {
-		t.Fatal("automatic builds need visible stages and cancellation")
-	}
-	a.live.Set(workbench.Status{Compiling: true, CompileDone: 42, CompileTotal: 280})
-	tt.Frame()
-	if !tt.HasText("编译与链接 · 42 / 280") {
-		t.Fatal("missing live compile progress")
-	}
-	a.live.Set(workbench.Status{Busy: true, CompileResult: "Core ML 后台编译失败 · 回放未通过"})
-	tt.Frame()
-	if !tt.HasText("回放未通过") || tt.HasText("取消编译") || !tt.HasExactText("停止") {
-		t.Fatal("build failure must remain visible during an unrelated task")
-	}
-	a.live.Set(b.status)
-	tt.Frame()
 	click(t, tt, "下载加速包")
 	click(t, tt, "取消")
 	if len(b.requests) != 0 {
@@ -146,15 +129,6 @@ func TestCoreMLRequiresConfirmationAndSupportsOfficialSwitch(t *testing.T) {
 	if !b.settings.AutoPrebuilt || b.settings.AutoCoreML {
 		t.Fatal("prebuilt download selected the wrong automation")
 	}
-	click(t, tt, "在本机编译")
-	click(t, tt, "取消")
-	if len(b.requests) != 0 {
-		t.Fatal("unexpected build before confirmation")
-	}
-	click(t, tt, "在本机编译")
-	click(t, tt, "开始编译")
-	waitForCheck(t, a, tt)
-	b.expect(t, "build-coreml ")
 	click(t, tt, "切回官方核心")
 	waitForCheck(t, a, tt)
 	b.expect(t, "use-official-core ")
@@ -165,38 +139,28 @@ func TestCoreMLControlsAcrossLayouts(t *testing.T) {
 	b.settings.CoreChannel = "alpha"
 	view := b.snapshot()
 	view.AlphaReady, view.CoreMLActive = true, true
-	view.CoreLabel = "内测版 #19806 · v6.24.0-beta.1-4-g1b4a608889 · 本机 Core ML"
+	view.CoreLabel = "内测版 #19806 · v6.24.0-beta.1-4-g1b4a608889 · Core ML r3"
 	actions := b.actions()
-	stops, cancels := 0, 0
+	stops := 0
 	actions.Stop = func() { stops++ }
-	actions.CancelCompile = func() { cancels++ }
 	a, tt := mount(t, view, actions)
 	click(t, tt, "更新中心")
 	tt.SetTitleBar(ui.TitleBar{Left: 80, Height: 66, Bottom: 40})
 	for _, width := range []float32{1060, 900, 360} {
 		tt.Resize(width, 600)
 		checkWidth(t, tt, width)
-		a.live.Set(workbench.Status{Compiling: true, CompileDone: 42, CompileTotal: 280})
-		tt.Frame()
-		checkWidth(t, tt, width)
-		if !tt.HasText("编译与链接 · 42 / 280") || !tt.HasText("取消编译") {
-			t.Errorf("missing automatic build progress or cancellation at %g", width)
+		if !tt.HasText("下载加速包") || !tt.HasText("切回官方核心") {
+			t.Errorf("missing Core ML controls at %g", width)
 		}
-		a.live.Set(b.status)
-		tt.Frame()
 	}
-	click(t, tt, "在本机编译")
+	click(t, tt, "下载加速包")
 	checkWidth(t, tt, 360)
 	click(t, tt, "取消")
-	a.live.Set(workbench.Status{Busy: true, Compiling: true, CompileMessage: "6/7 · 离线回放中"})
+	a.live.Set(workbench.Status{Busy: true})
 	tt.Frame()
-	click(t, tt, "取消编译")
-	if stops != 0 || cancels != 1 || len(b.requests) != 0 {
-		t.Fatal("expected only the running build to be cancelled")
-	}
 	click(t, tt, "停止")
-	if stops != 1 || cancels != 1 {
-		t.Fatal("stopping a task must not cancel the build")
+	if stops != 1 {
+		t.Fatal("expected stop to invoke Stop")
 	}
 }
 
@@ -209,15 +173,15 @@ func TestProductionDeviceAndUpdates(t *testing.T) {
 		t.Fatal(tt.Texts())
 	}
 	click(t, tt, "内测版 Alpha")
-	if !tt.HasText("自动在本机编译") || tt.HasExactText("在本机编译") {
-		t.Fatal("need installed Alpha before compiling")
+	if !tt.HasText("自动下载加速包") || tt.HasExactText("下载加速包") {
+		t.Fatal("need installed Alpha before downloading prebuilt Core ML")
 	}
-	click(t, tt, "自动在本机编译")
+	click(t, tt, "自动下载加速包")
 	click(t, tt, "按所选渠道自动更新 MaaCore")
 	click(t, tt, "安装核心并同步资源")
 	waitForCheck(t, a, tt)
 	b.expect(t, "setup ")
-	if b.settings.CoreChannel != "alpha" || !b.settings.AutoCore || !b.settings.AutoCoreML {
+	if b.settings.CoreChannel != "alpha" || !b.settings.AutoCore || !b.settings.AutoPrebuilt {
 		t.Fatal("setup ignored saved channel or automatic updates")
 	}
 	click(t, tt, "安装并重启")

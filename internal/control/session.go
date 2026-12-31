@@ -133,10 +133,15 @@ func (s *session) read(ctx context.Context, reader *bufio.Reader) (string, error
 }
 
 func (s *session) poll(ctx context.Context) error {
-	if !s.deadline.IsZero() && !time.Now().Before(s.deadline) {
-		return errors.New("已达到此配置的执行时限")
+	if !s.deadline.IsZero() {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, s.deadline)
+		defer cancel()
 	}
 	done, err := s.batch.Poll(ctx, s.core, s.out)
+	if errors.Is(err, context.DeadlineExceeded) && !s.deadline.IsZero() && !time.Now().Before(s.deadline) {
+		return errors.New("已达到此配置的执行时限")
+	}
 	s.done = done
 	return err
 }
@@ -194,8 +199,11 @@ func (s *session) execute(ctx context.Context, cmd command) error {
 		if s.limit > 0 {
 			s.deadline = time.Now().Add(s.limit)
 		}
-		for id := range s.tasks {
+		for id, task := range s.tasks {
 			s.batch.Track(id)
+			if len(s.tasks) == 1 {
+				s.batch.WatchRoguelike(s.core, task, s.device)
+			}
 		}
 		return s.reply(map[string]any{"started": true})
 	case "append":

@@ -15,7 +15,7 @@
 
 **客户端包不含 MaaCore 或游戏资源。** 替换应用不会改写核心。启动后的自动更新读取本地设置。若启用了核心自动更新，选定的 Stable、Beta 或 Alpha 渠道决定更新目标。已安装的 Alpha 不会被额外锁定。资源和客户端各有独立开关。
 
-Apple Silicon 上安装官方 Alpha 后，在「更新中心 → Core ML 加速」选择「下载加速包」。有匹配的非官方 r3 组件时，客户端保留官方核心，首次在 Mac 上编译并验证五个模型后切换，无需安装 Python、Git 或 Xcode，也不拉取源码。可选「自动下载加速包」，暂无匹配版本时继续使用官方核心。需要按当前资源重新构建时，可另选「在本机编译」。详见[使用和回退说明](docs/client-update.md#core-ml-加速包)。
+Apple Silicon 上安装官方 Alpha 后，在「更新中心 → Core ML 加速」选择「下载加速包」。有匹配的非官方 r3 组件时，客户端保留官方核心，首次在 Mac 上编译并验证五个模型后切换，无需安装 Python、Git 或 Xcode，也不拉取源码。可选「自动下载加速包」，暂无匹配版本时继续使用官方核心。详见[使用和回退说明](docs/client-update.md#core-ml-加速包)。
 
 [maa-core-delta](https://github.com/keleus/maa-core-delta) 自动跟进 Alpha，保留历史 Stable 和 Beta 附件。客户端有匹配的直达补丁时会优先使用，无法使用补丁时自动切换到完整包。还原结果必须与官方发布或 CI 附件的大小和 SHA-256 一致。
 

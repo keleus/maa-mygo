@@ -26,6 +26,8 @@ type Core interface {
 type Batch struct {
 	Observe func(maacore.Event) error
 
+	recovery          *recovery
+	exitAttempts      int
 	ids               map[int32]bool
 	reportedFight     map[int32]bool
 	failed, completed bool
@@ -72,6 +74,13 @@ func (b *Batch) belongs(e maacore.Event) bool {
 // a live parameter change or stop between events. Wait for both queue completion
 // and native idle, even if either one arrives first.
 func (b *Batch) Poll(ctx context.Context, c Core, out io.Writer) (bool, error) {
+	if b.recovery != nil {
+		return b.recovery.poll(ctx, b, out)
+	}
+	return b.poll(ctx, c, out)
+}
+
+func (b *Batch) poll(ctx context.Context, c Core, out io.Writer) (bool, error) {
 	wait, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
 	e, err := c.Next(wait)
 	cancel()
@@ -83,6 +92,9 @@ func (b *Batch) Poll(ctx context.Context, c Core, out io.Writer) (bool, error) {
 	}
 	received := err == nil
 	if received && b.belongs(e) {
+		if b.recovery != nil {
+			b.recovery.observe(e)
+		}
 		if b.Observe != nil {
 			if err := b.Observe(e); err != nil {
 				return false, err
@@ -162,6 +174,17 @@ func (b *Batch) process(e maacore.Event, out io.Writer) error {
 			line = "子任务出错 · " + name
 		}
 	case 20001:
+		if chain == "Roguelike" {
+			details, _ := e.Data["details"].(map[string]any)
+			if details["task"] == "RoguelikeBattleExitBegin" {
+				b.exitAttempts++
+				if b.exitAttempts >= 12 {
+					return errors.New("集成战略 · 连续 12 次无法退出战斗，已停止，请检查游戏画面")
+				}
+			} else if details["task"] != nil {
+				b.exitAttempts = 0
+			}
+		}
 		if chain == "Copilot" || chain == "SSSCopilot" || chain == "ParadoxCopilot" {
 			details, _ := e.Data["details"].(map[string]any)
 			switch details["task"] {

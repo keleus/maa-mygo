@@ -26,7 +26,6 @@ func (s *service) execute(ctx context.Context, p model.Profile, mode string, vis
 	if err != nil {
 		return err
 	}
-	inst.Active = s.jobRuntime(inst.Active, log)
 	queue := mode == "Queue" || mode == "Scheduled"
 	if mode == "Scheduled" {
 		p.AfterQueue = schedule.ScheduledActions(p)

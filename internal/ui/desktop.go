@@ -264,9 +264,6 @@ func (a *desktop) trayMenu() *mygo.Menu {
 		state = a.actions.Status()
 	}
 	label := "空闲"
-	if state.Compiling {
-		label = "正在后台编译 Core ML"
-	}
 	if state.Busy || a.job.Peek() != nil {
 		label = state.Title
 		if label == "" {
@@ -284,6 +281,23 @@ func (a *desktop) trayMenu() *mygo.Menu {
 		items = append(items, a.menuItem("停止当前操作", "", a.stop))
 	} else {
 		items = append(items, a.menuItem("运行当前队列", "", func() { a.runQueue("run", "") }))
+	}
+	if a.actions.OpenViewer != nil {
+		if s := a.doc.Peek().base.Settings; s != nil && s.Selected >= 0 && s.Selected < len(s.Profiles) {
+			p := s.Profiles[s.Selected]
+			if name, _ := p.Device["avd_name"].(string); name != "" {
+				id := p.ID
+				items = append(items, &mygo.MenuItem{
+					Label: "查看游戏画面 · " + name,
+					Click: func(*mygo.MenuItem, *mygo.Window) {
+						if err := a.actions.OpenViewer(id, false); err != nil {
+							a.showWindow()
+							a.fail(err)
+						}
+					},
+				})
+			}
+		}
 	}
 	for _, p := range pages {
 		if p.id == executionPage || p.id == historyPage || p.id == timersPage || p.id == updatesPage {
@@ -335,6 +349,7 @@ func (a *desktop) dialogs() {
 			ui.Button(q.confirm).Style(s.TextColor(s.Palette.Danger)).OnClick(func() { a.question.Set(nil); q.apply() })
 		})
 	})
+	ui.DialogFor(a.avdEdit, a.avdDialog)
 	ui.DialogFor(a.profileEdit, a.profileDialog)
 	ui.DialogFor(a.timerEdit, a.timerDialog)
 	ui.DialogFor(a.targetEdit, a.targetDialog)

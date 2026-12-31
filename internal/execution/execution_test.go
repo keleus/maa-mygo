@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/keleus/maa-mygo/internal/coreevents"
 	"github.com/keleus/maa-mygo/internal/daily"
 	"github.com/keleus/maa-mygo/internal/maacore"
 	"github.com/keleus/maa-mygo/internal/model"
@@ -160,7 +161,7 @@ func TestCancellationStopsExactlyOnceAndCannotSucceed(t *testing.T) {
 	task := nativeTask(executionProfile("Award"), model.NewTask("Award"))
 	ctx, cancel := context.WithCancel(t.Context())
 	time.AfterFunc(20*time.Millisecond, cancel)
-	err := runBatch(ctx, core, []model.Task{task}, nil, nil)
+	err := runBatch(ctx, core, []model.Task{task}, coreevents.Batch{}, nil)
 	if !errors.Is(err, context.Canceled) || core.stops != 1 || core.running {
 		t.Fatalf("err=%v stops=%d running=%v", err, core.stops, core.running)
 	}

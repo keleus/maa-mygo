@@ -121,16 +121,11 @@ func TestMaintenanceUsesConfiguredChannelEvenWithAlpha(t *testing.T) {
 	s.editor.saved.Profiles[0].Timers = nil
 	s.editor.saved.AutoCore = true
 	s.editor.saved.AutoResource = true
-	s.editor.saved.AutoCoreML = true
 	s.editor.saved.CoreChannel = "stable"
 	var calls []string
 	s.update = func(ctx context.Context, h, name, channel string, opts update.Options, log func(string)) error {
-		if h != home || channel != "stable" || !opts.AutoCoreML {
+		if h != home || channel != "stable" {
 			t.Error("did not follow current settings")
-		}
-		opts.CompileProgress("编译 MaaCore", 140, 280)
-		if live := s.snapshot(); live.CompileMessage != "编译 MaaCore" || live.CompileDone != 140 || live.CompileTotal != 280 {
-			t.Error("lost build progress")
 		}
 		calls = append(calls, name)
 		return errors.New("offline")
@@ -141,9 +136,6 @@ func TestMaintenanceUsesConfiguredChannelEvenWithAlpha(t *testing.T) {
 	}
 	if len(calls) != 2 || calls[0] != "auto-core" || calls[1] != "auto-resources" {
 		t.Fatal(calls)
-	}
-	if live := s.snapshot(); live.CompileMessage != "" || live.CompileDone != 0 || live.CompileTotal != 0 {
-		t.Fatal("stale build progress after failed update")
 	}
 	s.editor.saved.AutoCore = false
 	s.tick(now.Add(8 * time.Hour))
@@ -158,12 +150,8 @@ func TestPreflightAndPowerRevalidation(t *testing.T) {
 	cfg.AutoCore = true
 	cfg.UpdateLeadMinutes = 5
 	s.maintenance.started("install", now.Add(-10*time.Minute))
-	if s.maintenance.due(cfg, now.Add(-8*time.Minute), true, false) != "" || s.maintenance.due(cfg, now.Add(-3*time.Minute), true, false) != "auto-core" {
+	if s.maintenance.due(cfg, now.Add(-8*time.Minute), true) != "" || s.maintenance.due(cfg, now.Add(-3*time.Minute), true) != "auto-core" {
 		t.Fatal("preflight window")
-	}
-	s.maintenance.started("install", now.Add(-10*time.Minute))
-	if s.maintenance.due(cfg, now.Add(-3*time.Minute), true, true) != "" || s.maintenance.due(cfg, now.Add(time.Minute), true, false) != "auto-core" {
-		t.Fatal("background compilation should defer preflight without losing it")
 	}
 	cfg.Profiles[0].AfterQueue = model.Actions{"sleep"}
 	p := cfg.Profiles[0].Clone()
@@ -265,19 +253,19 @@ func TestStopMaintenanceDuringTimerPreflight(t *testing.T) {
 	start := timer.Add(-6 * time.Minute)
 	stop := timer.Add(-4 * time.Minute)
 	m := s.maintenance
-	if got := m.due(cfg, start, true, false); got != "auto-core" {
+	if got := m.due(cfg, start, true); got != "auto-core" {
 		t.Fatal(got)
 	}
 	m.started("auto-core", start)
 	// A tick during the download discovers the upcoming timer.
-	if got := m.due(cfg, stop, true, false); got != "auto-core" {
+	if got := m.due(cfg, stop, true); got != "auto-core" {
 		t.Fatal("missing preflight", got)
 	}
 	m.stopped("auto-core", stop)
-	if got := m.due(cfg, stop.Add(time.Second), true, false); got != "" {
+	if got := m.due(cfg, stop.Add(time.Second), true); got != "" {
 		t.Fatal("explicit Stop immediately restarted maintenance", got)
 	}
-	if got := m.due(cfg, stop.Add(time.Duration(cfg.UpdateHours)*time.Hour), true, false); got != "auto-core" {
+	if got := m.due(cfg, stop.Add(time.Duration(cfg.UpdateHours)*time.Hour), true); got != "auto-core" {
 		t.Fatal("normal maintenance never resumed", got)
 	}
 }

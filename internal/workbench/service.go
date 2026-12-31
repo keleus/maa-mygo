@@ -10,6 +10,7 @@ import (
 
 	"github.com/keleus/maa-mygo/internal/client"
 	"github.com/keleus/maa-mygo/internal/copilot"
+	"github.com/keleus/maa-mygo/internal/device"
 	"github.com/keleus/maa-mygo/internal/host"
 	"github.com/keleus/maa-mygo/internal/model"
 	"github.com/keleus/maa-mygo/internal/rest"
@@ -30,15 +31,14 @@ type service struct {
 	wg      sync.WaitGroup
 	journal history
 	catalog indexes
+	viewers *viewerManager
 	// I/O and user callbacks run without mu. Scheduler ticks run on one goroutine.
-	mu                  sync.Mutex
-	active              *operation
-	build               *operation
-	initialCompileTried bool
-	prebuiltTarget      string
-	waiting             []model.Profile
-	revisits            []*rest.Revisit
-	closing, editing    bool
+	mu               sync.Mutex
+	active           *operation
+	prebuiltTarget   string
+	waiting          []model.Profile
+	revisits         []*rest.Revisit
+	closing, editing bool
 	foreground          int
 	status              Status
 	maintenance         maintenance
@@ -55,7 +55,6 @@ type operation struct {
 	started                       time.Time
 	name                          string
 	automatic, preempted, stopped bool
-	official                      bool // Pin the universal runtime at job admission during compilation.
 	ctx                           context.Context
 	cancel                        context.CancelFunc
 	done                          chan struct{}
@@ -64,12 +63,12 @@ type operation struct {
 func newService(home string, file *store.SettingsFile, settings *model.Settings, runner worker.Runner) *service {
 	ctx, cancel := context.WithCancel(context.Background())
 	c := &controller{home: home, file: file, saved: settings.Clone()}
-	s := &service{editor: c, runner: runner, ctx: ctx, cancel: cancel, wake: make(chan struct{}, 1), maintenance: make(maintenance), update: update.RunWithOptions, performHost: host.Perform}
+	s := &service{editor: c, runner: runner, ctx: ctx, cancel: cancel, wake: make(chan struct{}, 1), maintenance: make(maintenance), viewers: newViewerManager(), update: update.RunWithOptions, performHost: host.Perform}
 	c.verify = func(ctx context.Context, rt store.Runtime, p model.Profile, log func(string)) error {
 		if err := copilot.Prepare(ctx, home, p, log); err != nil {
 			return err
 		}
-		return runner.Verify(ctx, s.jobRuntime(rt, log), p, log)
+		return runner.Verify(ctx, rt, p, log)
 	}
 	s.changes = make(chan struct{}, 1)
 	s.journal.notify = s.notify
@@ -102,8 +101,10 @@ func Start(home string, file *store.SettingsFile, settings *model.Settings, runn
 		return s.manual(ctx, "verify", log, func(ctx context.Context, log func(string)) error { return s.editor.check(ctx, draft, id, log) })
 	}
 	a.Perform = s.perform
+	a.CheckAPK = s.checkAPK
+	a.OpenViewer = s.openViewer
+	a.HasAVDIcon = func(profileID string) bool { return device.HasProfileIcon(s.editor.home, profileID) }
 	a.Stop = s.stop
-	a.CancelCompile = s.cancelCompile
 	a.Status = s.snapshot
 	a.Changes = s.changes
 	a.Resume = s.signal
@@ -155,7 +156,19 @@ func (s *service) close() {
 	}
 	s.mu.Unlock()
 	s.wg.Wait()
+	s.viewers.closeAll()
 	s.prepared.Close()
+}
+
+func (s *service) openViewer(profileID string, control bool) error {
+	cfg := s.editor.settings()
+	p := cfg.Profiles[cfg.Selected]
+	if profileID != "" {
+		if idx := slices.IndexFunc(cfg.Profiles, func(item model.Profile) bool { return item.ID == profileID }); idx >= 0 {
+			p = cfg.Profiles[idx]
+		}
+	}
+	return s.viewers.open(s.editor.home, s.runner.Binary, p, control)
 }
 
 func (s *service) stop() {
@@ -172,7 +185,7 @@ func (s *service) snapshot() Status {
 	status := s.status
 	status.Busy = s.active != nil || len(s.waiting) > 0
 	status.Automatic = s.active != nil && s.active.automatic
-	status.CanAutoInstall = status.CanAutoInstall && !status.Busy && s.build == nil && !s.editing && !s.status.Restart
+	status.CanAutoInstall = status.CanAutoInstall && !status.Busy && !s.editing && !s.status.Restart
 	s.mu.Unlock()
 	status.Lines, status.Execution = s.journal.snapshot()
 	return status
@@ -180,9 +193,12 @@ func (s *service) snapshot() Status {
 
 var labels = map[string]string{
 	"run": "执行任务队列", "run-one": "单项运行", "run-from": "从此项运行", "scheduled": "定时运行", "rest": "智能休息",
+	"setup-avd": "安装并配置 AVD", "install-apk": "安装游戏 APK",
+	"check-apk": "检查游戏 APK", "update-apk": "更新游戏 APK", "apk-settings": "打开游戏内更新设置",
+	"avd-icon-extract": "从已安装游戏提取图标", "avd-icon-file": "设置 AVD 窗口图标", "avd-icon-clear": "恢复默认图标",
 	"connect": "测试连接", "detect-adb": "检测 ADB", "launch-game": "启动游戏", "verify": "离线验证",
 	"check": "检查核心版本", "setup": "安装核心并同步资源", "install": "安装核心", "resources": "同步资源", "rollback": "回退运行库",
-	"install-coreml": "安装 Core ML 加速包", "build-coreml": "本机编译 Core ML", "use-official-core": "切回官方核心",
+	"install-coreml": "安装 Core ML 加速包", "use-official-core": "切回官方核心",
 	"check-client": "检查客户端更新", "download-client": "下载客户端", "install-client": "安装客户端",
 	"auto-core": "自动更新核心", "auto-resources": "自动同步资源", "auto-client": "自动检查客户端",
 	"import": "导入配置", "export": "导出配置", "daily": "作战日报", "import-daily": "导入日报", "import-roster": "导入名册",
@@ -195,7 +211,7 @@ var labels = map[string]string{
 // finish even on cancellation or an unsuccessful native process exit.
 func (s *service) beginLocked(parent context.Context, name string, automatic bool) *operation {
 	ctx, cancel := context.WithCancel(parent)
-	op := &operation{started: time.Now(), name: name, automatic: automatic, official: s.build != nil, ctx: ctx, cancel: cancel, done: make(chan struct{})}
+	op := &operation{started: time.Now(), name: name, automatic: automatic, ctx: ctx, cancel: cancel, done: make(chan struct{})}
 	s.active = op
 	s.status.Title = labels[name]
 	s.notify()
@@ -238,9 +254,6 @@ func (s *service) finish(op *operation, err error) {
 		s.maintenance.deferAction(op.name)
 	}
 	s.status.Title = title
-	if s.build == nil {
-		s.clearCompileLocked()
-	}
 	s.active = nil
 	s.status.Completed++
 	s.notify()
@@ -263,12 +276,6 @@ func (s *service) acquire(ctx context.Context, name string) (*operation, error) 
 		}
 		if err := ctx.Err(); err != nil {
 			return nil, err
-		}
-		if s.build != nil {
-			switch name {
-			case "check", "setup", "install", "resources", "rollback", "install-coreml", "use-official-core", "install-client":
-				return nil, errors.New("请等待后台编译完成，或在更新中心取消编译")
-			}
 		}
 		if len(s.waiting) != 0 {
 			return nil, errors.New("定时任务正在排队，请稍后重试")
@@ -315,26 +322,12 @@ func (s *service) manual(ctx context.Context, name string, report func(string), 
 }
 
 func (s *service) updateRuntime(ctx context.Context, name string, cfg *model.Settings, log func(string)) error {
-	options := update.Options{AutoCoreML: cfg.AutoCoreML, CompileProgress: s.compileProgress, QueueCoreML: func() {
-		if err := s.startCompile(true); err != nil {
-			log("未启动后台编译 · " + err.Error())
-		}
-	}}
-	return s.update(ctx, s.editor.home, name, cfg.CoreChannel, options, log)
+	return s.update(ctx, s.editor.home, name, cfg.CoreChannel, update.Options{}, log)
 }
 
 func (s *service) perform(ctx context.Context, name, arg string, log func(string)) error {
 	if _, ok := labels[name]; !ok {
 		return fmt.Errorf("不支持的操作 %q", name)
-	}
-	if name == "build-coreml" {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if store.TestMode() {
-			return errors.New("测试模式禁止联网编译核心")
-		}
-		return s.startCompile(false)
 	}
 	return s.manual(ctx, name, log, func(ctx context.Context, log func(string)) error {
 		cfg := s.editor.settings()

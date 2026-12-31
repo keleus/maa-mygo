@@ -124,11 +124,10 @@ func taskSummary(task model.Task) string {
 	return title
 }
 
-func runBatch(ctx context.Context, c controller, tasks []model.Task, observe observer, log func(string)) (err error) {
+func runBatch(ctx context.Context, c controller, tasks []model.Task, batch coreevents.Batch, log func(string)) (err error) {
 	if len(tasks) == 0 {
 		return worker.ErrSkipped
 	}
-	batch := coreevents.Batch{Observe: observe}
 	for _, task := range tasks {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -276,7 +275,16 @@ func (q *queueRun) observe(extra observer) observer {
 }
 
 func (q *queueRun) batch(tasks []model.Task, sourceKind string, extra observer) error {
-	if err := runBatch(q.ctx, q.core, tasks, q.observe(extra), q.log); err != nil {
+	batch := coreevents.Batch{Observe: q.observe(extra)}
+	if len(tasks) == 1 && tasks[0].Kind == "Roguelike" {
+		for _, source := range q.profile.Tasks {
+			if source.ID == tasks[0].ID {
+				batch.WatchRoguelike(q.core, source, q.profile.Device)
+				break
+			}
+		}
+	}
+	if err := runBatch(q.ctx, q.core, tasks, batch, q.log); err != nil {
 		return err
 	}
 	q.batches++
@@ -486,7 +494,7 @@ type restDevice struct{ q *queueRun }
 func (d restDevice) Step(entries []string) error {
 	task := model.NewTask("Custom")
 	task.Params = map[string]any{"task_names": slices.Clone(entries)}
-	return runBatch(d.q.ctx, d.q.core, []model.Task{nativeTask(d.q.profile, task)}, d.q.observe(nil), d.q.log)
+	return runBatch(d.q.ctx, d.q.core, []model.Task{nativeTask(d.q.profile, task)}, coreevents.Batch{Observe: d.q.observe(nil)}, d.q.log)
 }
 
 func (d restDevice) EvalOCR(ctx context.Context, png []byte) ([]maacore.OCRText, error) {

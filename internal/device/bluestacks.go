@@ -12,7 +12,10 @@ import (
 	"github.com/keleus/maa-mygo/internal/model"
 )
 
-const focusQuery = "dumpsys window | grep -E 'mCurrentFocus=|mFocusedApp='"
+const (
+	focusQuery       = "dumpsys window displays | grep -E 'Display: mDisplayId=|mCurrentFocus=|mFocusedApp='"
+	legacyFocusQuery = "dumpsys window | grep -E 'mCurrentFocus=|mFocusedApp='"
+)
 
 func validPackageName(name string) bool {
 	if !strings.Contains(name, ".") {
@@ -74,22 +77,98 @@ func parseLauncher(output, pkg string) string {
 	return ""
 }
 
-func isFocused(output, pkg string) bool {
-	found := false
+type displayFocus struct {
+	focus   string
+	app     string
+	focusOK bool
+	appOK   bool
+}
+
+func looksLikeDisplayHeader(line string) bool {
+	return strings.HasPrefix(line, "Display:") && strings.Contains(line, "mDisplayId=")
+}
+
+func parseDisplayID(line string) (string, bool) {
+	rest, ok := strings.CutPrefix(line, "Display: mDisplayId=")
+	if !ok || rest == "" || rest[0] < '0' || rest[0] > '9' {
+		return "", false
+	}
+	end := 0
+	for end < len(rest) && rest[end] >= '0' && rest[end] <= '9' {
+		end++
+	}
+	if end < len(rest) && rest[end] != ' ' && rest[end] != '\t' {
+		return "", false
+	}
+	return rest[:end], true
+}
+
+// parseDisplayFocus extracts mCurrentFocus and mFocusedApp for display 0 when
+// per-display headers are present (e.g. Android 10+ with scrcpy or virtual
+// displays), or the sole focus section when no display headers appear.
+func parseDisplayFocus(output string) displayFocus {
+	seenDisplay := false
+	seenDisplay0 := false
+	inTarget := true
+	focusCount := 0
+	appCount := 0
+	var focus, app string
 	for line := range strings.SplitSeq(output, "\n") {
 		trimmed := strings.TrimSpace(line)
-		if !strings.HasPrefix(trimmed, "mCurrentFocus=") {
+		if looksLikeDisplayHeader(trimmed) {
+			id, ok := parseDisplayID(trimmed)
+			if !ok {
+				return displayFocus{}
+			}
+			if !seenDisplay && (focusCount > 0 || appCount > 0) {
+				return displayFocus{}
+			}
+			seenDisplay = true
+			if id == "0" {
+				if seenDisplay0 {
+					return displayFocus{}
+				}
+				seenDisplay0 = true
+				inTarget = true
+			} else {
+				inTarget = false
+			}
 			continue
 		}
-		if found {
-			return false
+		if !inTarget {
+			continue
 		}
-		if !strings.HasPrefix(trimmed, "mCurrentFocus=Window{") || !hasComponent(trimmed, pkg) {
-			return false
+		if strings.HasPrefix(trimmed, "mCurrentFocus=") {
+			focusCount++
+			if focusCount > 1 {
+				return displayFocus{}
+			}
+			focus = trimmed
+		} else if strings.HasPrefix(trimmed, "mFocusedApp=") {
+			appCount++
+			if appCount == 1 {
+				app = trimmed
+			}
 		}
-		found = true
 	}
-	return found
+	if (seenDisplay && !seenDisplay0) || focusCount != 1 {
+		return displayFocus{}
+	}
+	return displayFocus{
+		focus:   focus,
+		app:     app,
+		focusOK: true,
+		appOK:   appCount == 1,
+	}
+}
+
+func isFocusedWindow(line, pkg string) bool {
+	return strings.HasPrefix(line, "mCurrentFocus=Window{") && hasComponent(line, pkg)
+}
+
+func isFocused(output, pkg string) bool {
+	d := parseDisplayFocus(output)
+	return d.focusOK && isFocusedWindow(d.focus, pkg)
 }
 
 func hasComponent(line, pkg string) bool {
@@ -288,6 +367,14 @@ func (p *androidPlayer) gameOpen(ctx context.Context, pkg string) (bool, error) 
 	focus, err := p.shell(ctx, focusQuery)
 	if err != nil {
 		return false, err
+	}
+	if focus.Success && !strings.Contains(focus.Text, "mCurrentFocus=") && strings.Contains(focus.Text, "Display: mDisplayId=") {
+		// Android 9 prints per-display headers under `displays` while keeping
+		// global mCurrentFocus in the main window dump.
+		focus, err = p.shell(ctx, legacyFocusQuery)
+		if err != nil {
+			return false, err
+		}
 	}
 	return focus.Success && isFocused(focus.Text, pkg), nil
 }

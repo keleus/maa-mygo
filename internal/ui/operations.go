@@ -12,11 +12,14 @@ import (
 )
 
 var actionNames = map[string]string{
-	"install-coreml": "安装 Core ML 加速包", "build-coreml": "本机编译 Core ML", "use-official-core": "切回官方核心",
+	"install-coreml": "安装 Core ML 加速包", "use-official-core": "切回官方核心",
 	"copilot-add": "载入作业", "copilot-run": "自动战斗", "copilot-verify": "验证作业",
 	"copilot-fetch": "补齐作业", "copilot-queue": "加入任务队列", "recognize": "单次识别",
 	"import-roster": "导入干员名册", "video": "识别录像", "import-daily": "导入日报", "clear-history": "清空运行记录",
 	"run": "运行队列", "run-one": "运行单项", "run-from": "从此项运行",
+	"setup-avd": "安装并配置 AVD", "install-apk": "安装游戏 APK",
+	"check-apk": "检查游戏 APK", "update-apk": "更新游戏 APK", "apk-settings": "打开游戏内更新设置",
+	"avd-icon-extract": "从已安装游戏提取图标", "avd-icon-file": "设置 AVD 窗口图标", "avd-icon-clear": "恢复默认图标",
 	"connect": "测试连接", "detect-adb": "检测 ADB", "launch-game": "启动游戏",
 	"check": "检查核心与资源更新", "setup": "安装核心并同步资源", "install": "安装核心",
 	"resources": "同步资源", "rollback": "回退核心", "check-client": "检查客户端更新",
@@ -74,9 +77,6 @@ func (a *desktop) perform(action, argument string) {
 	perform := a.actions.Perform
 	name := actionNames[action]
 	success := name + "完成"
-	if action == "build-coreml" {
-		success = "" // The independent compiler publishes its own progress and result.
-	}
 	a.start(action, "正在"+name+"…", success, func(ctx context.Context, log func(string)) error {
 		return perform(ctx, action, argument, log)
 	})
@@ -85,6 +85,10 @@ func (a *desktop) perform(action, argument string) {
 // One operation owns its context and progress callbacks. A queued log message
 // cannot overwrite the result of a later operation or survive window disposal.
 func (a *desktop) start(action, starting, success string, run func(context.Context, func(string)) error) {
+	a.startThen(action, starting, success, run, nil)
+}
+
+func (a *desktop) startThen(action, starting, success string, run func(context.Context, func(string)) error, done func()) {
 	ctx, cancel := context.WithCancel(context.Background())
 	// A manual version check is read-only. Wait off the UI thread for it
 	// to release the service slot before starting a replacement operation.
@@ -151,6 +155,9 @@ func (a *desktop) start(action, starting, success string, run func(context.Conte
 					a.page.Set(queuePage)
 				}
 				a.status.Set(message{text: success})
+				if done != nil && !a.closeAfterStop && !a.quitting {
+					done()
+				}
 			}
 			a.afterStatus()
 		})

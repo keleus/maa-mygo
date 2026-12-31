@@ -28,7 +28,6 @@ const (
 	actionResources     = "resources"
 	actionRollback      = "rollback"
 	actionInstallCoreML = "install-coreml"
-	actionBuildCoreML   = "build-coreml"
 	actionOfficialCore  = "use-official-core"
 	actionAutoCore      = "auto-core"
 	actionAutoResources = "auto-resources"
@@ -37,14 +36,7 @@ const (
 
 var runMu sync.Mutex
 
-type Options struct {
-	AutoCoreML      bool                                  // Explicit user preference. Never inferred from an update channel.
-	CompileProgress func(message string, done, total int) // Only Ninja reports a numerical total.
-	// QueueCoreML hands a committed weight change to the desktop scheduler.
-	// It must not wait for the build: the current update still owns runMu.
-	// Short-lived CLI callers leave this nil and build synchronously.
-	QueueCoreML func()
-}
+type Options struct{}
 
 // Run performs one runtime update operation.  home must be the already chosen
 // MaaMac data directory; Run never reads settings.json and never updates the
@@ -80,14 +72,14 @@ func RunWithOptions(ctx context.Context, home, action, channel string, opts Opti
 	runMu.Lock()
 	defer runMu.Unlock()
 
-	u := updater{ctx: ctx, home: clean, channel: channel, log: log, cfg: configForRun, autoCoreML: opts.AutoCoreML, compileProgress: opts.CompileProgress, queueCoreML: opts.QueueCoreML}
+	u := updater{ctx: ctx, home: clean, channel: channel, log: log, cfg: configForRun}
 	return u.run(action)
 }
 
 func validateAction(action string) error {
 	switch action {
 	case actionCheck, actionSetup, actionInstall, actionResources, actionRollback,
-		actionAutoCore, actionAutoResources, actionAutoAll, actionBuildCoreML, actionInstallCoreML, actionOfficialCore:
+		actionAutoCore, actionAutoResources, actionAutoAll, actionInstallCoreML, actionOfficialCore:
 		return nil
 	default:
 		return fmt.Errorf("不支持的运行库更新操作 %q", action)
@@ -119,14 +111,11 @@ func validateHome(home string) (string, error) {
 }
 
 type updater struct {
-	ctx             context.Context
-	home            string
-	channel         string
-	log             func(string)
-	cfg             runtimeConfig
-	autoCoreML      bool
-	queueCoreML     func()
-	compileProgress func(string, int, int)
+	ctx     context.Context
+	home    string
+	channel string
+	log     func(string)
+	cfg     runtimeConfig
 }
 
 func (u *updater) run(action string) error {
@@ -144,10 +133,6 @@ func (u *updater) run(action string) error {
 	switch action {
 	case actionInstallCoreML:
 		if err := u.installCoreML(&next, &tx); err != nil {
-			return err
-		}
-	case actionBuildCoreML:
-		if err := u.buildCoreML(&next, &tx); err != nil {
 			return err
 		}
 	case actionOfficialCore:
@@ -198,10 +183,6 @@ func (u *updater) run(action string) error {
 	if err := contextError(u.ctx); err != nil {
 		return err
 	}
-	// The desktop checks for a first build after pending maintenance, even
-	// when offline. A short-lived CLI invocation has no scheduler.
-	auto := u.autoCoreML && next.CIRun != nil && action != actionRollback && action != actionBuildCoreML && action != actionInstallCoreML && action != actionOfficialCore
-	first := auto && u.queueCoreML == nil && !state.HasBuiltCoreML()
 	if runtimeEqual(next, state.Active) {
 		// A same-version repair changes directory contents without changing the
 		// pointer.  It must still pass the exact probe, and a failure must swap
@@ -217,9 +198,6 @@ func (u *updater) run(action string) error {
 		}
 		u.log("运行库已是最新")
 		tx.commit()
-		if first {
-			return u.optimizeChangedWeights(store.Runtime{}, next)
-		}
 		return nil
 	}
 	u.log("正在验证核心和资源兼容性…")
@@ -229,14 +207,6 @@ func (u *updater) run(action string) error {
 	tx.commit()
 	u.cleanup(next, state.Active)
 	u.log(fmt.Sprintf("已就绪 · %s / %s", runtimeLabel(next), runtimeResourceVersion(next)))
-	if first {
-		return u.optimizeChangedWeights(store.Runtime{}, next)
-	}
-	if auto {
-		// Start a separate transaction. A bad model or cancelled build must never
-		// roll back the just-verified official update.
-		return u.optimizeChangedWeights(state.Active, next)
-	}
 	return nil
 }
 

@@ -88,13 +88,12 @@ func newSettingsDraft(s *model.Settings) *settingsDraft {
 	f.boolean("auto_resource", s.AutoResource, func(s *model.Settings, v bool) { s.AutoResource = v })
 	f.boolean("auto_core", s.AutoCore, func(s *model.Settings, v bool) { s.AutoCore = v })
 	mode := "off"
-	if s.AutoCoreML {
-		mode = "local"
-	} else if s.AutoPrebuilt {
+	if s.AutoPrebuilt {
 		mode = "prebuilt"
 	}
 	f.string("coreml_mode", mode, func(s *model.Settings, v string) {
-		s.AutoCoreML, s.AutoPrebuilt = v == "local", v == "prebuilt"
+		s.AutoCoreML = false
+		s.AutoPrebuilt = v == "prebuilt"
 	})
 	f.boolean("auto_client", s.AutoClient, func(s *model.Settings, v bool) { s.AutoClient = v })
 	f.boolean("auto_install_client", s.AutoInstallClient, func(s *model.Settings, v bool) { s.AutoInstallClient = v })

@@ -47,7 +47,7 @@ func (m maintenance) started(name string, now time.Time) {
 	}
 }
 
-func (m maintenance) due(cfg *model.Settings, now time.Time, ready, compiling bool) string {
+func (m maintenance) due(cfg *model.Settings, now time.Time, ready bool) string {
 	if cfg.Onboarding != "complete" {
 		return ""
 	}
@@ -67,10 +67,7 @@ func (m maintenance) due(cfg *model.Settings, now time.Time, ready, compiling bo
 		if last.IsZero() || last.After(now) || now.Sub(last) >= time.Duration(cfg.UpdateHours)*time.Hour ||
 			(ok && now.Before(next) && !now.Before(lead) && last.Before(lead)) {
 			m[check.name] = time.Time{} // pending in this maintenance cycle
-			// Keep preflight checks due even when a build spans the timer.
-			// Runtime writers share its lock. Wait for the compiler's wake-up
-			// without occupying the device queue or blocking client checks.
-			if first == "" && (!compiling || check.name == "auto-client") {
+			if first == "" {
 				first = check.name
 			}
 		}
@@ -194,9 +191,8 @@ func (s *service) tick(now time.Time) (deadline time.Time) {
 		earlier(now.Add(5 * time.Second))
 	}
 	var layers []string
-	var firstBuild bool
 	var prebuiltTarget string
-	if cfg.Onboarding == "complete" && (cfg.AutoCore || cfg.AutoResource || cfg.AutoCoreML || cfg.AutoPrebuilt) ||
+	if cfg.Onboarding == "complete" && (cfg.AutoCore || cfg.AutoResource || cfg.AutoPrebuilt) ||
 		slices.ContainsFunc(jobs, func(p model.Profile) bool { return p.ScheduledStart == "interrupt" }) {
 		if state, err := store.ReadInstallation(s.editor.home); err == nil {
 			layers, err = state.Active.Layers(s.editor.home)
@@ -204,9 +200,6 @@ func (s *service) tick(now time.Time) (deadline time.Time) {
 				(state.Active.Core == state.Active.OfficialCore() || strings.HasSuffix(state.Active.Core, store.LegacyCoreMLSuffix)) && (!cfg.AutoCore || cfg.CoreChannel == "alpha") {
 				prebuiltTarget = state.Active.Core
 			}
-			firstBuild = err == nil && cfg.Onboarding == "complete" && cfg.AutoCoreML &&
-				state.Active.CIRun != nil && !state.HasBuiltCoreML() &&
-				(!cfg.AutoCore || cfg.CoreChannel == "alpha")
 		}
 	}
 	s.enqueue(jobs, layers, now)
@@ -217,9 +210,6 @@ func (s *service) tick(now time.Time) (deadline time.Time) {
 	if s.closing || s.status.Restart || completed != s.status.Completed {
 		return
 	}
-	if !cfg.AutoCoreML {
-		s.initialCompileTried = false
-	}
 	prevNext, prevAuto := s.status.Next, s.status.CanAutoInstall
 	defer func() {
 		if prevNext != s.status.Next || prevAuto != s.status.CanAutoInstall {
@@ -227,14 +217,14 @@ func (s *service) tick(now time.Time) (deadline time.Time) {
 		}
 	}()
 	s.status.Next = nextLabel(cfg, now)
-	due := s.maintenance.due(cfg, now, len(layers) > 0, s.build != nil)
+	due := s.maintenance.due(cfg, now, len(layers) > 0)
 	// A package can be published later than its official Alpha. Retry at
 	// the configured interval, or immediately when a different Alpha arrives.
 	if prebuiltTarget != s.prebuiltTarget {
 		s.prebuiltTarget = prebuiltTarget
 		delete(s.maintenance, "install-coreml")
 	}
-	if prebuiltTarget != "" && s.build == nil {
+	if prebuiltTarget != "" {
 		last := s.maintenance["install-coreml"]
 		retryAt := last.Add(time.Duration(cfg.UpdateHours) * time.Hour)
 		if due == "" && (last.After(now) || !now.Before(retryAt)) {
@@ -255,7 +245,7 @@ func (s *service) tick(now time.Time) (deadline time.Time) {
 		}
 	}
 	auto := cfg.Onboarding == "complete" && cfg.AutoClient && cfg.AutoInstallClient && !s.autoBlocked
-	s.status.CanAutoInstall = auto && s.build == nil && s.prepared != nil && len(s.revisits) == 0 && !imminent(cfg, now)
+	s.status.CanAutoInstall = auto && s.prepared != nil && len(s.revisits) == 0 && !imminent(cfg, now)
 	if s.active != nil || s.foreground > 0 {
 		return
 	}
@@ -280,13 +270,6 @@ func (s *service) tick(now time.Time) (deadline time.Time) {
 			return
 		}
 		name = "rest"
-	case firstBuild && !s.initialCompileTried && s.build == nil &&
-		(name == "" || name == "auto-client"):
-		// Wait for pending runtime updates, but never require them to succeed.
-		_ = s.startCompileLocked(true)
-		if name == "" {
-			return
-		}
 	case name == "" && auto && s.prepared == nil && s.release.Downloadable() && !s.editing:
 		name = "download-client"
 	case name == "":

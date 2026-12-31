@@ -9,7 +9,7 @@ import (
 )
 
 const (
-	chromeQuery   = `dumpsys window | grep -oE 'mCurrentFocus=.*|mFocusedApp=.*|Embedded\{Caption of Task=[0-9]+\}, frame=\[Rect\([^)]*\)\]|Additional view container of Task=[0-9]+, frame=\[Rect\([^)]*\)\]' | sort -u`
+	chromeQuery   = `dumpsys window | grep -oE 'Display: mDisplayId=[^[:space:]]*|mCurrentFocus=.*|mFocusedApp=.*|Embedded\{Caption of Task=[0-9]+\}, frame=\[Rect\([^)]*\)\]|Additional view container of Task=[0-9]+, frame=\[Rect\([^)]*\)\]'`
 	fullscreenRow = `uiautomator dump --windows /dev/stdout | tr '>' '\n' | grep -F 'resource-id="com.android.systemui:id/window_state_fullscreen_row"'`
 )
 
@@ -106,49 +106,51 @@ func equalRectPtr(a, b *rect) bool {
 }
 
 func parseWindow(text, pkg string) (bsWindow, bool) {
-	var focus string
-	var app string
-	appCount := 0
-	var record string
-
 	lines := strings.Split(text, "\n")
 	for i, raw := range lines {
 		lines[i] = strings.TrimSuffix(raw, "\r")
 	}
 
-	for _, line := range lines {
-		if focus == "" && strings.HasPrefix(line, "mCurrentFocus=Window{") {
-			focus = line
-		}
-		if strings.HasPrefix(line, "mFocusedApp=") {
-			appCount++
-			if appCount == 1 {
-				app = line
-			}
-		}
-		if record == "" {
-			trimmed := strings.TrimSpace(line)
-			if strings.HasPrefix(trimmed, "* Task{") {
-				record = trimmed
-			}
-		}
-	}
-	if focus == "" || appCount != 1 || record == "" {
+	d := parseDisplayFocus(text)
+	if !d.appOK || !isFocusedWindow(d.focus, pkg) || !strings.HasPrefix(d.app, "mFocusedApp=ActivityRecord{") || !hasComponent(d.app, pkg) {
 		return bsWindow{}, false
 	}
-	if !isFocused(text, pkg) || !strings.HasPrefix(app, "mFocusedApp=ActivityRecord{") || !hasComponent(app, pkg) {
-		return bsWindow{}, false
-	}
-	idx := strings.LastIndex(app, " t")
+	idx := strings.LastIndex(d.app, " t")
 	if idx < 0 {
 		return bsWindow{}, false
 	}
-	taskRaw, ok := strings.CutSuffix(app[idx+2:], "}")
+	taskRaw, ok := strings.CutSuffix(d.app[idx+2:], "}")
 	if !ok {
 		return bsWindow{}, false
 	}
 	task, err := parseU32(taskRaw)
 	if err != nil {
+		return bsWindow{}, false
+	}
+
+	taskToken := fmt.Sprintf("#%d", task)
+	var record string
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if !strings.HasPrefix(trimmed, "* Task{") {
+			continue
+		}
+		matched := false
+		for w := range strings.FieldsSeq(trimmed) {
+			if w == taskToken {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			continue
+		}
+		if record != "" && record != trimmed {
+			return bsWindow{}, false
+		}
+		record = trimmed
+	}
+	if record == "" {
 		return bsWindow{}, false
 	}
 
@@ -171,35 +173,37 @@ func parseWindow(text, pkg string) (bsWindow, bool) {
 	}
 	isFull := hasToken("mode=fullscreen")
 	isFree := hasToken("mode=freeform")
-	if !hasToken(fmt.Sprintf("#%d", task)) || !hasToken("visible=true") || !hasToken("type=standard") || !hasAffinity || isFull == isFree {
+	if !hasToken(taskToken) || !hasToken("visible=true") || !hasToken("type=standard") || !hasAffinity || isFull == isFree {
 		return bsWindow{}, false
 	}
 
 	parseBounds := func(kind string) (*rect, bool) {
 		prefix := kind + ", frame=[Rect("
-		var hit string
-		count := 0
+		var hit rect
+		found := false
 		for _, line := range lines {
-			if rest, ok := strings.CutPrefix(line, prefix); ok {
-				count++
-				if count > 1 {
-					return nil, false
-				}
-				hit = rest
+			rest, ok := strings.CutPrefix(strings.TrimSpace(line), prefix)
+			if !ok {
+				continue
 			}
+			inner, ok := strings.CutSuffix(rest, ")]")
+			if !ok {
+				return nil, false
+			}
+			r, ok := parseRect(inner, " - ")
+			if !ok {
+				return nil, false
+			}
+			if found && r != hit {
+				return nil, false
+			}
+			hit = r
+			found = true
 		}
-		if count == 0 {
+		if !found {
 			return nil, true
 		}
-		inner, ok := strings.CutSuffix(hit, ")]")
-		if !ok {
-			return nil, false
-		}
-		r, ok := parseRect(inner, " - ")
-		if !ok {
-			return nil, false
-		}
-		return &r, true
+		return &hit, true
 	}
 
 	caption, ok := parseBounds(fmt.Sprintf("Embedded{Caption of Task=%d}", task))
@@ -213,7 +217,7 @@ func parseWindow(text, pkg string) (bsWindow, bool) {
 
 	return bsWindow{
 		task:       task,
-		focus:      focus,
+		focus:      d.focus,
 		fullscreen: isFull,
 		caption:    caption,
 		menu:       menu,
@@ -277,7 +281,7 @@ func (w bsWindow) ready() bool {
 }
 
 func (p *androidPlayer) window(ctx context.Context, pkg string) (bsWindow, error) {
-	query := fmt.Sprintf(`dumpsys activity activities %s | grep -E '^ *\* Task\{' | head -1; %s`, pkg, chromeQuery)
+	query := fmt.Sprintf(`set -o pipefail; dumpsys activity activities %s | grep -E '^ *\* Task\{' && %s`, pkg, chromeQuery)
 	res, err := p.shell(ctx, query)
 	if err != nil {
 		return bsWindow{}, err

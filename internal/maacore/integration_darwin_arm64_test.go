@@ -152,3 +152,64 @@ func TestIsolatedMaaCore(t *testing.T) {
 	}
 	core.Close()
 }
+
+// The battle watchdog must hear the stopped chain before reusing the handle.
+func TestStopThenRestartChain(t *testing.T) {
+	if os.Getenv("MAA_MAC_CORE_TEST") != "fixture" {
+		t.Skip("requires a private fake ADB")
+	}
+	cfg := isolatedCoreConfig(t, "fixture")
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	core, err := Open(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer core.Close()
+	if err := core.Connect(); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	wait := func(code int32) {
+		t.Helper()
+		for {
+			e, err := core.Next(ctx)
+			if err != nil {
+				t.Fatalf("waiting for %d: %v", code, err)
+			}
+			if e.Code == code {
+				return
+			}
+			if e.Code == 0 || e.Code == 1 || e.Code == 10000 {
+				t.Fatalf("unexpected event: %v", e)
+			}
+		}
+	}
+	if _, err := core.Append("Roguelike", map[string]any{"theme": "JieGarden", "mode": 0, "starts_count": 3}); err != nil {
+		t.Fatal(err)
+	}
+	if err := core.Start(); err != nil {
+		t.Fatal(err)
+	}
+	wait(20001)
+	if err := core.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	wait(10004)
+	for core.Running() {
+		select {
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	if _, err := core.Append("Custom", map[string]any{"task_names": []string{"Stop"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := core.Start(); err != nil {
+		t.Fatal(err)
+	}
+	wait(10002)
+	wait(3)
+}

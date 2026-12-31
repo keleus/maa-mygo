@@ -68,10 +68,6 @@ func serveCoreMLTestRelease(t *testing.T, folder, tag, commit, mode string) {
 		localFile(t, filepath.Join(folder, name), strings.Repeat("X", int(release.Assets[1].Size)))
 	}
 	useFixtureConfig(t, server)
-	configForRun.localBuilder = func(context.Context, string, localBuild) error {
-		t.Fatal("prebuilt install ran local builder")
-		return nil
-	}
 }
 
 func TestInstallPrebuiltCoreML(t *testing.T) {
@@ -153,7 +149,7 @@ func TestInstallPrebuiltCoreML(t *testing.T) {
 			}
 			t.Setenv("PATH", t.TempDir())
 			var logs []string
-			err = RunWithOptions(ctx, home, actionInstallCoreML, "alpha", Options{AutoCoreML: true}, func(s string) {
+			err = RunWithOptions(ctx, home, actionInstallCoreML, "alpha", Options{}, func(s string) {
 				logs = append(logs, s)
 				if mode == "cancel" && strings.Contains(s, "正在下载") {
 					cancel()

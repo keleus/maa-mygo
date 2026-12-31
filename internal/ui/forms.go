@@ -195,10 +195,12 @@ func (a *desktop) device(doc *document, q *queue) {
 		}, func() {
 			a.textOption(f.text["address"], "连接地址或设备序列号", "使用模拟器显示的调试地址，例如 127.0.0.1:5555。")
 			a.pathOption(f.text["adb"], "ADB 可执行文件", "/opt/homebrew/bin/adb")
-			ui.Row().Style(s.Gap(10), s.NoShrink(true)).Children(func() {
+			ui.Row().Style(s.Wrap(true), s.Gap(10), s.NoShrink(true)).Children(func() {
 				a.action("检测 ADB", "detect-adb")
-				ui.Text("检测前会保存设置，可用地址显示在最近输出中。").Style(muted, flex)
+				a.avdButton(f)
+				a.avdViewerButton(f)
 			})
+			ui.Text("检测前会保存设置，可用地址显示在最近输出中。").Style(muted)
 			a.flag(f.flag["lite"], "使用 AdbLite")
 			a.flag(f.flag["gzip"], "兼容模式截图（Gzip）")
 		})
@@ -218,7 +220,7 @@ func (a *desktop) device(doc *document, q *queue) {
 		ui.Show(func() bool { return !play() }, func() {
 			a.flag(f.flag["launch_hidden"], "在后台启动模拟器")
 			ui.Show(func() bool { return f.text["avd_name"].Get() != "" }, func() {
-				ui.Text("后台启动 AVD 时不显示窗口，也不播放声音。").Style(muted)
+				ui.Text("后台启动 AVD 时不显示窗口、不抢焦点也不播放声音；随时可点击「查看游戏」打开独立画面窗口。").Style(muted)
 			}, func() {
 				a.flag(f.flag["bluestacks_fullscreen"], "BlueStacks Desktop 自动全屏")
 			})
@@ -237,7 +239,7 @@ func (a *desktop) device(doc *document, q *queue) {
 
 func (a *desktop) updates(doc *document) {
 	f := doc.settings.global
-	blocked := func() bool { return a.noAction() || a.live.Get().Compiling }
+	blocked := func() bool { return a.noAction() }
 	settingsPanel("核心与资源", nil, func() {
 		if !doc.base.CoreReady {
 			ui.Column().Style(s.NoShrink(true), s.Gap(8), s.Padding(14), s.Radius(10), s.Background(soft)).Children(func() {
@@ -274,28 +276,17 @@ func (a *desktop) updates(doc *document) {
 		a.flag(f.flag["auto_resource"], "自动更新游戏资源与活动关卡")
 		a.flag(f.flag["auto_core"], "按所选渠道自动更新 MaaCore")
 		ui.Show(func() bool {
-			return a.live.Get().Compiling || doc.base.AlphaReady || f.text["channel"].Get() == "alpha"
+			return doc.base.AlphaReady || f.text["channel"].Get() == "alpha"
 		}, func() {
 			ui.Column().Style(s.NoShrink(true), s.Gap(8), s.Padding(12), s.Background(tint), s.Radius(10)).Children(func() {
 				ui.Row().Style(s.NoShrink(true), s.Wrap(true), s.Gap(8)).Children(func() {
 					ui.Text("Core ML 加速").Style(caption, s.TextColor(ink))
 					ui.Spacer()
-					ui.Show(func() bool { return a.live.Get().Compiling }, func() {
-						ui.Button("取消编译").Style(smallButton).Disabled(a.actions.CancelCompile == nil).OnClick(a.actions.CancelCompile)
-					}, func() {
-						if !doc.base.AlphaReady {
-							return
-						}
+					if doc.base.AlphaReady {
 						ui.Button("下载加速包").Style(smallButton).Disabled(blocked).OnClick(func() {
-							a.ask("安装 Core ML 加速包？", "从 keleus/maa-core-delta 下载与当前 Alpha 匹配的非官方 r3 组件。保留官方核心，由 macOS 首次编译并验证五个模型，通过后切换。无需开发工具。若已开启自动本机编译，本次操作会将其关闭。", "下载并安装", func() {
-								if f.text["coreml_mode"].Peek() == "local" {
-									f.text["coreml_mode"].Set("off")
-								}
+							a.ask("安装 Core ML 加速包？", "从 keleus/maa-core-delta 下载与当前 Alpha 匹配的非官方 r3 组件。保留官方核心，由 macOS 首次编译并验证五个模型，通过后切换。无需 Python、Git 或 Xcode。", "下载并安装", func() {
 								a.perform("install-coreml", "")
 							})
-						})
-						ui.Button("在本机编译").Style(smallButton).Disabled(func() bool { return blocked() || a.live.Get().Automatic }).OnClick(func() {
-							a.ask("为当前 Alpha 编译加速版？", "需 Xcode 命令行工具，将下载 Python 和对应源码，离线回放战斗和基建样本。通过后自动切换，官方核心会保留。首次可能需要几分钟，可随时取消。", "开始编译", func() { a.perform("build-coreml", "") })
 						})
 						if doc.base.CoreMLActive {
 							ui.Button("切回官方核心").Style(smallButton).Disabled(blocked).OnClick(func() {
@@ -305,42 +296,15 @@ func (a *desktop) updates(doc *document) {
 								a.perform("use-official-core", "")
 							})
 						}
-					})
-				})
-				a.choices(f.text["coreml_mode"], "自动加速", choice{"off", "关闭"}, choice{"prebuilt", "自动下载加速包"}, choice{"local", "自动在本机编译"})
-				ui.Text(func() string {
-					switch f.text["coreml_mode"].Get() {
-					case "local":
-						return "首次及模型权重变化时编译。需要 Xcode 命令行工具，会下载 Python、源码和依赖。"
-					case "prebuilt":
-						return "官方 Alpha 就绪后，按检查间隔查找 keleus/maa-core-delta 的非官方加速包。暂无匹配包时继续使用官方核心。手动切回官方核心会关闭自动下载。"
-					default:
-						return "下载加速包无需 Python、Git 或 Xcode。本机编译需 Xcode 命令行工具。"
 					}
+				})
+				a.choices(f.text["coreml_mode"], "自动加速", choice{"off", "关闭"}, choice{"prebuilt", "自动下载加速包"})
+				ui.Text(func() string {
+					if f.text["coreml_mode"].Get() == "prebuilt" {
+						return "官方 Alpha 就绪后，按检查间隔查找 keleus/maa-core-delta 的非官方加速包。暂无匹配包时继续使用官方核心。手动切回官方核心会关闭自动下载。"
+					}
+					return "下载加速包无需 Python、Git 或 Xcode。仅支持已安装的 Alpha，验证失败时保留当前核心。"
 				}).Style(muted)
-				ui.Show(func() bool { return a.live.Get().CompileResult != "" }, func() {
-					ui.Text(func() string { return a.live.Get().CompileResult }).Selectable().Style(muted)
-				})
-				ui.Show(func() bool { return a.live.Get().CompileTotal > 0 }, func() {
-					ui.Text(func() string {
-						live := a.live.Get()
-						return fmt.Sprintf("编译与链接 · %d / %d", live.CompileDone, live.CompileTotal)
-					}).Style(caption, s.TextColor(ink))
-					ui.ProgressBar(func() float64 {
-						live := a.live.Get()
-						return float64(live.CompileDone) / float64(max(1, live.CompileTotal))
-					}).Label("MaaCore 编译进度").Style(s.Height(5))
-				}, func() {
-					ui.Text(func() string {
-						if phase := a.live.Get().CompileMessage; phase != "" {
-							return phase
-						}
-						if job := a.job.Get(); job != nil && job.action == "build-coreml" {
-							return a.status.Get().text
-						}
-						return "仅支持已安装的 Alpha。验证失败时保留当前核心。"
-					}).Selectable().Style(muted)
-				})
 			})
 		})
 		a.numberOption(f.text["hours"], "检查间隔", "1 至 168 小时")

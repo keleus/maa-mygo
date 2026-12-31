@@ -288,9 +288,6 @@ func (a *desktop) footer(doc *document, compact bool) {
 				if state.Busy && state.Title != "" {
 					return state.Title
 				}
-				if state.Compiling {
-					return "正在后台编译 Core ML"
-				}
 				if compact && state.Next != "" {
 					return state.Next
 				}

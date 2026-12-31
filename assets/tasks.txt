@@ -86,6 +86,7 @@ signinevent|签到活动|bool
 theme|主题|text|Phantom / Mizuki / Sami / Sarkaz / JieGarden / BlackFlow
 mode|模式|int|0 刷分，1 投资，4 开局，5 坍缩，6 月度，7 深入
 starts_count|开始探索次数|int
+recover_frozen_game|渲染卡死时重启游戏|bool|仅 Android 刷分，可能损失当前战斗，每次任务最多重启一次
 difficulty|难度|int|−1 不切换
 squad|开局分队|text|指挥分队
 roles|职业组|text|取长补短

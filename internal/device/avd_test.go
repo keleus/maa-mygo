@@ -40,8 +40,11 @@ func TestAVDColdBootAndReuse(t *testing.T) {
 	starts, polls, bootChecks, launches := 0, 0, 0, 0
 	e.startAVD = func(prog string, args ...string) (<-chan error, error) {
 		starts++
-		want := []string{"-avd", "Test_CN", "-port", "5564", "-no-boot-anim", "-no-snapshot", "-no-metrics", "-no-window", "-no-audio"}
-		if prog != path || !slices.Equal(args, want) || starts > 1 {
+		wantPrefix := []string{"-avd", "Test_CN", "-port", "5564", "-no-boot-anim", "-no-snapshot", "-no-metrics"}
+		wantSuffix := []string{"-no-window", "-no-audio"}
+		okBase := slices.Equal(args, append(slices.Clone(wantPrefix), wantSuffix...))
+		okGRPC := slices.Equal(args, append(append(slices.Clone(wantPrefix), "-grpc", "8559", "-grpc-use-token"), wantSuffix...))
+		if prog != path || (!okBase && !okGRPC) || starts > 1 {
 			t.Fatalf("unexpected invocation %s %v", prog, args)
 		}
 		return make(chan error), nil
@@ -86,7 +89,7 @@ func TestAVDColdBootAndReuse(t *testing.T) {
 			if launches == 0 {
 				return okReply("")
 			}
-			return okReply("mCurrentFocus=Window{1 u0 " + testGame + "/.Main}")
+			return okReply("  Display: mDisplayId=2\n  mCurrentFocus=null\n  mFocusedApp=null\n  Display: mDisplayId=0 (organized)\n  mCurrentFocus=Window{1 u0 " + testGame + "/.Main}\n")
 		case strings.Contains(cmd, "resolve-activity"):
 			return okReply(testGame + "/.Main")
 		case strings.Contains(cmd, "am start") && strings.HasSuffix(cmd, "-n "+testGame+"/.Main"):
