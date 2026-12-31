@@ -2,7 +2,7 @@
   "name": "MaaMyGO",
   "slug": "maa-mygo",
   "identifier": "local.maamac.desktop",
-  "version": "0.4.12",
+  "version": "0.4.13",
   "license": "AGPL-3.0-only",
   "icon": "assets/mygo/icon.png",
   "resources": ["LICENSE", "assets/mygo/THIRD-PARTY.txt"],
