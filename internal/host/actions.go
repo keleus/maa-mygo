@@ -127,6 +127,9 @@ func Perform(ctx context.Context, action string, d map[string]any) error {
 		if !filepath.IsAbs(adb) {
 			return errors.New("请输入有效的 ADB 路径")
 		}
+		if err := device.CheckAVD(ctx, d); err != nil {
+			return err
+		}
 		out, err := exec.CommandContext(ctx, adb, "-s", address, "emu", "kill").CombinedOutput()
 		if err != nil || strings.Contains(string(out), "KO:") {
 			return fmt.Errorf("模拟器 %s 未接受退出请求", address)

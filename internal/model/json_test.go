@@ -313,3 +313,29 @@ func TestWorkerAndPushIsolation(t *testing.T) {
 		t.Fatal("malformed destination leaked credentials")
 	}
 }
+
+func TestAVDSettings(t *testing.T) {
+	s := readSettings(t, baseJSON)
+	if strings.Contains(writeSettings(t, s), "avd_name") {
+		t.Fatal("changed legacy device output")
+	}
+	d := s.Profiles[0].Device
+	d["address"], d["avd_name"] = "emulator-5564", "Test_CN-1.2"
+	if readSettings(t, writeSettings(t, s)).Profiles[0].Device["avd_name"] != "Test_CN-1.2" {
+		t.Fatal("lost AVD name")
+	}
+	for k, values := range map[string][]string{
+		"avd_name": {"-wipe-data", "../Other", "two words", "foo\n", "x;cmd"},
+		"address":  {"emulator-5565", "emulator-05554", "emulator-5684", "127.0.0.1:5555"},
+		"launch":   {"/Applications/Test.app"},
+		"touch":    {"MacPlayTools"},
+	} {
+		for _, v := range values {
+			bad := s.Clone()
+			bad.Profiles[0].Device[k] = v
+			if _, err := Encode(bad); err == nil {
+				t.Fatalf("accepted %s=%q", k, v)
+			}
+		}
+	}
+}

@@ -276,7 +276,7 @@ func (w bsWindow) ready() bool {
 	return w.fullscreen && w.caption == nil && w.menu == nil
 }
 
-func (p *bsPlayer) window(ctx context.Context, pkg string) (bsWindow, error) {
+func (p *androidPlayer) window(ctx context.Context, pkg string) (bsWindow, error) {
 	query := fmt.Sprintf(`dumpsys activity activities %s | grep -E '^ *\* Task\{' | head -1; %s`, pkg, chromeQuery)
 	res, err := p.shell(ctx, query)
 	if err != nil {
@@ -290,7 +290,7 @@ func (p *bsPlayer) window(ctx context.Context, pkg string) (bsWindow, error) {
 	return bsWindow{}, errors.New("无法确认前台方舟窗口，已停止窗口操作")
 }
 
-func (p *bsPlayer) pressChrome(ctx context.Context, pkg string, expected bsWindow, x, y uint32) error {
+func (p *androidPlayer) pressChrome(ctx context.Context, pkg string, expected bsWindow, x, y uint32) error {
 	current, err := p.window(ctx, pkg)
 	if err != nil {
 		return err
@@ -308,7 +308,7 @@ func (p *bsPlayer) pressChrome(ctx context.Context, pkg string, expected bsWindo
 	return nil
 }
 
-func (p *bsPlayer) fullscreen(ctx context.Context, pkg string) error {
+func (p *androidPlayer) fullscreen(ctx context.Context, pkg string) error {
 	fullCtx, cancel := context.WithTimeout(ctx, p.env.fullscreenTimeout)
 	defer cancel()
 

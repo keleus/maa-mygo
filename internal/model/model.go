@@ -130,7 +130,7 @@ func defaultDevice() map[string]any {
 	return map[string]any{
 		"client": "Official", "touch": "maatouch", "address": "127.0.0.1:5555",
 		"adb": DefaultADB, "capture": "MacSCK", "gpu": false, "pause": false,
-		"lite": false, "gzip": false, "launch": "", "launch_hidden": false,
+		"lite": false, "gzip": false, "launch": "", "avd_name": "", "launch_hidden": false,
 		"bluestacks_fullscreen": false, "wait_seconds": json.Number("10"),
 	}
 }

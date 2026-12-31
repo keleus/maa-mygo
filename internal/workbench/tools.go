@@ -202,7 +202,7 @@ func singleToolProfile(p model.Profile, task model.Task) model.Profile {
 	p.Timers, p.AfterQueue = nil, nil
 	p.Notify, p.BackHome, p.ScheduledPower = false, false, false
 	p.ReminderMinutes = 0
-	p.Device["launch"] = ""
+	p.Device["launch"], p.Device["avd_name"] = "", ""
 	p.Device["launch_hidden"], p.Device["bluestacks_fullscreen"] = false, false
 	return p
 }

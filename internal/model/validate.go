@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -151,6 +152,32 @@ func (t Timer) Validate() error {
 	return nil
 }
 
+// AVDPort accepts canonical Android Emulator console serials only. The
+// adjacent odd port belongs to adbd, not the emulator console.
+func AVDPort(address string) (string, bool) {
+	port, ok := strings.CutPrefix(address, "emulator-")
+	n, err := strconv.Atoi(port)
+	return port, ok && err == nil && strconv.Itoa(n) == port && n >= 5554 && n <= 5682 && n%2 == 0
+}
+
+var avdNamePattern = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$`)
+
+func ValidateAVD(name, address, launch, touch string) error {
+	if name == "" {
+		return nil
+	}
+	if _, ok := AVDPort(address); !ok || touch == "MacPlayTools" {
+		return errors.New("AVD 自动启动需要 emulator-5554 至 emulator-5682 的偶数端口序列号和安卓触控方式")
+	}
+	if launch != "" {
+		return errors.New("自动启动 AVD 时请清空「启动应用」")
+	}
+	if !avdNamePattern.MatchString(name) {
+		return errors.New("请填写有效的 AVD 名称，仅支持英文字母、数字、点、下划线和连字符")
+	}
+	return nil
+}
+
 func validateDevice(d map[string]any) error {
 	defaults := defaultDevice()
 	if len(d) != len(defaults) {
@@ -183,6 +210,9 @@ func validateDevice(d map[string]any) error {
 		return !(c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || strings.ContainsRune("_:.-[]", c))
 	}) >= 0 {
 		return errors.New("请输入有效设备序列号或 IP:端口")
+	}
+	if err := ValidateAVD(d["avd_name"].(string), addr, d["launch"].(string), touch); err != nil {
+		return err
 	}
 	if !integerIn(d["wait_seconds"], 0, 600) {
 		return errors.New("等待时间应为 0 至 600 秒")

@@ -19,6 +19,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/keleus/maa-mygo/internal/model"
 )
 
 const (
@@ -31,10 +33,8 @@ const (
 const declineRaw = "/usr/bin/nc -z -w 1 127.0.0.1 [NcPort]"
 
 func preferAVD(d device) bool {
-	port, ok := strings.CutPrefix(d.address, "emulator-")
-	n, err := strconv.Atoi(port)
-	return ok && err == nil && strconv.Itoa(n) == port && n >= 5554 && n <= 5682 && n%2 == 0 &&
-		!d.play() && d.touch != "MaaFwAdb" && !d.gzip
+	_, ok := model.AVDPort(d.address)
+	return ok && !d.play() && d.touch != "MaaFwAdb" && !d.gzip
 }
 
 // MaaCore blocks on its RawByNc socket, whereas it polls command stdout

@@ -285,3 +285,12 @@ func TestBarkTestProfileIsolatesOneEnabledDevice(t *testing.T) {
 		}
 	}
 }
+
+func TestOneShotToolDoesNotBootAVD(t *testing.T) {
+	p := model.BlankProfile("avd")
+	p.Device["address"], p.Device["avd_name"] = "emulator-5564", "Test_CN"
+	job := singleToolProfile(p, model.NewTask("Depot"))
+	if job.Device["avd_name"] != "" || p.Device["avd_name"] != "Test_CN" {
+		t.Fatal("incorrect tool startup settings")
+	}
+}

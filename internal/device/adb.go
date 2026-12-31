@@ -224,6 +224,9 @@ func (e *env) preConnectADB(ctx context.Context, d deviceConfig) error {
 	if err := e.checkADBFile(d.adb); err != nil {
 		return err
 	}
+	if d.avdName != "" {
+		return e.checkAVD(ctx, d)
+	}
 	if !d.lite && TCPAddress(d.address) {
 		report, err := e.detectADB(ctx, d.adb, d.address)
 		if err != nil {

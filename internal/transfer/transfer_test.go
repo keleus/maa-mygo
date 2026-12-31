@@ -829,3 +829,15 @@ func TestWindowsStagePlanKeepsCurrentStage(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestImportStripsAVDStartup(t *testing.T) {
+	p := model.BlankProfile("external")
+	p.Device["address"], p.Device["avd_name"] = "emulator-5564", "Test_CN"
+	next, _, err := Import(model.Default(), mustMarshal(t, p))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next.Profiles[next.Selected].Device["avd_name"] != "" {
+		t.Fatal("import retained AVD startup")
+	}
+}

@@ -101,30 +101,37 @@ func hasComponent(line, pkg string) bool {
 	return false
 }
 
-type bsPlayer struct {
+type androidPlayer struct {
 	env    *env
 	device *deviceConfig
 	parent context.Context
 	log    func(string)
 }
 
-func (p *bsPlayer) wait(ctx context.Context, reason string) error {
+func (p *androidPlayer) label() string {
+	if p.device.avdName != "" {
+		return "AVD " + p.device.avdName
+	}
+	return "蓝叠"
+}
+
+func (p *androidPlayer) wait(ctx context.Context, reason string) error {
 	if err := p.parent.Err(); err != nil {
 		return fmt.Errorf("已停止: %w", err)
 	}
 	if err := ctx.Err(); err != nil {
-		return fmt.Errorf("等待%s超时，请检查蓝叠实例、调试开关和游戏状态: %w", reason, err)
+		return fmt.Errorf("等待%s超时，请检查%s实例、调试开关和游戏状态: %w", reason, p.label(), err)
 	}
 	if err := p.env.sleep(ctx, p.env.pollInterval); err != nil {
 		if p.parent.Err() != nil {
 			return fmt.Errorf("已停止: %w", p.parent.Err())
 		}
-		return fmt.Errorf("等待%s超时，请检查蓝叠实例、调试开关和游戏状态: %w", reason, err)
+		return fmt.Errorf("等待%s超时，请检查%s实例、调试开关和游戏状态: %w", reason, p.label(), err)
 	}
 	return nil
 }
 
-func (p *bsPlayer) adb(ctx context.Context, args ...string) (reply, error) {
+func (p *androidPlayer) adb(ctx context.Context, args ...string) (reply, error) {
 	if err := p.parent.Err(); err != nil {
 		return reply{}, fmt.Errorf("已停止: %w", err)
 	}
@@ -134,21 +141,21 @@ func (p *bsPlayer) adb(ctx context.Context, args ...string) (reply, error) {
 			return reply{}, fmt.Errorf("已停止: %w", p.parent.Err())
 		}
 		if errors.Is(err, errCommandTimeout) || errors.Is(err, context.DeadlineExceeded) {
-			return reply{}, fmt.Errorf("蓝叠 ADB 响应超时，请检查模拟器和端口: %w", err)
+			return reply{}, fmt.Errorf("%s ADB 响应超时，请检查模拟器和端口: %w", p.label(), err)
 		}
 		return reply{}, fmt.Errorf("无法运行 ADB，请检查可执行文件路径: %w", err)
 	}
 	return res, nil
 }
 
-func (p *bsPlayer) shell(ctx context.Context, cmd ...string) (reply, error) {
+func (p *androidPlayer) shell(ctx context.Context, cmd ...string) (reply, error) {
 	args := make([]string, 0, 3+len(cmd))
 	args = append(args, "-s", p.device.address, "shell")
 	args = append(args, cmd...)
 	return p.adb(ctx, args...)
 }
 
-func (p *bsPlayer) online(ctx context.Context) (bool, error) {
+func (p *androidPlayer) online(ctx context.Context) (bool, error) {
 	list, err := p.adb(ctx, "devices")
 	if err != nil {
 		return false, err
@@ -166,7 +173,7 @@ func (p *bsPlayer) online(ctx context.Context) (bool, error) {
 	}
 }
 
-func (p *bsPlayer) connect(ctx context.Context) (bool, error) {
+func (p *androidPlayer) connect(ctx context.Context) (bool, error) {
 	ok, err := p.online(ctx)
 	if err != nil || ok {
 		return ok, err
@@ -190,7 +197,7 @@ func (p *bsPlayer) connect(ctx context.Context) (bool, error) {
 	return hasLinePrefix(res.Text, "connected to ") || hasLinePrefix(res.Text, "already connected to "), nil
 }
 
-func (p *bsPlayer) open(ctx context.Context, instance, pkg string) error {
+func (p *androidPlayer) open(ctx context.Context, instance, pkg string) error {
 	if p.env.testMode() {
 		return errors.New("测试模式下禁止启动外部应用")
 	}
@@ -229,11 +236,15 @@ func (p *bsPlayer) open(ctx context.Context, instance, pkg string) error {
 	return nil
 }
 
-func (p *bsPlayer) androidReady(ctx context.Context) (bool, error) {
+func (p *androidPlayer) androidReady(ctx context.Context) (bool, error) {
 	ok, err := p.connect(ctx)
 	if err != nil || !ok {
 		return false, err
 	}
+	return p.bootComplete(ctx)
+}
+
+func (p *androidPlayer) bootComplete(ctx context.Context) (bool, error) {
 	prop, err := p.shell(ctx, "getprop", "sys.boot_completed")
 	if err != nil {
 		return false, err
@@ -248,7 +259,7 @@ func (p *bsPlayer) androidReady(ctx context.Context) (bool, error) {
 	return pm.Success && hasLinePrefix(pm.Text, "package:"), nil
 }
 
-func (p *bsPlayer) waitAndroid(ctx context.Context) error {
+func (p *androidPlayer) waitAndroid(ctx context.Context) error {
 	p.log(fmt.Sprintf("等待蓝叠 ADB 和 Android 就绪 · %s", p.device.address))
 	for {
 		ready, err := p.androidReady(ctx)
@@ -273,7 +284,7 @@ func (p *bsPlayer) waitAndroid(ctx context.Context) error {
 	}
 }
 
-func (p *bsPlayer) gameOpen(ctx context.Context, pkg string) (bool, error) {
+func (p *androidPlayer) gameOpen(ctx context.Context, pkg string) (bool, error) {
 	focus, err := p.shell(ctx, focusQuery)
 	if err != nil {
 		return false, err
@@ -281,13 +292,13 @@ func (p *bsPlayer) gameOpen(ctx context.Context, pkg string) (bool, error) {
 	return focus.Success && isFocused(focus.Text, pkg), nil
 }
 
-func (p *bsPlayer) startGame(ctx context.Context, pkg string, cold bool) error {
+func (p *androidPlayer) startGame(ctx context.Context, pkg string, cold bool) error {
 	pathReply, err := p.shell(ctx, "pm", "path", pkg)
 	if err != nil {
 		return err
 	}
 	if !pathReply.Success || !hasLinePrefix(pathReply.Text, "package:") {
-		return fmt.Errorf("蓝叠未安装 %s，请检查实例和游戏区服", pkg)
+		return fmt.Errorf("%s 未安装 %s，请检查实例和游戏区服", p.label(), pkg)
 	}
 	grace := p.env.now().Add(p.env.directGrace)
 	for {
@@ -397,7 +408,7 @@ func (e *env) prepareBlueStacks(ctx context.Context, layers []string, p *model.P
 	bootCtx, cancel := context.WithTimeout(ctx, e.bootTimeout)
 	defer cancel()
 
-	player := &bsPlayer{
+	player := &androidPlayer{
 		env:    e,
 		device: d,
 		parent: ctx,

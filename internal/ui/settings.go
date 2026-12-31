@@ -121,7 +121,7 @@ func newBarkDevice(d push.Destination) *barkDevice {
 func newProfileForm(p model.Profile) *profileForm {
 	f := newForm[model.Profile]()
 	bindBook(f, p.Copilot)
-	for _, key := range []string{"client", "address", "adb", "touch", "capture", "launch"} {
+	for _, key := range []string{"client", "address", "adb", "touch", "capture", "launch", "avd_name"} {
 		v, _ := p.Device[key].(string)
 		f.string(key, v, func(p *model.Profile, v string) { p.Device[key] = v })
 	}

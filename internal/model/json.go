@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 
 	"github.com/keleus/maa-mygo/internal/jsondoc"
@@ -117,6 +118,11 @@ func (p Profile) MarshalJSON() ([]byte, error) {
 	}
 	if p.Copilot.Options == nil {
 		p.Copilot.Options = map[string]any{}
+	}
+	// Keep the v1 device payload unchanged for profiles without AVD startup.
+	if p.Device["avd_name"] == "" {
+		p.Device = maps.Clone(p.Device)
+		delete(p.Device, "avd_name")
 	}
 	type plain Profile
 	var buf bytes.Buffer

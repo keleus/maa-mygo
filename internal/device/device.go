@@ -1,5 +1,5 @@
 // Package device handles ADB device discovery, pre-connection checks,
-// explicit app/emulator launching, and BlueStacks Desktop readiness.
+// explicit app/emulator launching, and Android readiness.
 package device
 
 import (
@@ -36,6 +36,7 @@ type reply struct {
 
 type env struct {
 	run               func(ctx context.Context, timeout time.Duration, prog string, args ...string) (reply, error)
+	startAVD          func(string, ...string) (<-chan error, error)
 	openApp           func(ctx context.Context, args []string) (reply, error)
 	sleep             func(ctx context.Context, d time.Duration) error
 	now               func() time.Time
@@ -56,6 +57,7 @@ type env struct {
 
 func defaultEnv() *env {
 	e := &env{
+		startAVD:          startAVD,
 		sleep:             sleepContext,
 		now:               time.Now,
 		userHome:          defaultUserHome,
@@ -134,6 +136,7 @@ type deviceConfig struct {
 	capture              string
 	lite                 bool
 	launch               string
+	avdName              string
 	launchHidden         bool
 	bluestacksFullscreen bool
 	waitSeconds          int
@@ -178,12 +181,13 @@ func parseDevice(values map[string]any, allowEmptyAddress bool) (deviceConfig, e
 		waitSeconds: 10,
 	}
 	for key, field := range map[string]*string{
-		"client":  &d.client,
-		"touch":   &d.touch,
-		"address": &d.address,
-		"adb":     &d.adb,
-		"capture": &d.capture,
-		"launch":  &d.launch,
+		"client":   &d.client,
+		"touch":    &d.touch,
+		"address":  &d.address,
+		"adb":      &d.adb,
+		"capture":  &d.capture,
+		"launch":   &d.launch,
+		"avd_name": &d.avdName,
 	} {
 		if v, present := values[key]; present {
 			s, ok := v.(string)
@@ -228,6 +232,9 @@ func parseDevice(values map[string]any, allowEmptyAddress bool) (deviceConfig, e
 		}
 	} else if !validAddress(d.address) {
 		return d, errors.New("请输入有效设备序列号或 IP:端口")
+	}
+	if err := model.ValidateAVD(d.avdName, d.address, d.launch, d.touch); err != nil {
+		return d, err
 	}
 	if d.launch != "" {
 		if err := validateLaunchPath(d.launch); err != nil {
@@ -358,7 +365,21 @@ func (e *env) inspect(ctx context.Context, raw map[string]any) (Report, error) {
 	if err := e.checkADBFile(d.adb); err != nil {
 		return Report{}, err
 	}
-	return e.detectADB(ctx, d.adb, d.address)
+	report, err := e.detectADB(ctx, d.adb, d.address)
+	if _, avd := model.AVDPort(d.address); err == nil && avd && slices.Contains(report.Online, d.address) {
+		// ADB discovery stays useful even if this emulator has no console.
+		if name, _ := e.avdName(ctx, d.adb, d.address); name != "" {
+			report.Text += " AVD 名称为 " + name + "。"
+			if d.avdName != "" && name != d.avdName {
+				report.Bad = true
+				report.Text += " 与配置的 " + d.avdName + " 不符，请核对序列号。"
+			}
+		}
+		if ctx.Err() != nil {
+			return Report{}, ctx.Err()
+		}
+	}
+	return report, err
 }
 
 func (e *env) prepare(ctx context.Context, layers []string, p *model.Profile, mode string, log func(string)) error {
@@ -384,42 +405,36 @@ func (e *env) prepare(ctx context.Context, layers []string, p *model.Profile, mo
 		return err
 	}
 
-	if mode == "LaunchGame" {
-		if !d.bluestacks() {
-			return errors.New("请在设备连接页开启蓝叠 Desktop 自动启动")
-		}
-		if err := e.checkADBFile(d.adb); err != nil {
-			return err
-		}
-		if err := e.prepareBlueStacks(ctx, layers, p, &d, true, log); err != nil {
-			return err
-		}
-		return ctx.Err()
-	}
-
 	if mode == "Connect" {
-		// Connect never launches apps or games the user did not explicitly request.
+		// Connection tests must never launch the emulator or game.
 		return e.preConnectADB(ctx, d)
 	}
-
-	// Run / Queue / Scheduled
-	if onlyVideoRecognition(p.Tasks) {
+	explicit := mode == "LaunchGame"
+	if !explicit && onlyVideoRecognition(p.Tasks) {
 		return nil
 	}
 
-	if d.bluestacks() {
+	if d.bluestacks() || d.avdName != "" {
 		if err := e.checkADBFile(d.adb); err != nil {
 			return err
 		}
 		idx := firstEnabledStartupIndex(p.Tasks)
-		startGame := idx >= 0
-		if err := e.prepareBlueStacks(ctx, layers, p, &d, startGame, log); err != nil {
+		startGame := explicit || idx >= 0
+		if d.avdName != "" {
+			err = e.prepareAVD(ctx, layers, &d, startGame, log)
+		} else {
+			err = e.prepareBlueStacks(ctx, layers, p, &d, startGame, log)
+		}
+		if err != nil {
 			return err
 		}
-		if startGame {
+		if !explicit && idx >= 0 {
 			disableTaskStartGame(&p.Tasks[idx])
 		}
 		return ctx.Err()
+	}
+	if explicit {
+		return errors.New("请在设备连接页填写 AVD 名称或开启蓝叠 Desktop 自动启动")
 	}
 
 	if err := e.launchApp(ctx, p, d, log); err != nil {

@@ -12,3 +12,5 @@ func isExecutableFile(info os.FileInfo) bool {
 }
 
 func configureCommand(*exec.Cmd) {}
+
+func detachCommand(*exec.Cmd) {}

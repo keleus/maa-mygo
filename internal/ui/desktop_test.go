@@ -238,11 +238,13 @@ func TestProductionDeviceAndUpdates(t *testing.T) {
 	}
 	click(t, tt, "MaaTouch")
 	click(t, tt, "日服")
+	replace(t, tt, "AVD 名称", "Arknights_CN")
+	click(t, tt, "在后台启动模拟器")
 	click(t, tt, "检测 ADB")
 	waitForCheck(t, a, tt)
 	b.expect(t, "detect-adb ")
 	d := b.settings.Profiles[0].Device
-	if d["address"] != "emulator-5554" || d["adb"] != "/opt/adb" || d["client"] != "YoStarJP" {
+	if d["address"] != "emulator-5554" || d["adb"] != "/opt/adb" || d["client"] != "YoStarJP" || d["avd_name"] != "Arknights_CN" || d["launch_hidden"] != true {
 		t.Fatal("device edits lost")
 	}
 }

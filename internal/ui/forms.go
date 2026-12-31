@@ -207,10 +207,21 @@ func (a *desktop) device(doc *document, q *queue) {
 		a.action("启动游戏", "launch-game")
 	}, func() {
 		a.pathOption(f.text["launch"], "启动应用", "可选，选择模拟器或游戏 .app", "app")
-		a.numberOption(f.text["wait"], "启动后等待", "0 至 600 秒")
+		ui.Show(func() bool {
+			return f.text["avd_name"].Get() != "" || (!play() && strings.HasPrefix(f.text["address"].Get(), "emulator-"))
+		}, func() {
+			a.textOption(f.text["avd_name"], "AVD 名称", "可选。填写虚拟机名称并清空「启动应用」，运行任务时自动启动并等待 Android 就绪。")
+		})
+		ui.Show(func() bool { return f.text["avd_name"].Get() == "" }, func() {
+			a.numberOption(f.text["wait"], "启动后等待", "0 至 600 秒")
+		})
 		ui.Show(func() bool { return !play() }, func() {
 			a.flag(f.flag["launch_hidden"], "在后台启动模拟器")
-			a.flag(f.flag["bluestacks_fullscreen"], "BlueStacks Desktop 自动全屏")
+			ui.Show(func() bool { return f.text["avd_name"].Get() != "" }, func() {
+				ui.Text("后台启动 AVD 时不显示窗口，也不播放声音。").Style(muted)
+			}, func() {
+				a.flag(f.flag["bluestacks_fullscreen"], "BlueStacks Desktop 自动全屏")
+			})
 		})
 		a.flag(f.flag["gpu"], "启用 GPU 推理")
 		a.flag(f.flag["pause"], "部署干员时暂停")

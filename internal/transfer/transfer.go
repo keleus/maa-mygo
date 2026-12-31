@@ -108,7 +108,7 @@ func importWithCopies(current *model.Settings, data []byte, local localEntry) (n
 	for _, p := range profiles {
 		copied := p.Duplicate(Unique(next, p.Name))
 		copied.Device["adb"] = model.DefaultADB
-		copied.Device["launch"] = ""
+		copied.Device["launch"], copied.Device["avd_name"] = "", ""
 		copied.AfterQueue = nil
 		for i := range copied.Tasks {
 			task := &copied.Tasks[i]
