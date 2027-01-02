@@ -26,6 +26,12 @@ func (s *service) execute(ctx context.Context, p model.Profile, mode string, vis
 	if err != nil {
 		return err
 	}
+	// A temporary queue uses the worker's device checks and CloseDown batch.
+	// runOnce owns its deadline and host actions. It never sends reports.
+	temporary := mode == temporaryMode
+	if temporary {
+		mode = "Queue"
+	}
 	queue := mode == "Queue" || mode == "Scheduled"
 	if mode == "Scheduled" {
 		p.AfterQueue = schedule.ScheduledActions(p)
@@ -33,7 +39,7 @@ func (s *service) execute(ctx context.Context, p model.Profile, mode string, vis
 	runner := s.runner
 	runner.OnProgress = s.journal.progress
 	var report *push.Run
-	if queue {
+	if queue && !temporary {
 		report = push.Track(&runner, p, mode)
 	}
 	if queue || mode == "Run" || mode == "Verify" {
@@ -84,7 +90,7 @@ func (s *service) execute(ctx context.Context, p model.Profile, mode string, vis
 			s.mu.Unlock()
 		}
 	}
-	if !queue || store.TestMode() {
+	if !queue || temporary || store.TestMode() {
 		return err
 	}
 	if report != nil {
@@ -132,7 +138,10 @@ func (s *service) permitted(p model.Profile, mode, action string, now time.Time)
 		return false
 	}
 	s.mu.Lock()
-	busy := s.editing || s.closing || len(s.waiting) > 0 || len(s.revisits) > 0
+	// A temporary queue can run from an unsaved draft. Device cleanup uses
+	// its saved device, but power actions still protect unsaved changes.
+	protectEdits := mode != temporaryMode || action == "sleep" || action == "shutdown"
+	busy := (s.editing && protectEdits) || s.closing || len(s.waiting) > 0 || len(s.revisits) > 0
 	s.mu.Unlock()
 	if busy {
 		return false
@@ -142,8 +151,11 @@ func (s *service) permitted(p model.Profile, mode, action string, now time.Time)
 			continue
 		}
 		actions := current.AfterQueue
-		if mode == "Scheduled" {
+		switch mode {
+		case "Scheduled":
 			actions = schedule.ScheduledActions(current)
+		case temporaryMode:
+			actions = p.AfterQueue
 		}
 		return slices.Contains(actions, action)
 	}

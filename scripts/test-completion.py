@@ -37,7 +37,7 @@ def close_down():
 
 def run_worker(case, tasks, *, action="shutdown", mode="Queue", cancel=False):
     """Run one worker in a fresh test home and return exit status, log and ADB calls."""
-    assert mode in {"Verify", "Connect", "Run", "Queue", "Scheduled", "LaunchGame", "Rest"}
+    assert mode in {"Verify", "Connect", "Run", "Queue", "Scheduled", "LaunchGame", "CloseGame", "Rest"}
     with isolated_test() as (folder, base_env):
         adb, commands = completion_adb(folder)
         runtime = json.loads((folder / "installation.json").read_text())["active"]
@@ -150,6 +150,10 @@ def check_error():
 
 def check_close_game():
     expected = ["-s fixture shell am force-stop com.hypergryph.arknights.bilibili"]
+    code, log, calls = run_worker("deadline-close", [], mode="CloseGame", action="none")
+    assert code == 0, (code, log)
+    assert_status(log, completed=1)
+    assert close_commands(calls) == expected, (log, calls)
     for case, tasks in (
         ("close-game", [custom()]),
         ("close-game-already-present", [custom(), close_down()]),

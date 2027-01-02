@@ -319,6 +319,7 @@ func (q *queue) switchMode(d *taskDraft) error {
 }
 
 type queue struct {
+	temporary bool
 	profile  workbench.Profile
 	tasks    *ui.Signal[[]*taskDraft]
 	selected *ui.Signal[string]

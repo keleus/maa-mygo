@@ -69,7 +69,7 @@ func (p Profile) Validate() error {
 	if !slices.Contains([]string{"queue", "skip", "interrupt"}, p.ScheduledStart) {
 		return errors.New("未知定时启动方式")
 	}
-	if _, err := p.AfterQueue.normalized(); err != nil {
+	if _, err := p.AfterQueue.Normalized(); err != nil {
 		return err
 	}
 	if err := validateDevice(p.Device); err != nil {

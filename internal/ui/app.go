@@ -62,6 +62,7 @@ type desktop struct {
 	page                 *ui.Signal[page]
 	historyQuery         *ui.Signal[string]
 	builtins, taskPicker *ui.Signal[bool]
+	temporary            *ui.Signal[*temporaryRun]
 	stageValue           *ui.Signal[*ui.Signal[string]]
 	jobSource            *ui.Signal[string]
 	resultDetail         *ui.Signal[*workbench.Result]
@@ -105,6 +106,7 @@ func newDesktop(initial workbench.Snapshot, actions workbench.Actions) *desktop 
 		live: ui.NewSignalFunc(status, func(x, y workbench.Status) bool { return reflect.DeepEqual(x, y) }),
 		job:  ui.NewSignal[*operation](nil), stopping: ui.NewSignal(false),
 		page: ui.NewSignal(first), historyQuery: ui.NewSignal(""), builtins: ui.NewSignal(false), taskPicker: ui.NewSignal(false),
+		temporary: ui.NewSignal[*temporaryRun](nil),
 		stageValue: ui.NewSignal[*ui.Signal[string]](nil), jobSource: ui.NewSignal(""), resultDetail: ui.NewSignal[*workbench.Result](nil),
 		shiftPicker: ui.NewSignal[*taskDraft](nil), shiftEdit: ui.NewSignal[*shiftRequest](nil),
 		confirmDiscard: ui.NewSignal(false), confirmClose: ui.NewSignal(false), confirmStop: ui.NewSignal(false),
@@ -147,7 +149,7 @@ func (a *desktop) open() *mygo.Window {
 		}
 		a.quitAfterClose = a.quitting
 		switch {
-		case a.avdEdit.Peek() != nil || a.profileEdit.Peek() != nil || a.timerEdit.Peek() != nil || a.targetEdit.Peek() != nil || a.shiftEdit.Peek() != nil || a.picking.Peek():
+		case a.temporary.Peek() != nil || a.avdEdit.Peek() != nil || a.profileEdit.Peek() != nil || a.timerEdit.Peek() != nil || a.targetEdit.Peek() != nil || a.shiftEdit.Peek() != nil || a.picking.Peek():
 			// Finish the modal editor or file picker before closing.
 		case a.busy():
 			a.detail.Set(false)
@@ -186,7 +188,7 @@ func (a *desktop) finishClose() {
 }
 
 func (a *desktop) modal() bool {
-	return a.picking.Peek() || a.confirmClose.Peek() || a.confirmStop.Peek() || a.confirmDiscard.Peek() ||
+	return a.temporary.Peek() != nil || a.picking.Peek() || a.confirmClose.Peek() || a.confirmStop.Peek() || a.confirmDiscard.Peek() ||
 		a.detail.Peek() || a.remove.Peek() != nil || a.question.Peek() != nil ||
 		a.timerEdit.Peek() != nil || a.targetEdit.Peek() != nil || a.avdEdit.Peek() != nil || a.profileEdit.Peek() != nil || a.shiftPicker.Peek() != nil || a.shiftEdit.Peek() != nil || a.stageValue.Peek() != nil || a.resultDetail.Peek() != nil || a.builtins.Peek() || a.taskPicker.Peek()
 }
@@ -367,7 +369,7 @@ func (a *desktop) duplicate(q *queue, d *taskDraft) {
 }
 
 func (a *desktop) delete(d *taskDraft) {
-	q := a.doc.Peek().queue()
+	q := a.editQueue()
 	tasks := q.tasks.Peek()
 	i := slices.Index(tasks, d)
 	if i < 0 || a.editorLocked() {

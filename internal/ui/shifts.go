@@ -187,7 +187,7 @@ func (a *desktop) importShift(d *taskDraft, path string, problem *ui.Signal[stri
 		saved, err := lib.Import(path)
 		post(func() {
 			a.picking.Set(false)
-			if a.doc.Peek() != doc || doc.queue().current() != d || d.fields["filename"].value.Peek() != prior || problem != nil && a.shiftPicker.Peek() != d {
+			if a.doc.Peek() != doc || a.editQueue().current() != d || d.fields["filename"].value.Peek() != prior || problem != nil && a.shiftPicker.Peek() != d {
 				return
 			}
 			if err != nil {

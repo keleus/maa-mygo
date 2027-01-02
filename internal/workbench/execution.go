@@ -50,7 +50,7 @@ func (n *Node) transition(state model.TaskState, at time.Time) {
 
 func queueAction(name string) bool {
 	switch name {
-	case "run", "run-one", "run-from", "scheduled", "copilot-run":
+	case "run-once", "run", "run-one", "run-from", "scheduled", "copilot-run":
 		return true
 	}
 	return false

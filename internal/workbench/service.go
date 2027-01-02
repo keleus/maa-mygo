@@ -100,6 +100,7 @@ func Start(home string, file *store.SettingsFile, settings *model.Settings, runn
 	a.Verify = func(ctx context.Context, draft Snapshot, id string, log func(string)) error {
 		return s.manual(ctx, "verify", log, func(ctx context.Context, log func(string)) error { return s.editor.check(ctx, draft, id, log) })
 	}
+	a.RunOnce = s.runOnce
 	a.Perform = s.perform
 	a.CheckAPK = s.checkAPK
 	a.OpenViewer = s.openViewer
@@ -192,7 +193,7 @@ func (s *service) snapshot() Status {
 }
 
 var labels = map[string]string{
-	"run": "执行任务队列", "run-one": "单项运行", "run-from": "从此项运行", "scheduled": "定时运行", "rest": "智能休息",
+	"run-once": "临时运行", "run": "执行任务队列", "run-one": "单项运行", "run-from": "从此项运行", "scheduled": "定时运行", "rest": "智能休息",
 	"setup-avd": "安装并配置 AVD", "install-apk": "安装游戏 APK",
 	"check-apk": "检查游戏 APK", "update-apk": "更新游戏 APK", "apk-settings": "打开游戏内更新设置",
 	"avd-icon-extract": "从已安装游戏提取图标", "avd-icon-file": "设置 AVD 窗口图标", "avd-icon-clear": "恢复默认图标",
@@ -221,6 +222,8 @@ func (s *service) beginLocked(parent context.Context, name string, automatic boo
 
 func resultTitle(title string, err error) string {
 	switch {
+	case errors.Is(err, ErrTemporaryStop):
+		title += "已到点停止"
 	case errors.Is(err, context.Canceled):
 		title += "已取消"
 	case errors.Is(err, worker.ErrSkipped):

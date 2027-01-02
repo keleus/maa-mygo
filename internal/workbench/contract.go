@@ -52,6 +52,7 @@ type APKUpdate struct {
 // verifies the enabled queue, otherwise verify only that ID.
 type Actions struct {
 	Save      func(Snapshot) (Snapshot, error)
+	RunOnce   func(context.Context, TemporaryRun, func(string)) error
 	Verify    func(ctx context.Context, draft Snapshot, taskID string, log func(string)) error
 	NewID     func() string
 	Configure func(edit func(*model.Settings) error) (Snapshot, error)

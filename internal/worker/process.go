@@ -51,7 +51,7 @@ var ErrSkipped = errors.New("本轮没有需要执行的设备任务")
 
 var modes = map[string]bool{
 	"Verify": true, "Connect": true, "Run": true, "Queue": true,
-	"Scheduled": true, "LaunchGame": true, "Rest": true,
+	"Scheduled": true, "LaunchGame": true, "CloseGame": true, "Rest": true,
 }
 
 const ProgressPrefix = "@maamac:node:"
@@ -106,7 +106,7 @@ func (r Runner) Execute(ctx context.Context, rt store.Runtime, p model.Profile, 
 	if !modes[mode] {
 		return errors.New("未知工作进程模式")
 	}
-	if mode == "Verify" || mode == "Connect" || mode == "LaunchGame" {
+	if mode == "Verify" || mode == "Connect" || mode == "LaunchGame" || mode == "CloseGame" {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, 120*time.Second)
 		defer cancel()

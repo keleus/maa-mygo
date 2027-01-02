@@ -20,7 +20,7 @@ import (
 )
 
 const (
-	Version = "0.4.16"
+	Version = "0.4.17"
 	Repo    = "keleus/maa-mygo"
 	Bundle  = "local.maamac.desktop"
 	AppName = "MaaMyGO"

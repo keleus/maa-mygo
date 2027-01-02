@@ -59,7 +59,7 @@ func (a *desktop) preferences(doc *document, q *queue) {
 		a.numberOption(f.text["limit"], "最长执行时间", "0 至 10080 分钟，填 0 不限时")
 		a.flag(f.flag["back_home"], "任务间返回游戏主界面")
 		section("完整队列结束后")
-		a.afterQueueControls(f)
+		a.afterQueueControls(f.form)
 		section("通知与推送")
 		a.flag(f.flag["notify"], "发送本地通知")
 		a.action("申请通知权限", "request-notifications")
@@ -215,12 +215,18 @@ func (a *desktop) deleteProfile(id, name string) {
 	})
 }
 
-func (a *desktop) afterQueueControls(f *profileForm) {
+func (a *desktop) afterQueueControls(f *form[model.Profile]) {
 	a.flag(f.flag["close_game"], "关闭游戏")
 	a.flag(f.flag["close_emulator"], "关闭模拟器")
 	a.choices(f.text["power"], "电源操作", choice{"none", "无"}, choice{"sleep", "睡眠"}, choice{"shutdown", "关机"})
 	ui.Show(func() bool { return f.text["power"].Get() != "none" }, func() {
-		ui.Text("手动运行完整队列前将再次确认。电源操作有 30 秒倒计时，可点击停止取消。").Style(muted, s.TextColor(s.Palette.Warning))
-		a.flag(f.flag["scheduled_power"], "允许定时队列执行该电源操作")
+		hint := "手动运行完整队列前将再次确认。"
+		if f.flag["scheduled_power"] == nil {
+			hint = "运行前将再次确认。有未保存的配置更改时会跳过电源操作。"
+		}
+		ui.Text(hint+"电源操作有 30 秒倒计时，可点击停止取消。").Style(muted, s.TextColor(s.Palette.Warning))
+		if scheduled := f.flag["scheduled_power"]; scheduled != nil {
+			a.flag(scheduled, "允许定时队列执行该电源操作")
+		}
 	})
 }

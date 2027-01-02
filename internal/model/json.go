@@ -242,7 +242,8 @@ func (t Timer) MarshalJSON() ([]byte, error) {
 // Actions accepts the legacy single-action string and ordered combinations.
 type Actions []string
 
-func (a Actions) normalized() (Actions, error) {
+// Normalized validates actions and returns a deduplicated copy in execution order.
+func (a Actions) Normalized() (Actions, error) {
 	out := Actions{}
 	for _, name := range []string{"close_game", "close_emulator", "sleep", "shutdown"} {
 		if slices.Contains(a, name) {
@@ -273,7 +274,7 @@ func (a *Actions) UnmarshalJSON(data []byte) error {
 	} else if bytes.Equal(data, []byte("null")) || json.Unmarshal(data, &names) != nil {
 		return errors.New("完成后动作格式错误")
 	}
-	out, err := Actions(names).normalized()
+	out, err := Actions(names).Normalized()
 	if err != nil {
 		return err
 	}
@@ -282,7 +283,7 @@ func (a *Actions) UnmarshalJSON(data []byte) error {
 }
 
 func (a Actions) MarshalJSON() ([]byte, error) {
-	out, err := a.normalized()
+	out, err := a.Normalized()
 	if err != nil {
 		return nil, err
 	}

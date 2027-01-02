@@ -16,7 +16,7 @@ var actionNames = map[string]string{
 	"copilot-add": "载入作业", "copilot-run": "自动战斗", "copilot-verify": "验证作业",
 	"copilot-fetch": "补齐作业", "copilot-queue": "加入任务队列", "recognize": "单次识别",
 	"import-roster": "导入干员名册", "video": "识别录像", "import-daily": "导入日报", "clear-history": "清空运行记录",
-	"run": "运行队列", "run-one": "运行单项", "run-from": "从此项运行",
+	"run-once": "临时运行", "run": "运行队列", "run-one": "运行单项", "run-from": "从此项运行",
 	"setup-avd": "安装并配置 AVD", "install-apk": "安装游戏 APK",
 	"check-apk": "检查游戏 APK", "update-apk": "更新游戏 APK", "apk-settings": "打开游戏内更新设置",
 	"avd-icon-extract": "从已安装游戏提取图标", "avd-icon-file": "设置 AVD 窗口图标", "avd-icon-clear": "恢复默认图标",
@@ -135,7 +135,7 @@ func (a *desktop) startThen(action, starting, success string, run func(context.C
 				a.live.Set(a.actions.Status())
 			}
 			a.syncTrayIcon()
-			if action == "run" || action == "run-one" || action == "run-from" || action == "copilot-run" {
+			if action == "run-once" || action == "run" || action == "run-one" || action == "run-from" || action == "copilot-run" {
 				a.followExecution(true)
 			}
 			name := actionNames[action]
@@ -143,6 +143,8 @@ func (a *desktop) startThen(action, starting, success string, run func(context.C
 				name = "验证"
 			}
 			switch {
+			case errors.Is(err, workbench.ErrTemporaryStop):
+				a.status.Set(message{text: "临时运行已到点停止"})
 			case ctx.Err() != nil || errors.Is(err, context.Canceled):
 				a.status.Set(message{text: "已取消" + name})
 			case err != nil:

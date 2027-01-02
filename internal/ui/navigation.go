@@ -39,7 +39,7 @@ func (a *desktop) view() {
 	// A child editor opened in the wide inspector must still return to that
 	// inspector if the window was narrowed while the editor was open.
 	ui.Watch(func() bool {
-		return a.page.Get() == queuePage && (a.shiftPicker.Get() != nil || a.shiftEdit.Get() != nil ||
+		return a.temporary.Get() == nil && a.page.Get() == queuePage && (a.shiftPicker.Get() != nil || a.shiftEdit.Get() != nil ||
 			a.targetEdit.Get() != nil || a.stageValue.Get() != nil)
 	}, func(open, _ bool) {
 		if open {
@@ -83,6 +83,7 @@ func (a *desktop) view() {
 			})
 		})
 	})
+	ui.DialogFor(a.temporary, a.temporaryDialog)
 	ui.Dialog(a.taskPicker, func(panel ui.Element) { a.taskLibrary(panel, editing) })
 	a.dialogs()
 	a.messageDialogs()
@@ -134,28 +135,32 @@ func (a *desktop) pageContent(doc *document, q *queue, where page, compact bool,
 				return
 			}
 		}
-		// The desktop inspector is always visible and needs no back button.
-		if !compact {
-			editing = nil
-		}
-		inspect := func() {
-			ui.Column().Style(flex, panel).Children(func() {
-				ui.DynamicOn(q.current, func(d *taskDraft) {
-					if d == nil {
-						a.empty(doc, q)
-					} else {
-						a.inspector(doc, q, d, editing)
-					}
-				})
-			})
-		}
-		if compact {
-			ui.Show(func() bool { return editing.Get() && q.current() != nil }, inspect, func() { a.list(doc, q, editing) })
-		} else {
-			a.list(doc, q, nil)
-			inspect()
-		}
+		a.queuePanels(doc, q, compact, editing)
 	})
+}
+
+func (a *desktop) queuePanels(doc *document, q *queue, compact bool, editing *ui.Signal[bool]) {
+	// The desktop inspector is always visible and needs no back button.
+	if !compact {
+		editing = nil
+	}
+	inspect := func() {
+		ui.Column().Style(flex, panel).Children(func() {
+			ui.DynamicOn(q.current, func(d *taskDraft) {
+				if d == nil {
+					a.empty(doc, q)
+				} else {
+					a.inspector(doc, q, d, editing)
+				}
+			})
+		})
+	}
+	if compact {
+		ui.Show(func() bool { return editing.Get() && q.current() != nil }, inspect, func() { a.list(doc, q, editing) })
+	} else {
+		a.list(doc, q, nil)
+		inspect()
+	}
 }
 
 func (a *desktop) pageMenu() {

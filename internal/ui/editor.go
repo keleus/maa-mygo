@@ -43,7 +43,9 @@ func (a *desktop) inspector(doc *document, q *queue, d *taskDraft, editing *ui.S
 			ui.Text(d.task.Kind).Style(muted, s.SingleLine(true))
 			ui.Spacer()
 		}
-		a.weekdays(d)
+		if !q.temporary {
+			a.weekdays(d)
+		}
 		iconButton("上移任务", up, func() {
 			i := index.Peek()
 			q.tasks.Set(ui.MoveItems(q.tasks.Peek(), []int{i}, i-1))
@@ -143,6 +145,9 @@ func (a *desktop) inspector(doc *document, q *queue, d *taskDraft, editing *ui.S
 			}
 		})
 		ui.Spacer()
+		if q.temporary {
+			return
+		}
 		if a.actions.Perform != nil {
 			runBlocked := func() bool { return a.queueBlocked() || !doc.base.CoreReady }
 			ui.Button("只运行此项").Style(button).Disabled(runBlocked).OnClick(func() { a.runQueue("run-one", d.task.ID) })

@@ -117,6 +117,29 @@ func newBarkDevice(d push.Destination) *barkDevice {
 	return &barkDevice{ui.NewSignal(d.Enabled), ui.NewSignal(d.Target)}
 }
 
+func bindAfterQueue(f *form[model.Profile], actions model.Actions) {
+	for _, key := range []string{"close_game", "close_emulator"} {
+		f.boolean(key, slices.Contains(actions, key), func(p *model.Profile, v bool) {
+			p.AfterQueue = slices.DeleteFunc(p.AfterQueue, func(k string) bool { return k == key })
+			if v {
+				p.AfterQueue = append(p.AfterQueue, key)
+			}
+		})
+	}
+	power := "none"
+	for _, v := range actions {
+		if v == "sleep" || v == "shutdown" {
+			power = v
+		}
+	}
+	f.string("power", power, func(p *model.Profile, v string) {
+		p.AfterQueue = slices.DeleteFunc(p.AfterQueue, func(k string) bool { return k == "sleep" || k == "shutdown" })
+		if v != "none" {
+			p.AfterQueue = append(p.AfterQueue, v)
+		}
+	})
+}
+
 func newProfileForm(p model.Profile) *profileForm {
 	f := newForm[model.Profile]()
 	bindBook(f, p.Copilot)
@@ -135,26 +158,7 @@ func newProfileForm(p model.Profile) *profileForm {
 	f.boolean("back_home", p.BackHome, func(p *model.Profile, v bool) { p.BackHome = v })
 	f.boolean("notify", p.Notify, func(p *model.Profile, v bool) { p.Notify = v })
 	f.boolean("scheduled_power", p.ScheduledPower, func(p *model.Profile, v bool) { p.ScheduledPower = v })
-	for _, key := range []string{"close_game", "close_emulator"} {
-		f.boolean(key, slices.Contains(p.AfterQueue, key), func(p *model.Profile, v bool) {
-			p.AfterQueue = slices.DeleteFunc(p.AfterQueue, func(k string) bool { return k == key })
-			if v {
-				p.AfterQueue = append(p.AfterQueue, key)
-			}
-		})
-	}
-	power := "none"
-	for _, v := range p.AfterQueue {
-		if v == "sleep" || v == "shutdown" {
-			power = v
-		}
-	}
-	f.string("power", power, func(p *model.Profile, v string) {
-		p.AfterQueue = slices.DeleteFunc(p.AfterQueue, func(k string) bool { return k == "sleep" || k == "shutdown" })
-		if v != "none" {
-			p.AfterQueue = append(p.AfterQueue, v)
-		}
-	})
+	bindAfterQueue(f, p.AfterQueue)
 	webhook, _ := p.Push["webhook"].(map[string]any)
 	on, _ := webhook["enabled"].(bool)
 	address, _ := webhook["target"].(string)

@@ -37,11 +37,12 @@ const (
 	Queue      = "Queue"
 	Scheduled  = "Scheduled"
 	LaunchGame = "LaunchGame"
+	CloseGame  = "CloseGame"
 	Rest       = "Rest"
 )
 
 var validModes = map[string]bool{
-	Verify: true, Connect: true, Run: true, Queue: true, Scheduled: true, LaunchGame: true, Rest: true,
+	Verify: true, Connect: true, Run: true, Queue: true, Scheduled: true, LaunchGame: true, CloseGame: true, Rest: true,
 }
 
 type controller interface {
@@ -798,11 +799,16 @@ func ExecuteWithEvents(ctx context.Context, home string, rt store.Runtime, p mod
 		return err
 	}
 	now := time.Now()
-	if mode == Connect || mode == LaunchGame {
+	if mode == Connect || mode == LaunchGame || mode == CloseGame {
 		if err := GuardDevice(home, p); err != nil {
 			return err
 		}
-		if err := device.Prepare(ctx, layers, &p, mode, log); err != nil {
+		prepareMode := mode
+		if mode == CloseGame {
+			// Never start an emulator to close a game after a timed stop.
+			prepareMode = Connect
+		}
+		if err := device.Prepare(ctx, layers, &p, prepareMode, log); err != nil {
 			return err
 		}
 		return withCore(maacore.Config{Home: home, Version: rt.Core, Layers: layers, Device: p.Device}, func(c *maacore.Core) error {
@@ -811,6 +817,10 @@ func ExecuteWithEvents(ctx context.Context, home string, rt store.Runtime, p mod
 			}
 			if err := c.ConnectWithLog(ctx, log); err != nil {
 				return err
+			}
+			if mode == CloseGame {
+				task := nativeTask(p, model.NewTask("CloseDown"))
+				return runBatch(ctx, c, []model.Task{task}, coreevents.Batch{}, log)
 			}
 			if log != nil {
 				if mode == LaunchGame {

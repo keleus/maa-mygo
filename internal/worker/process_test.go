@@ -218,7 +218,7 @@ func TestChildKeepsLockIfParentCloses(t *testing.T) {
 
 func TestMalformedAndPrivilegedRequests(t *testing.T) {
 	_, req := fixture(t)
-	for _, mode := range []string{"Run", "Queue", "Scheduled", "Connect", "LaunchGame", "Verify"} {
+	for _, mode := range []string{"Run", "Queue", "Scheduled", "Connect", "LaunchGame", "CloseGame", "Verify"} {
 		req.Mode = mode
 		req.Profile.Push = map[string]any{"webhook": map[string]any{"target": "secret", "enabled": true}}
 		data, err := json.Marshal(req)

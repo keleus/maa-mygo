@@ -6,6 +6,7 @@ import (
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/keleus/maa-mygo/internal/model"
 	"github.com/keleus/maa-mygo/internal/workbench"
 )
 
@@ -25,7 +26,10 @@ func (a *desktop) moveToEdge(q *queue, d *taskDraft, last bool) {
 
 func (a *desktop) taskLibrary(panel ui.Element, editing *ui.Signal[bool]) {
 	doc := a.doc.Peek()
-	q := ui.Untrack(doc.queue)
+	q := a.editQueue()
+	if run := a.temporary.Peek(); run != nil {
+		editing = run.editing
+	}
 	query := ui.NewSignal("")
 	panel.Label("任务库").Style(dialogWidth(500), s.Height(490), s.MaxHeight(s.Fill), s.Gap(12))
 	ui.Row().Style(s.Gap(8), s.NoShrink(true)).Children(func() {
@@ -76,7 +80,13 @@ func (a *desktop) taskLibrary(panel ui.Element, editing *ui.Signal[bool]) {
 	ui.Text("新任务会添加到队尾，配置完成后请手动启用。").Style(muted, s.NoShrink(true))
 }
 
-func (a *desktop) afterQueueButton(f *profileForm) {
+func (a *desktop) afterQueueButton(f *form[model.Profile]) {
+	label, prefix, heading := "队列完成后", "完成后 · ", "完整队列结束后"
+	disabled := a.cannotConfigure
+	if f.flag["scheduled_power"] == nil {
+		label, prefix, heading = "本次结束后", "结束后 · ", "本次完成或到点停止后"
+		disabled = a.queueBlocked
+	}
 	open := ui.NewSignal(false)
 	summary := func() string {
 		var labels []string
@@ -93,19 +103,19 @@ func (a *desktop) afterQueueButton(f *profileForm) {
 			labels = append(labels, "关机")
 		}
 		if len(labels) == 0 {
-			return "完成后 · 无操作"
+			return prefix + "无操作"
 		}
-		return "完成后 · " + strings.Join(labels, "、")
+		return prefix + strings.Join(labels, "、")
 	}
-	button := ui.Button("").Label("队列完成后").Tooltip(summary).Style(smallButton, s.Padding(0, 9), s.Gap(4), s.MinWidth(0),
+	button := ui.Button("").Label(label).Tooltip(summary).Style(smallButton, s.Padding(0, 9), s.Gap(4), s.MinWidth(0),
 		s.When(func() bool { return f.text["power"].Get() != "none" }, s.TextColor(s.Palette.Warning))).
-		Disabled(a.cannotConfigure).OnClick(func() { open.Set(!open.Peek()) }).Children(func() {
+		Disabled(disabled).OnClick(func() { open.Set(!open.Peek()) }).Children(func() {
 		ui.Text(summary).Style(s.MinWidth(0), s.SingleLine(true))
 		ui.Icon(chevron).Style(s.Width(13), s.Height(13))
 	})
 	ui.Popover(button, open, func(panel ui.Element) {
 		panel.Label("结束操作").Style(s.Width(288), s.Padding(16), s.Gap(12))
-		ui.Text("完整队列结束后").Style(caption, s.TextColor(ink))
+		ui.Text(heading).Style(caption, s.TextColor(ink))
 		a.afterQueueControls(f)
 		ui.Button("完成").Style(smallButton).OnClick(func() { open.Set(false) })
 	})
