@@ -107,6 +107,7 @@ func importWithCopies(current *model.Settings, data []byte, local localEntry) (n
 	next.Selected = len(next.Profiles) + selected
 	for _, p := range profiles {
 		copied := p.Duplicate(Unique(next, p.Name))
+		copied.ADBDebug = model.ADBDebug{}
 		copied.Device["adb"] = model.DefaultADB
 		copied.Device["launch"], copied.Device["avd_name"] = "", ""
 		copied.AfterQueue = nil
@@ -147,10 +148,10 @@ func importWithCopies(current *model.Settings, data []byte, local localEntry) (n
 	return next, msg.String(), nil
 }
 
-// Export serializes a single profile as pretty-printed JSON, stripping only
-// push credentials and leaving all other fields untouched.
+// Export omits push credentials and the inactive local ADB connection.
 func Export(p model.Profile) ([]byte, error) {
 	clean := p.WithoutPush()
+	clean.ADBDebug = model.ADBDebug{}
 	if err := clean.Validate(); err != nil {
 		return nil, err
 	}

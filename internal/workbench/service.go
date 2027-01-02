@@ -39,16 +39,16 @@ type service struct {
 	waiting          []model.Profile
 	revisits         []*rest.Revisit
 	closing, editing bool
-	foreground          int
-	status              Status
-	maintenance         maintenance
-	lastMinute          time.Time
-	release             client.Release
-	prepared            *client.Prepared
-	autoBlocked         bool
-	update              func(context.Context, string, string, string, update.Options, func(string)) error
-	performRun          func(context.Context, model.Profile, string, *rest.Revisit, func(string)) error
-	performHost         func(context.Context, string, map[string]any) error
+	foreground       int
+	status           Status
+	maintenance      maintenance
+	lastMinute       time.Time
+	release          client.Release
+	prepared         *client.Prepared
+	autoBlocked      bool
+	update           func(context.Context, string, string, string, update.Options, func(string)) error
+	performRun       func(context.Context, model.Profile, string, *rest.Revisit, func(string)) error
+	performHost      func(context.Context, string, map[string]any) error
 }
 
 type operation struct {
@@ -102,6 +102,24 @@ func Start(home string, file *store.SettingsFile, settings *model.Settings, runn
 	}
 	a.RunOnce = s.runOnce
 	a.Perform = s.perform
+	if !store.TestMode() {
+		a.RenameAVD = device.RenameAVD
+		a.RunningAVDInfo = device.RunningAVDInfo
+	}
+	a.RunningAVDs = device.RunningAVDs
+	a.StartAVD = s.startAVD
+	a.ResolveAVD = s.resolveAVD
+	a.CreateAVD = s.createAVD
+	a.AVDApps = s.avdApps
+	a.AVDShortcut = s.avdShortcut
+	a.CloseAVD = s.closeAVD
+	a.ViewAVD = s.viewAVD
+	a.DefaultAVDMode = s.defaultAVDMode
+	a.SetDefaultAVDMode = s.setDefaultAVDMode
+	a.SetAVDMode = s.setAVDMode
+	a.AVDInstanceIcon = s.avdInstanceIcon
+	a.SetAVDInstanceIcon = s.setAVDInstanceIcon
+	a.AVDLauncher = s.avdLauncher
 	a.CheckAPK = s.checkAPK
 	a.OpenViewer = s.openViewer
 	a.HasAVDIcon = func(profileID string) bool { return device.HasProfileIcon(s.editor.home, profileID) }
@@ -194,7 +212,9 @@ func (s *service) snapshot() Status {
 
 var labels = map[string]string{
 	"run-once": "临时运行", "run": "执行任务队列", "run-one": "单项运行", "run-from": "从此项运行", "scheduled": "定时运行", "rest": "智能休息",
-	"setup-avd": "安装并配置 AVD", "install-apk": "安装游戏 APK",
+	"avd-mode": "切换 AVD 显示模式", "avd-instance-icon": "设置 AVD 图标", "avd-launcher": "创建 AVD 快捷方式",
+	"avd-start": "启动 AVD", "avd-apps": "读取 AVD 应用", "avd-shortcut": "创建应用快捷方式", "avd-close": "关闭 AVD",
+	"resolve-avd": "选择 AVD", "setup-avd": "创建 AVD", "install-apk": "安装游戏 APK",
 	"check-apk": "检查游戏 APK", "update-apk": "更新游戏 APK", "apk-settings": "打开游戏内更新设置",
 	"avd-icon-extract": "从已安装游戏提取图标", "avd-icon-file": "设置 AVD 窗口图标", "avd-icon-clear": "恢复默认图标",
 	"connect": "测试连接", "detect-adb": "检测 ADB", "launch-game": "启动游戏", "verify": "离线验证",
@@ -375,4 +395,16 @@ func (s *service) perform(ctx context.Context, name, arg string, log func(string
 			return s.tool(ctx, cfg, p, name, arg, log)
 		}
 	})
+}
+
+func (s *service) viewAVD(t device.AVDTarget, control bool) error {
+	// Reuse the matching profile's game icon, region and viewer when possible.
+	cfg := s.editor.settings()
+	if p := cfg.Profiles[cfg.Selected]; p.Device["avd_name"] == t.Name && p.Device["address"] == t.Address && p.Device["adb"] == t.ADB {
+		return s.viewers.open(s.editor.home, s.runner.Binary, p, control)
+	}
+	p := model.BlankProfile(t.Name)
+	p.ID = "avd-" + t.Name
+	p.Device["avd_name"], p.Device["address"], p.Device["adb"] = t.Name, t.Address, t.ADB
+	return s.viewers.open(s.editor.home, s.runner.Binary, p, control)
 }

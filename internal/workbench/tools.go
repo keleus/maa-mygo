@@ -38,28 +38,6 @@ func (s *service) tool(ctx context.Context, cfg *model.Settings, p model.Profile
 		return err
 	}
 	switch name {
-	case "setup-avd":
-		binding, err := device.SetupAVD(ctx, cfg, arg, log)
-		if err != nil {
-			return err
-		}
-		_, err = s.editor.configure(func(current *model.Settings) error {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			target := &current.Profiles[current.Selected]
-			if target.ID != p.ID || !reflect.DeepEqual(target.Device, p.Device) {
-				return errors.New("设备配置已变化，未修改当前绑定")
-			}
-			target.Device = binding
-			return nil
-		})
-		if err == nil && arg != "" {
-			if device.CacheProfileIconFromAPK(home, p.ID, arg) == nil {
-				s.viewers.refreshIcon(p.ID)
-			}
-		}
-		return err
 	case "apk-settings":
 		return device.OpenGameUpdateSettings(ctx, p, log)
 	case "install-apk":
@@ -418,4 +396,105 @@ func (s *service) checkAPK(ctx context.Context, path string, report func(string)
 		return nil
 	})
 	return result, err
+}
+
+func (s *service) createAVD(ctx context.Context, setup device.AVDSetup, log func(string)) error {
+	return s.manual(ctx, "setup-avd", log, func(ctx context.Context, log func(string)) error {
+		cfg := s.editor.settings()
+		p := cfg.Profiles[cfg.Selected]
+		binding, err := device.SetupAVD(ctx, cfg, setup, log)
+		if err != nil {
+			return err
+		}
+		if !setup.Hidden {
+			defer func() {
+				if ctx.Err() == nil {
+					target := device.AVDTarget{Name: setup.Name, Address: binding["address"].(string), ADB: binding["adb"].(string)}
+					if err := s.viewAVD(target, true); err != nil {
+						log("请在管理列表点「查看」重新打开画面 · " + err.Error())
+					}
+				}
+			}()
+		}
+		if !setup.Bind {
+			return nil
+		}
+		_, err = s.editor.configure(func(current *model.Settings) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			target := &current.Profiles[current.Selected]
+			if target.ID != p.ID || !reflect.DeepEqual(target.Device, p.Device) {
+				return errors.New("设备配置已变化，未修改当前绑定")
+			}
+			if p.Device["avd_name"] == "" {
+				target.ADBDebug = model.ADBDebug{
+					Address: p.Device["address"].(string), ADB: p.Device["adb"].(string),
+					Launch: p.Device["launch"].(string), Hidden: p.Device["launch_hidden"].(bool),
+					Fullscreen: p.Device["bluestacks_fullscreen"].(bool),
+				}
+			}
+			target.Device = binding
+			return nil
+		})
+		if err == nil && setup.APK != "" {
+			if device.CacheProfileIconFromAPK(s.editor.home, p.ID, setup.APK) == nil {
+				s.viewers.refreshIcon(p.ID)
+			}
+		}
+		return err
+	})
+}
+
+func (s *service) avdApps(ctx context.Context, name, adb string, log func(string)) (apps device.AVDApps, err error) {
+	err = s.manual(ctx, "avd-apps", log, func(ctx context.Context, log func(string)) error {
+		var e error
+		apps, e = device.ListAVDApps(ctx, s.editor.settings(), name, adb, log)
+		return e
+	})
+	return apps, err
+}
+
+func (s *service) avdShortcut(ctx context.Context, target device.AVDTarget, pkg, dest string, log func(string)) error {
+	return s.manual(ctx, "avd-shortcut", log, func(ctx context.Context, log func(string)) error {
+		return device.CreateAVDShortcut(ctx, target, pkg, dest, log)
+	})
+}
+
+func (s *service) startAVD(ctx context.Context, name, adb string, hidden bool, log func(string)) error {
+	return s.manual(ctx, "avd-start", log, func(ctx context.Context, log func(string)) error {
+		target, err := device.StartManagedAVD(ctx, s.editor.settings(), name, adb, hidden, log)
+		if err != nil || hidden {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return s.viewAVD(target, true)
+	})
+}
+
+func (s *service) closeAVD(ctx context.Context, target device.AVDTarget, log func(string)) error {
+	if _, ok := model.AVDPort(target.Address); !ok || !model.ValidAVDName(target.Name) {
+		return errors.New("请先选择有效的 AVD")
+	}
+	return s.manual(ctx, "avd-close", log, func(ctx context.Context, log func(string)) error {
+		log("正在关闭 " + target.Name + " · " + target.Address)
+		if err := host.Perform(ctx, "close_emulator", map[string]any{
+			"avd_name": target.Name, "address": target.Address, "adb": target.ADB,
+		}); err != nil {
+			return err
+		}
+		s.viewers.closeTarget(target.Name, target.Address)
+		return nil
+	})
+}
+
+func (s *service) resolveAVD(ctx context.Context, name, adb string, log func(string)) (target device.AVDTarget, err error) {
+	err = s.manual(ctx, "resolve-avd", log, func(ctx context.Context, log func(string)) error {
+		var e error
+		target, e = device.ResolveAVD(ctx, s.editor.settings(), name, adb)
+		return e
+	})
+	return target, err
 }

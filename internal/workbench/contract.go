@@ -4,6 +4,7 @@ package workbench
 import (
 	"context"
 
+	"github.com/keleus/maa-mygo/internal/device"
 	"github.com/keleus/maa-mygo/internal/model"
 )
 
@@ -51,28 +52,44 @@ type APKUpdate struct {
 // thread with an independent snapshot and a cancelable context. Empty taskID
 // verifies the enabled queue, otherwise verify only that ID.
 type Actions struct {
-	Save      func(Snapshot) (Snapshot, error)
-	RunOnce   func(context.Context, TemporaryRun, func(string)) error
-	Verify    func(ctx context.Context, draft Snapshot, taskID string, log func(string)) error
-	NewID     func() string
-	Configure func(edit func(*model.Settings) error) (Snapshot, error)
-	CheckAPK   func(context.Context, string, func(string)) (APKUpdate, error)
-	OpenViewer func(profileID string, control bool) error
-	HasAVDIcon func(profileID string) bool
-	Perform    func(ctx context.Context, action, argument string, log func(string)) error
-	Refresh   func() Snapshot
-	Status    func() Status
+	Save               func(Snapshot) (Snapshot, error)
+	RunOnce            func(context.Context, TemporaryRun, func(string)) error
+	Verify             func(ctx context.Context, draft Snapshot, taskID string, log func(string)) error
+	NewID              func() string
+	Configure          func(edit func(*model.Settings) error) (Snapshot, error)
+	RenameAVD          func(string, string) error
+	DefaultAVDMode     func() string
+	SetDefaultAVDMode  func(string) error
+	SetAVDMode         func(context.Context, string, string, string, func(string)) error
+	AVDInstanceIcon    func(string) []byte
+	SetAVDInstanceIcon func(context.Context, string, string, func(string)) error
+	AVDLauncher        func(context.Context, string, string, string, func(string)) error
+	RunningAVDInfo     func(context.Context, device.AVDTarget) device.AVDInfo
+	RunningAVDs        func(context.Context, string) ([]device.AVDTarget, error)
+	StartAVD           func(context.Context, string, string, bool, func(string)) error
+	ResolveAVD         func(context.Context, string, string, func(string)) (device.AVDTarget, error)
+	CreateAVD          func(context.Context, device.AVDSetup, func(string)) error
+	AVDApps            func(context.Context, string, string, func(string)) (device.AVDApps, error)
+	AVDShortcut        func(context.Context, device.AVDTarget, string, string, func(string)) error
+	ViewAVD            func(target device.AVDTarget, control bool) error
+	CloseAVD           func(context.Context, device.AVDTarget, func(string)) error
+	CheckAPK           func(context.Context, string, func(string)) (APKUpdate, error)
+	OpenViewer         func(profileID string, control bool) error
+	HasAVDIcon         func(profileID string) bool
+	Perform            func(ctx context.Context, action, argument string, log func(string)) error
+	Refresh            func() Snapshot
+	Status             func() Status
 	// Changes coalesces updates for the single desktop. Read Status for the latest value.
-	Changes       <-chan struct{}
-	Resume        func()
+	Changes    <-chan struct{}
+	Resume     func()
 	TrimCaches func()
 	Stop       func()
 	Editing    func(bool)
-	Results       func() ([]Result, error)
-	Stages        func(client, query string, openOnly bool) []Stage
-	ItemNames     func() map[string]string
-	Builtins      func(query string) []Result
-	Shifts        *ShiftLibrary
+	Results    func() ([]Result, error)
+	Stages     func(client, query string, openOnly bool) []Stage
+	ItemNames  func() map[string]string
+	Builtins   func(query string) []Result
+	Shifts     *ShiftLibrary
 }
 
 type Result struct{ Name, Summary, Path string }
@@ -85,14 +102,14 @@ type Stage struct {
 type Status struct {
 	Execution      *Execution // latest admitted queue, independent of general history
 	Automatic      bool
-	Busy                          bool
-	Title                         string
-	Lines                         []string // immutable snapshot, shared until the next journal change
-	Completed                     uint64   // detect jobs that started and finished between UI updates
-	Next                          string
-	Client                        string
-	CanDownload                   bool
-	CanInstall                    bool
-	CanAutoInstall                bool
-	Restart                       bool
+	Busy           bool
+	Title          string
+	Lines          []string // immutable snapshot, shared until the next journal change
+	Completed      uint64   // detect jobs that started and finished between UI updates
+	Next           string
+	Client         string
+	CanDownload    bool
+	CanInstall     bool
+	CanAutoInstall bool
+	Restart        bool
 }

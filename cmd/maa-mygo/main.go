@@ -69,7 +69,7 @@ func main() {
 	}
 	if err := run(os.Args[1:]); err != nil {
 		fmt.Fprintln(os.Stderr, err)
-		if len(os.Args) == 1 && !store.TestMode() && !mygo.App.IsReady() {
+		if (len(os.Args) == 1 || os.Args[1] == "--avd-app") && !store.TestMode() && !mygo.App.IsReady() {
 			mygo.App.WhenReady(func() { mygo.Dialog.Error("无法启动 MaaMyGO", err.Error()); mygo.App.Quit() })
 			_ = mygo.App.Run()
 		}
@@ -93,7 +93,7 @@ func arguments(args []string) (op, arg string, err error) {
 		if len(args) != 1 {
 			return "", "", errors.New("此操作不接受参数")
 		}
-	case "--probe-runtime", "--import", "--verify-task", "--config":
+	case "--avd-app", "--probe-runtime", "--import", "--verify-task", "--config":
 		if len(args) != 2 {
 			return "", "", errors.New(usage)
 		}
@@ -114,6 +114,17 @@ func run(args []string) error {
 		return err
 	}
 	switch op {
+	case "--avd-app":
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+		defer cancel()
+		app, icon, err := device.RunAVDShortcut(ctx, arg)
+		if err != nil {
+			return err
+		}
+		return ui.RunViewer(ui.ViewerSpec{
+			AVDName: app.Target.Name, Address: app.Target.Address, ADB: app.Target.ADB,
+			Title: app.Title + " · " + app.Target.Name, Control: true, Icon: icon, Client: device.AVDGameClient(app.Package),
+		}, nil)
 	case "--help":
 		fmt.Println(usage)
 		return nil

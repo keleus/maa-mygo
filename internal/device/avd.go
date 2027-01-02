@@ -109,8 +109,11 @@ func (p *androidPlayer) launchAVD(ctx context.Context) (<-chan error, error) {
 	if grpcPort, ok := AVDGRPCPort(d.address); ok && availableLoopbackPort(grpcPort) {
 		args = append(args, "-grpc", strconv.Itoa(grpcPort), "-grpc-use-token")
 	}
+	if d.launchHidden || d.viewerWindow {
+		args = append(args, "-no-window")
+	}
 	if d.launchHidden {
-		args = append(args, "-no-window", "-no-audio")
+		args = append(args, "-no-audio")
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err

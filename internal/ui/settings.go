@@ -105,7 +105,8 @@ func newSettingsDraft(s *model.Settings) *settingsDraft {
 
 type profileForm struct {
 	*form[model.Profile]
-	bark *ui.Signal[[]*barkDevice]
+	bark  *ui.Signal[[]*barkDevice]
+	debug *ui.Signal[model.ADBDebug]
 }
 
 type barkDevice struct {
@@ -207,7 +208,11 @@ func newProfileForm(p model.Profile) *profileForm {
 			return nil
 		},
 	})
-	return &profileForm{form: f, bark: bark}
+	debug := bind(f, p.ADBDebug, func(p *model.Profile, v model.ADBDebug) error {
+		p.ADBDebug = v
+		return nil
+	})
+	return &profileForm{form: f, bark: bark, debug: debug}
 }
 
 func pushTarget(p *model.Profile, key string) map[string]any {

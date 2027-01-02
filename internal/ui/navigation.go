@@ -127,6 +127,9 @@ func (a *desktop) pageContent(doc *document, q *queue, where page, compact bool,
 			case devicePage:
 				a.device(doc, q)
 				return
+			case avdPage:
+				a.avdOverview(doc, q)
+				return
 			case preferencesPage:
 				a.preferences(doc, q)
 				return

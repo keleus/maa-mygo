@@ -89,8 +89,8 @@ func allowedPlayer(launch, bundle, exe, port string) bool {
 	return slices.Contains(device.BlueStacksAddresses(), "127.0.0.1:"+port)
 }
 
-// Perform is called only after a cancellable countdown and a fresh check
-// against the saved profile, waiting jobs and upcoming timers.
+// Queue completion actions require a countdown and a fresh schedule check.
+// AVD management can also request a confirmed close for one named instance.
 func Perform(ctx context.Context, action string, d map[string]any) error {
 	if err := ctx.Err(); err != nil {
 		return err

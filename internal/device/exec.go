@@ -92,6 +92,10 @@ func openMacApp(ctx context.Context, e *env, args []string) (reply, error) {
 
 // execCommand runs program directly without invoking any shell.
 func execCommand(ctx context.Context, timeout time.Duration, program string, args ...string) (reply, error) {
+	return execCommandInput(ctx, timeout, nil, program, args...)
+}
+
+func execCommandInput(ctx context.Context, timeout time.Duration, input io.Reader, program string, args ...string) (reply, error) {
 	if err := ctx.Err(); err != nil {
 		return reply{}, err
 	}
@@ -103,7 +107,7 @@ func execCommand(ctx context.Context, timeout time.Duration, program string, arg
 	}
 
 	cmd := exec.CommandContext(cmdCtx, program, args...)
-	cmd.Stdin = nil
+	cmd.Stdin = input
 	var stdout, stderr limitedBuffer
 	stdout.max = maxCommandOutput
 	stderr.max = maxCommandOutput

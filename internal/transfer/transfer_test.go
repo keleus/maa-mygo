@@ -832,12 +832,19 @@ func TestWindowsStagePlanKeepsCurrentStage(t *testing.T) {
 
 func TestImportStripsAVDStartup(t *testing.T) {
 	p := model.BlankProfile("external")
+	p.ADBDebug = model.ADBDebug{Address: "127.0.0.1:5555", ADB: "/untrusted/adb", Launch: "/untrusted.app"}
 	p.Device["address"], p.Device["avd_name"] = "emulator-5564", "Test_CN"
+	if data, err := Export(p); err != nil || strings.Contains(string(data), "untrusted") {
+		t.Fatal("export included inactive paths", err)
+	}
 	next, _, err := Import(model.Default(), mustMarshal(t, p))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if next.Profiles[next.Selected].Device["avd_name"] != "" {
 		t.Fatal("import retained AVD startup")
+	}
+	if next.Profiles[next.Selected].ADBDebug != (model.ADBDebug{}) {
+		t.Fatal("import retained manual ADB executable paths")
 	}
 }

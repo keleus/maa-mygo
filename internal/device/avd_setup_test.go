@@ -21,7 +21,7 @@ import (
 func TestAVDSetupIsolation(t *testing.T) {
 	t.Setenv("MAA_MAC_TEST", "1")
 	cfg := model.Default()
-	if _, err := SetupAVD(t.Context(), cfg, "", nil); err == nil || !strings.Contains(err.Error(), "禁止") {
+	if _, err := SetupAVD(t.Context(), cfg, AVDSetup{}, nil); err == nil || !strings.Contains(err.Error(), "禁止") {
 		t.Fatal(err)
 	}
 	if err := InstallAPK(t.Context(), avdProfile(), "/tmp/fixture.apk", nil); err == nil || !strings.Contains(err.Error(), "禁止") {
@@ -35,7 +35,7 @@ func TestAVDRegistrationIsIdempotent(t *testing.T) {
 	dir := filepath.Join(root, name+".avd")
 	index := filepath.Join(root, name+".ini")
 	config := filepath.Join(dir, "config.ini")
-	if err := createAVD(root, name, "original"); err != nil {
+	if err := createAVD(root, name, "original", false, AVDPhone); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(config)
@@ -45,16 +45,16 @@ func TestAVDRegistrationIsIdempotent(t *testing.T) {
 	if err := os.WriteFile(config, []byte("custom"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := createAVD(root, name, "different"); err == nil {
+	if err := createAVD(root, name, "different", false, AVDPhone); err == nil {
 		t.Fatal("claimed another profile's device")
 	}
-	if err := createAVD(root, name, "original"); err != nil {
+	if err := createAVD(root, name, "original", false, AVDPhone); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Remove(index); err != nil {
 		t.Fatal(err)
 	}
-	if err := createAVD(root, name, "original"); err != nil {
+	if err := createAVD(root, name, "original", false, AVDPhone); err != nil {
 		t.Fatal(err)
 	}
 	if b, err := os.ReadFile(config); err != nil || string(b) != "custom" {
@@ -63,13 +63,13 @@ func TestAVDRegistrationIsIdempotent(t *testing.T) {
 	if err := os.WriteFile(index, []byte("path=/other"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := createAVD(root, name, "original"); err == nil {
+	if err := createAVD(root, name, "original", false, AVDPhone); err == nil {
 		t.Fatal("followed a different AVD")
 	}
 	if err := os.Mkdir(filepath.Join(root, "user.avd"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := createAVD(root, "user", "original"); err == nil {
+	if err := createAVD(root, "user", "original", false, AVDPhone); err == nil {
 		t.Fatal("overwrote unrelated directory")
 	}
 }
@@ -283,7 +283,59 @@ func TestSDKPackageIntegrityAndReuse(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if err := e.prepareSDK(ctx, root, func(string) {}); !errors.Is(err, context.Canceled) {
+	if err := e.prepareSDK(ctx, root, false, func(string) {}); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
+	}
+}
+
+func TestAVDGooglePlaySelection(t *testing.T) {
+	e, home := testEnv(t)
+	sdk := filepath.Join(home, "sdk")
+	root := filepath.Join(home, "avd")
+	t.Setenv("ANDROID_AVD_HOME", root)
+	for _, pkg := range sdkPackages {
+		if pkg.dir == systemImage {
+			pkg = googlePlayPackage
+		}
+		for _, file := range pkg.required {
+			path := filepath.Join(sdk, pkg.dir, file)
+			if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+				t.Fatal(err)
+			}
+			mode := os.FileMode(0700)
+			if pkg.dir == googlePlayImage {
+				mode = 0600
+			}
+			if err := os.WriteFile(path, []byte("fixture"), mode); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := e.prepareSDK(t.Context(), sdk, true, func(string) {}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(sdk, systemImage)); !os.IsNotExist(err) {
+		t.Fatal("unexpected AOSP download")
+	}
+	for _, play := range []bool{true, false} {
+		id, image, enabled, edition := "Standard", systemImage, "no", "AOSP"
+		if play {
+			id, image, enabled, edition = "Play", googlePlayImage, "yes", "Google Play"
+		}
+		if err := createAVD(root, id, "owner", play, AVDTablet); err != nil {
+			t.Fatal(err)
+		}
+		_, _, data := avdConfig(id)
+		cfg := avdProperties(data)
+		if cfg["image.sysdir.1"] != image+"/" || cfg["PlayStore.enabled"] != enabled || LocalAVDInfo(id).Edition != edition {
+			t.Fatal(cfg)
+		}
+	}
+}
+
+func TestViewerGameRegion(t *testing.T) {
+	apps := []string{"com.android.settings", androidGames["Bilibili"], androidGames["Official"]}
+	if ViewerGame(apps, "Official") != androidGames["Official"] || ViewerGame(apps, "") != androidGames["Bilibili"] || ViewerGame(apps[:1], "Official") != "" {
+		t.Fatal("unexpected app selection")
 	}
 }

@@ -10,3 +10,12 @@ var androidGames = map[string]string{
 	"YoStarKR": "com.YoStarKR.Arknights",
 	"txwy":     "tw.txwy.and.arknights",
 }
+
+func AVDGameClient(pkg string) string {
+	for client, name := range androidGames {
+		if pkg == name {
+			return client
+		}
+	}
+	return ""
+}

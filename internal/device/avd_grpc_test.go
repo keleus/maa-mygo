@@ -326,3 +326,121 @@ func TestProfileIconStorageAndAPKFallback(t *testing.T) {
 		t.Fatalf("expected test isolation error, got %v", err)
 	}
 }
+
+// The fake accepts a fixed command and records stdin separately, so a test
+// fails if any typed text is interpolated into an adb command.
+func keyboardTarget(t *testing.T) AVDTarget {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("MAA_MAC_TEST", "1")
+	t.Setenv("MAA_MAC_HOME", home)
+	adb := filepath.Join(home, "fake-adb")
+	script := `#!/bin/sh
+[ "$1" = -s ] && [ "$2" = emulator-5554 ] || exit 1
+if [ "$3 $4 $5" = "emu avd name" ]; then
+ printf 'Sample\nOK\n'
+ exit 0
+fi
+printf '%s\n' "$@" >> "$MAA_MAC_HOME/args"
+cat >> "$MAA_MAC_HOME/input"
+`
+	if err := os.WriteFile(adb, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	return AVDTarget{Name: "Sample", Address: "emulator-5554", ADB: adb}
+}
+
+func TestViewerADBKeyboard(t *testing.T) {
+	target := keyboardTarget(t)
+	home := filepath.Dir(target.ADB)
+	bad := target
+	bad.Name = "Different"
+	if err := SendViewerText(t.Context(), nil, bad, "1"); err == nil {
+		t.Fatal("wrong AVD")
+	}
+	for _, s := range []string{"中文", "a\nb", strings.Repeat("a", 257), "a\x00b"} {
+		if err := SendViewerText(t.Context(), nil, target, s); err == nil {
+			t.Fatal("unsafe fallback")
+		}
+	}
+	if _, err := os.Stat(filepath.Join(home, "args")); !os.IsNotExist(err) {
+		t.Fatal("unexpected adb command")
+	}
+	text := "1234 %s $HOME ' \" ; & \\"
+	if err := SendViewerText(t.Context(), nil, target, text); err != nil {
+		t.Fatal(err)
+	}
+	args, err := os.ReadFile(filepath.Join(home, "args"))
+	if err != nil || bytes.Contains(args, []byte("1234")) || !bytes.Contains(args, []byte("shell\n-T\n")) {
+		t.Fatal("unexpected adb args", err)
+	}
+	got, err := os.ReadFile(filepath.Join(home, "input"))
+	if err != nil || string(got) != strings.ReplaceAll(text, "%s", "%\ns")+"\n" {
+		t.Fatal("incorrect stdin", err)
+	}
+}
+
+func TestViewerClipboardAndKeyboardRPC(t *testing.T) {
+	target := keyboardTarget(t)
+	var mu sync.Mutex
+	var events []string
+	var clip []byte
+	stale := true
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		payload, err := readGRPCFrame(r.Body)
+		if err != nil {
+			t.Error(err)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		method := strings.TrimPrefix(r.URL.Path, grpcServicePrefix)
+		events = append(events, method)
+		var reply []byte
+		switch method {
+		case "sendKey":
+			if !bytes.Equal(payload, appendProtoBytes(nil, 5, []byte("019a!%s"))) {
+				t.Error("expected only KeyboardEvent.text")
+			}
+		case "setClipboard":
+			if !bytes.Equal(payload, appendProtoBytes(nil, 1, []byte("中文\n"))) {
+				t.Error("expected ClipData.text")
+			}
+			clip = payload
+		case "getClipboard":
+			reply = clip
+			if stale {
+				reply = appendProtoBytes(nil, 1, []byte("old"))
+				stale = false
+			}
+		default:
+			t.Error("unexpected RPC")
+		}
+		w.Header().Set("Content-Type", "application/grpc")
+		w.Header().Set("Trailer", "Grpc-Status")
+		writeGRPCMsg(w, reply)
+		w.Header().Set("Grpc-Status", "0")
+	})
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: h2c.NewHandler(handler, &http2.Server{})}
+	go func() { _ = srv.Serve(ln) }()
+	defer srv.Close()
+	c := NewGRPCClient(ln.Addr().(*net.TCPAddr).Port, "test")
+	defer c.Close()
+	for _, s := range []string{"019a!%s", "中文\n"} {
+		if err := SendViewerText(t.Context(), c, target, s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if strings.Join(events, ",") != "sendKey,setClipboard,getClipboard,getClipboard" {
+		t.Fatal(events)
+	}
+	args, err := os.ReadFile(filepath.Join(filepath.Dir(target.ADB), "args"))
+	if err != nil || string(args) != "-s\nemulator-5554\nshell\ninput\nkeyevent\nKEYCODE_PASTE\n" {
+		t.Fatal("expected one paste", err)
+	}
+}

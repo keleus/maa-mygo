@@ -3,18 +3,28 @@ package ui
 import (
 	"context"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/keleus/maa-mygo/internal/device"
+	"github.com/keleus/maa-mygo/internal/model"
 	"github.com/keleus/maa-mygo/internal/workbench"
 )
 
 type avdDialog struct {
-	profileID string
-	name      string
-	apk       *ui.Signal[string]
+	fromPage, stopped            bool
+	info                         map[string]device.AVDInfo
+	renameID                     string
+	profileID                    string
+	name                         string
+	form                         *profileForm
+	page, apk, newName, selected *ui.Signal[string]
+	reporting                    *ui.Signal[bool]
+	bind, hidden                 *ui.Signal[bool]
+	apps                         *ui.Signal[*device.AVDApps]
 }
 
 func (a *desktop) openAVDViewer(profileID string, control bool) {
@@ -31,41 +41,128 @@ func (a *desktop) openAVDViewer(profileID string, control bool) {
 	}
 }
 
-func (a *desktop) avdButton(f *profileForm) {
-	ui.Button(func() string {
-		if strings.TrimSpace(f.text["avd_name"].Get()) != "" {
-			return "安装或更新游戏"
-		}
-		return "一键安装 AVD"
-	}).Style(smallButton).Disabled(a.noAction).OnClick(func() {
-		id := ""
-		if q := a.doc.Peek().queue(); q != nil {
-			id = q.profile.ID
-		}
-		a.avdEdit.Set(&avdDialog{profileID: id, name: strings.TrimSpace(f.text["avd_name"].Peek()), apk: ui.NewSignal("")})
-	})
+func (a *desktop) openAVDManager(id string) { a.openAVDDialog(id, "list") }
+
+func (a *desktop) openAVDDialog(id, page string) {
+	f := a.doc.Peek().settings.profiles[id]
+	if f == nil {
+		return
+	}
+	a.avdEdit.Set(newAVDDialog(id, f, page))
 }
 
-func (a *desktop) avdViewerButton(f *profileForm) {
-	ui.Show(func() bool { return strings.TrimSpace(f.text["avd_name"].Get()) != "" && a.actions.OpenViewer != nil }, func() {
-		ui.Button("查看游戏").Style(smallButton).OnClick(func() {
-			id := ""
-			if q := a.doc.Peek().queue(); q != nil {
-				id = q.profile.ID
+func newAVDDialog(id string, f *profileForm, page string) *avdDialog {
+	name := strings.TrimSpace(f.text["avd_name"].Peek())
+	return &avdDialog{profileID: id, form: f, name: name, page: ui.NewSignal(page), selected: ui.NewSignal(name), reporting: ui.NewSignal(false), apk: ui.NewSignal(""),
+		newName: ui.NewSignal("MaaMyGO_" + model.NewID()[:8]), bind: ui.NewSignal(name == "" && f.text["touch"].Peek() != "MacPlayTools"),
+		hidden: ui.NewSignal(f.flag["launch_hidden"].Peek()), apps: ui.NewSignal[*device.AVDApps](nil)}
+}
+
+func (a *desktop) avdDetails(d *avdDialog, page string) {
+	d.page.Set(page)
+	if d.fromPage {
+		a.avdEdit.Set(d)
+	}
+}
+
+func (a *desktop) avdDialog(d *avdDialog, panel ui.Element) {
+	panel.Label("AVD 管理").Style(dialogWidth(550), s.MaxHeight(s.Percent(96)), s.Padding(18), s.Gap(14))
+	ui.Row().Style(s.NoShrink(true), s.Gap(8)).Children(func() {
+		ui.Text(func() string {
+			if d.page.Get() == "display" {
+				return "显示与图标"
 			}
-			a.openAVDViewer(id, false)
+			if d.page.Get() == "rename" {
+				return "重命名 AVD"
+			}
+			if d.page.Get() == "pick" {
+				return "选择 AVD"
+			}
+			return "AVD 管理"
+		}).Style(title)
+		ui.Spacer()
+		ui.Show(func() bool { return !d.fromPage && d.page.Get() != "list" }, func() {
+			ui.Button(func() string {
+				if d.page.Get() == "pick" {
+					return "管理实例"
+				}
+				return "返回列表"
+			}).Style(smallButton).Disabled(a.noAction).OnClick(func() { d.apk.Set(""); d.reporting.Set(false); d.page.Set("list") })
+		})
+		ui.Button(func() string {
+			if d.page.Get() == "list" || d.page.Get() == "apps" || d.page.Get() == "display" {
+				return "关闭"
+			}
+			return "取消"
+		}).Style(smallButton).Disabled(func() bool { return a.picking.Get() }).OnClick(func() {
+			if job := a.job.Peek(); job != nil && (job.action == "resolve-avd" || d.page.Peek() == "pending" && job.action == "avd-apps") {
+				a.stop()
+			}
+			a.avdEdit.Set(nil)
+		})
+	})
+	ui.DynamicOn(d.page.Get, func(page string) {
+		ui.ScrollView().Style(s.MaxHeight(490), s.MinHeight(0), s.Gap(13)).Children(func() {
+			switch page {
+			case "display":
+				a.avdDisplaySettings(d)
+			case "rename":
+				a.avdRename(d)
+			case "pending":
+				ui.Text(d.selected.Get).Style(caption, s.SingleLine(true))
+			case "list", "pick":
+				a.avdList(d, page == "pick", func() { a.openAVDDialog(d.profileID, page) })
+			case "bind":
+				a.avdBinding(d)
+			case "apps":
+				a.avdApplications(d)
+			case "new", "game":
+				a.avdInstall(d, page == "new")
+			}
+		})
+	})
+	ui.Show(d.reporting.Get, func() {
+		ui.Row().Style(s.NoShrink(true), s.Gap(8)).Children(func() {
+			ui.Text(func() string { return a.status.Get().text }).Style(muted, flex)
+			ui.Show(func() bool { return a.job.Get() != nil }, func() { ui.Button("停止").Style(smallButton).Disabled(a.stopping.Get).OnClick(a.stop) })
 		})
 	})
 }
 
-func (a *desktop) avdDialog(d *avdDialog, panel ui.Element) {
-	setup := d.name == ""
-	action, confirm := "install-apk", "首次安装"
-	panel.Label("Android 模拟器").Style(dialogWidth(470), s.Gap(14))
+func (a *desktop) avdInstall(d *avdDialog, setup bool) {
+	confirm := "首次安装"
+	var nameProblem func() string
+	googlePlay := ui.NewSignal(false)
+	mode := ui.NewSignal(a.defaultAVDMode())
 	if setup {
-		action, confirm = "setup-avd", "同意协议并安装"
-		ui.Text("安装 Android 模拟器").Style(title)
-		ui.Text("从 Google 下载缺少的模拟器、ADB 和 Android 15 ARM64 镜像（约 1.2 GB）。创建并启动 4 核、4 GB 内存的虚拟机，成功后切换当前配置的设备。").Style(muted)
+		confirm = "同意协议并安装"
+		ui.Row().Style(s.Wrap(true), s.Gap(10), s.NoShrink(true)).Children(func() {
+			ui.Column().Style(flex, s.MinWidth(170)).Children(func() { a.textOption(d.newName, "新 AVD 名称", "") })
+			a.choices(mode, "显示模式", avdModes...)
+		})
+		names, _ := device.LocalAVDs()
+		nameProblem = func() string {
+			name := strings.TrimSpace(d.newName.Get())
+			if !model.ValidAVDName(name) {
+				return "请用字母、数字或下划线开头，名称中可包含点和连字符。"
+			}
+			if slices.Contains(names, name) {
+				return "已存在同名虚拟机，请更换名称。"
+			}
+			return ""
+		}
+		ui.Show(func() bool { return nameProblem() != "" }, func() { ui.Text(nameProblem).Style(muted, s.TextColor(s.Palette.Danger)) })
+		a.flag(googlePlay, "包含 Google Play 商店和服务")
+		ui.Text(func() string {
+			if googlePlay.Get() {
+				return "Android 15 ARM64 · Google Play 版 · 4 核 / 4 GB。首次下载约 2.2 GB，不会更换已有实例的镜像。"
+			}
+			return "Android 15 ARM64 · AOSP 版 · 4 核 / 4 GB。首次下载约 1.2 GB，不含 Google 商店和服务。"
+		}).Style(muted)
+		if d.form.text["touch"].Peek() != "MacPlayTools" {
+			a.flag(d.bind, "创建后绑定到当前配置")
+		}
+		a.flag(d.hidden, "在后台启动模拟器")
 		ui.Button("查看 Android SDK 许可协议").Style(smallButton).OnClick(func() {
 			if err := mygo.Shell.OpenExternal("https://developer.android.com/studio/terms"); err != nil {
 				a.fail(err)
@@ -138,16 +235,41 @@ func (a *desktop) avdDialog(d *avdDialog, panel ui.Element) {
 	})
 	ui.Text("请自行选择可信来源的 APK。客户端不会下载游戏、代为登录或保存安装包路径。").Style(muted)
 	ui.Row().Style(s.Justify(s.End), s.Gap(8), s.Wrap(true)).Children(func() {
-		ui.Button("取消").Disabled(func() bool { return a.picking.Get() }).OnClick(func() { a.avdEdit.Set(nil) })
 		if !setup {
 			ui.Button("更新游戏 APK…").Disabled(func() bool { return a.noAction() || a.actions.CheckAPK == nil || d.apk.Get() == "" }).OnClick(func() {
 				a.avdEdit.Set(nil)
 				a.checkAPK(d.apk.Peek())
 			})
 		}
-		ui.PrimaryButton(confirm).Disabled(func() bool { return a.noAction() || !setup && d.apk.Get() == "" }).OnClick(func() {
+		ui.PrimaryButton(confirm).Disabled(func() bool {
+			if setup {
+				return a.noAction() || a.actions.CreateAVD == nil || nameProblem() != ""
+			}
+			return a.noAction() || d.apk.Get() == ""
+		}).OnClick(func() {
+			if !setup {
+				a.avdEdit.Set(nil)
+				a.perform("install-apk", d.apk.Peek())
+				return
+			}
+			req := device.AVDSetup{Name: strings.TrimSpace(d.newName.Peek()), APK: d.apk.Peek(), Bind: d.bind.Peek(), Hidden: d.hidden.Peek(), GooglePlay: googlePlay.Peek(), Mode: mode.Peek()}
 			a.avdEdit.Set(nil)
-			a.perform(action, d.apk.Peek())
+			if !a.savePending() {
+				return
+			}
+			create := a.actions.CreateAVD
+			a.startThen("setup-avd", "正在创建 AVD…", "已创建 "+req.Name, func(ctx context.Context, log func(string)) error {
+				return create(ctx, req, log)
+			}, func() {
+				if d.fromPage {
+					d.selected.Set(req.Name)
+					return
+				}
+				a.openAVDManager(d.profileID)
+				if current := a.avdEdit.Peek(); current != nil {
+					current.selected.Set(req.Name)
+				}
+			})
 		})
 	})
 }

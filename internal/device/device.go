@@ -142,6 +142,7 @@ type deviceConfig struct {
 	launch               string
 	avdName              string
 	launchHidden         bool
+	viewerWindow         bool // use MaaMyGO for display, keep emulator audio
 	bluestacksFullscreen bool
 	waitSeconds          int
 }
@@ -438,7 +439,7 @@ func (e *env) prepare(ctx context.Context, layers []string, p *model.Profile, mo
 		return ctx.Err()
 	}
 	if explicit {
-		return errors.New("请在设备连接页填写 AVD 名称或开启蓝叠 Desktop 自动启动")
+		return errors.New("请在「AVD 管理」中绑定虚拟机，或开启蓝叠 Desktop 自动启动")
 	}
 
 	if err := e.launchApp(ctx, p, d, log); err != nil {

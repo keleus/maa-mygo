@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/keleus/maa-mygo/internal/device"
 	"github.com/keleus/maa-mygo/internal/model"
 	"github.com/keleus/maa-mygo/internal/store"
 )
@@ -112,7 +113,7 @@ func (m *viewerManager) open(home, binary string, p model.Profile, control bool)
 	address = strings.TrimSpace(address)
 	adb = strings.TrimSpace(adb)
 	if avdName == "" {
-		return errors.New("当前配置未绑定 AVD，请先配置或一键安装 AVD")
+		return errors.New("当前配置未绑定 AVD，请先在「AVD 管理」中绑定虚拟机")
 	}
 	if _, ok := model.AVDPort(address); !ok {
 		return errors.New("AVD 序列号格式无效，应为 emulator-5554 这类偶数端口地址")
@@ -124,9 +125,9 @@ func (m *viewerManager) open(home, binary string, p model.Profile, control bool)
 	m.mu.Lock()
 	if existing, ok := m.viewers[p.ID]; ok {
 		if existing.avdName == avdName && existing.address == address && existing.adb == adb {
-			err := existing.send(viewerCommand{Op: "focus"})
-			if err == nil && control {
-				err = existing.send(viewerCommand{Op: "control", Enabled: true})
+			err := existing.send(viewerCommand{Op: "control", Enabled: control})
+			if err == nil {
+				err = existing.send(viewerCommand{Op: "focus"})
 			}
 			m.mu.Unlock()
 			if err == nil {
@@ -145,7 +146,11 @@ func (m *viewerManager) open(home, binary string, p model.Profile, control bool)
 	}
 	m.mu.Unlock()
 
-	title := fmt.Sprintf("明日方舟 · %s", avdName)
+	display := device.LocalAVDInfo(avdName).DisplayName
+	title := fmt.Sprintf("明日方舟 · %s", display)
+	if strings.HasPrefix(p.ID, "avd-") {
+		title = "Android · " + display
+	}
 	spec := viewerSpec{
 		Home:      home,
 		ProfileID: p.ID,
@@ -188,10 +193,16 @@ func (m *viewerManager) refreshIcon(profileID string) {
 	}
 }
 
-func (m *viewerManager) closeAll() {
+func (m *viewerManager) closeAll() { m.closeTarget("", "") }
+
+// Empty name closes all viewers during desktop shutdown.
+func (m *viewerManager) closeTarget(name, address string) {
 	m.mu.Lock()
 	all := make([]*managedViewer, 0, len(m.viewers))
 	for id, mv := range m.viewers {
+		if name != "" && (mv.avdName != name || mv.address != address) {
+			continue
+		}
 		all = append(all, mv)
 		delete(m.viewers, id)
 	}
@@ -201,5 +212,19 @@ func (m *viewerManager) closeAll() {
 		if mv.stdin != nil {
 			_ = mv.stdin.Close()
 		}
+	}
+}
+
+func (m *viewerManager) refreshInstanceIcon(id string) {
+	m.mu.Lock()
+	var targets []*managedViewer
+	for _, v := range m.viewers {
+		if v.avdName == id {
+			targets = append(targets, v)
+		}
+	}
+	m.mu.Unlock()
+	for _, v := range targets {
+		_ = v.send(viewerCommand{Op: "icon"})
 	}
 }

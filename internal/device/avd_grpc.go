@@ -225,7 +225,8 @@ func (c *GRPCClient) SendKey(ctx context.Context, key string) error {
 
 // ViewToPanel maps a pixel coordinate (x, y) on the upright rendered frame
 // (imgW x imgH) to the display panel's natural unrotated pixel coordinates
-// expected by EmulatorController.sendTouch.
+// expected by EmulatorController.sendTouch. Rotation counts clockwise quarter
+// turns applied to the original pixels, not Android Surface rotation values.
 func ViewToPanel(x, y, imgW, imgH, rotation int) (int32, int32) {
 	if imgW <= 0 || imgH <= 0 {
 		return 0, 0
@@ -233,11 +234,11 @@ func ViewToPanel(x, y, imgW, imgH, rotation int) (int32, int32) {
 	x = min(max(x, 0), imgW-1)
 	y = min(max(y, 0), imgH-1)
 	switch rotation {
-	case 1: // LANDSCAPE (90° CCW)
+	case 1: // 90° clockwise
 		return int32(y), int32(imgW - 1 - x)
 	case 2: // REVERSE_PORTRAIT (180°)
 		return int32(imgW - 1 - x), int32(imgH - 1 - y)
-	case 3: // REVERSE_LANDSCAPE (270° CCW)
+	case 3: // 270° clockwise
 		return int32(imgH - 1 - y), int32(x)
 	default: // PORTRAIT (0°)
 		return int32(x), int32(y)
@@ -420,9 +421,26 @@ func SendFallbackSwipe(ctx context.Context, adb, serial, avdName string, x1, y1,
 // SendFallbackKey sends an Android keyevent via ADB when gRPC is unavailable.
 func SendFallbackKey(ctx context.Context, adb, serial, avdName, key string) error {
 	code := map[string]string{
-		"GoBack":    "KEYCODE_BACK",
-		"GoHome":    "KEYCODE_HOME",
-		"AppSwitch": "KEYCODE_APP_SWITCH",
+		"GoBack":        "KEYCODE_BACK",
+		"Paste":         "KEYCODE_PASTE",
+		"Enter":         "KEYCODE_ENTER",
+		"Backspace":     "KEYCODE_DEL",
+		"Delete":        "KEYCODE_FORWARD_DEL",
+		"Tab":           "KEYCODE_TAB",
+		"ArrowLeft":     "KEYCODE_DPAD_LEFT",
+		"ArrowRight":    "KEYCODE_DPAD_RIGHT",
+		"ArrowUp":       "KEYCODE_DPAD_UP",
+		"ArrowDown":     "KEYCODE_DPAD_DOWN",
+		"Home":          "KEYCODE_MOVE_HOME",
+		"End":           "KEYCODE_MOVE_END",
+		"GoHome":        "KEYCODE_HOME",
+		"AppSwitch":     "KEYCODE_APP_SWITCH",
+		"AllApps":       "KEYCODE_ALL_APPS",
+		"VolumeUp":      "KEYCODE_VOLUME_UP",
+		"VolumeDown":    "KEYCODE_VOLUME_DOWN",
+		"VolumeMute":    "KEYCODE_VOLUME_MUTE",
+		"Notifications": "KEYCODE_NOTIFICATION",
+		"Settings":      "KEYCODE_SETTINGS",
 	}[key]
 	if code == "" {
 		return nil
@@ -436,7 +454,10 @@ func SendFallbackKey(ctx context.Context, adb, serial, avdName, key string) erro
 			return err
 		}
 	}
-	_, err := e.run(ctx, 3*time.Second, adb, "-s", serial, "shell", "input", "keyevent", code)
+	r, err := e.run(ctx, 3*time.Second, adb, "-s", serial, "shell", "input", "keyevent", code)
+	if err == nil && !r.Success {
+		return errors.New("Android 未能处理按键")
+	}
 	return err
 }
 

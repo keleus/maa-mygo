@@ -162,6 +162,8 @@ func AVDPort(address string) (string, bool) {
 
 var avdNamePattern = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$`)
 
+func ValidAVDName(name string) bool { return avdNamePattern.MatchString(name) }
+
 func ValidateAVD(name, address, launch, touch string) error {
 	if name == "" {
 		return nil
@@ -172,7 +174,7 @@ func ValidateAVD(name, address, launch, touch string) error {
 	if launch != "" {
 		return errors.New("自动启动 AVD 时请清空「启动应用」")
 	}
-	if !avdNamePattern.MatchString(name) {
+	if !ValidAVDName(name) {
 		return errors.New("请填写有效的 AVD 名称，仅支持英文字母、数字、点、下划线和连字符")
 	}
 	return nil

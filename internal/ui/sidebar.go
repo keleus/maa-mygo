@@ -13,6 +13,7 @@ var pageSymbols = map[page]*ui.SVG{
 	historyPage:     glyph("M3 11A9 9 0 1 1 6 19 M3 5v6h6 M12 7v5l4 2"),
 	resultsPage:     glyph("M3 9V5q0-2 2-2h4 M15 3h4q2 0 2 2v4 M21 15v4q0 2-2 2h-4 M9 21H5q-2 0-2-2v-4 M7 12l3 3 7-7"),
 	devicePage:      glyph("M7 5H4q-2 0-2 2v9q0 2 2 2h7 M4 21h7 M8 18v3 M9 5h7q2 0 2 2 M15 9h5q2 0 2 2v9q0 1-2 1h-5q-1 0-1-1v-9q0-2 1-2 M17 18h2"),
+	avdPage:         glyph("M8 2h8q2 0 2 2v16q0 2-2 2H8q-2 0-2-2V4q0-2 2-2 M10 18h4 M10 7l5 3-5 3Z"),
 	preferencesPage: glyph("M3 6h5M12 6h9 M3 12h10M17 12h4 M3 18h3M10 18h11 M12 6a2 2 0 1 1-4 0 2 2 0 1 1 4 0 M17 12a2 2 0 1 1-4 0 2 2 0 1 1 4 0 M10 18a2 2 0 1 1-4 0 2 2 0 1 1 4 0"),
 	updatesPage:     glyph("M12 3v12 M7 10l5 5 5-5 M4 15v3q0 3 3 3h10q3 0 3-3v-3"),
 }
@@ -24,16 +25,20 @@ func (a *desktop) navigation() {
 	type layout struct{ rail, short bool }
 	ui.DynamicOn(func() layout {
 		bounds := size.Get()
-		return layout{rail: bounds.Width < 1060, short: bounds.Height < 660}
+		return layout{rail: bounds.Width < 1060, short: bounds.Height < 710}
 	}, func(mode layout) {
 		rail := mode.rail
 		box := ui.Column().Label("主导航").Style(s.Width(156), s.NoShrink(true), s.Padding(6, 12), s.Gap(5))
 		height, padding := float32(42), s.Padding(8, 14, 4, 14)
 		if rail {
+			height = 49
+			if mode.short {
+				height = 44
+			}
 			box.Style(s.Width(84), s.Padding(0, 7), s.Gap(2))
 		} else if mode.short {
 			// Leave the status bar clear at the 600 pt minimum height.
-			height, padding = 38, s.Padding(5, 14, 2, 14)
+			height, padding = 36, s.Padding(4, 14, 1, 14)
 			box.Style(s.Gap(3))
 		}
 		box.Children(func() {
@@ -60,7 +65,7 @@ func (a *desktop) navigation() {
 				fontSize := float32(14)
 				if rail {
 					fontSize = 11.5
-					button.Style(s.Direction(s.Vertical), s.Height(49), s.Radius(16), s.Padding(0), s.Justify(s.Center), s.Gap(3))
+					button.Style(s.Direction(s.Vertical), s.Radius(16), s.Padding(0), s.Justify(s.Center), s.Gap(3))
 				}
 				button.Children(func() {
 					ui.Icon(pageSymbols[p.id]).Style(s.Width(19), s.Height(19))

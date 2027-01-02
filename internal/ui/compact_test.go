@@ -106,6 +106,8 @@ func TestCompactLayout(t *testing.T) {
 			check("测试连接", "官服", "MaaTouch")
 			scrollToEnd()
 			check("全部记录", "启用 GPU 推理")
+			navigate("AVD 管理")
+			check("刷新", "新建 AVD", "启动并查看应用")
 			navigate("配置与偏好")
 			check("新建配置", "复制配置")
 			click(t, tt, "新建配置")

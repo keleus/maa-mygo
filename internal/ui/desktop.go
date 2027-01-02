@@ -21,6 +21,7 @@ const (
 	timersPage
 	historyPage
 	devicePage
+	avdPage
 	preferencesPage
 	updatesPage
 )
@@ -38,6 +39,7 @@ var pages = []struct {
 	{historyPage, "运行记录", ui.Key3, "3"},
 	{resultsPage, "识别结果", ui.Key6, "6"},
 	{devicePage, "设备连接", ui.Key7, "7"},
+	{avdPage, "AVD 管理", ui.Key9, "9"},
 	{preferencesPage, "配置与偏好", ui.KeyComma, ","},
 	{updatesPage, "更新中心", ui.Key4, "4"},
 }

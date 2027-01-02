@@ -38,11 +38,43 @@ func avdPaths(home, adb string) (sdk, devices string) {
 	return sdk, devices
 }
 
+// LocalAVDs lists the emulator's registration files without starting ADB or
+// executing an SDK binary. The emulator rechecks availability at launch.
+func LocalAVDs() ([]string, error) {
+	_, root := avdPaths(defaultUserHome(), "")
+	entries, err := os.ReadDir(root)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, entry := range entries {
+		name, ok := strings.CutSuffix(entry.Name(), ".ini")
+		if ok && entry.Type().IsRegular() && model.ValidAVDName(name) {
+			names = append(names, name)
+		}
+	}
+	return names, nil
+}
+
 // The owner marker lets a retry reuse a partial setup without taking over
 // an unrelated user-created device that happens to have the same name.
-func createAVD(root, name, owner string) error {
+func createAVD(root, name, owner string, googlePlay bool, mode string) error {
+	panel, ok := avdPanels[mode]
+	if !ok {
+		return errors.New("显示模式无效")
+	}
+	if !model.ValidAVDName(name) {
+		return errors.New("AVD 名称无效")
+	}
 	if !filepath.IsAbs(root) || strings.ContainsAny(root, "\n\r") {
 		return errors.New("AVD 目录必须是绝对路径")
+	}
+	image, tag, label, play := systemImage, "default", "Default Android System Image", "no"
+	if googlePlay {
+		image, tag, label, play = googlePlayImage, "google_apis_playstore", "Google Play", "yes"
 	}
 	dir := filepath.Join(root, name+".avd")
 	index := filepath.Join(root, name+".ini")
@@ -72,6 +104,13 @@ func createAVD(root, name, owner string) error {
 	}
 	if id, err := readBoundedFile(filepath.Join(dir, ".maamygo-profile"), 100); err == nil && string(id) == owner {
 		// A previous attempt may have completed the directory before interruption.
+		old, err := readBoundedFile(filepath.Join(dir, "config.ini"), avdConfigLimit)
+		if err != nil {
+			return err
+		}
+		if img := avdProperties(old)["image.sysdir.1"]; img != "" && strings.TrimRight(img, "/") != image {
+			return errors.New("未完成的 AVD 使用了其他系统镜像，请更换名称")
+		}
 		return os.Link(stagedIndex, index)
 	}
 	stagedDevice := filepath.Join(stage, "device.avd")
@@ -82,18 +121,19 @@ func createAVD(root, name, owner string) error {
 avd.id=%s
 avd.name=%s
 abi.type=arm64-v8a
-tag.id=default
-tag.display=Default Android System Image
+tag.id=%s
+tag.display=%s
 image.sysdir.1=%s/
-PlayStore.enabled=no
+PlayStore.enabled=%s
 hw.cpu.arch=arm64
 hw.cpu.ncore=4
 hw.ramSize=4096
 hw.gpu.enabled=yes
 hw.gpu.mode=host
-hw.lcd.width=720
-hw.lcd.height=1280
-hw.lcd.density=240
+hw.lcd.width=%d
+hw.lcd.height=%d
+hw.lcd.density=%d
+hw.initialOrientation=%s
 hw.lcd.vsync=30
 hw.audioInput=no
 hw.camera.back=none
@@ -105,7 +145,7 @@ hw.sensors.orientation=yes
 disk.dataPartition.size=32G
 vm.heapSize=512
 fastboot.forceColdBoot=yes
-`, name, name, systemImage)
+`, name, name, tag, label, image, play, panel.width, panel.height, panel.density, panel.orientation)
 	if err := os.WriteFile(filepath.Join(stagedDevice, "config.ini"), []byte(config), 0600); err != nil {
 		return err
 	}
@@ -132,7 +172,7 @@ func availablePair(port int) bool {
 	return true
 }
 
-func (e *env) chooseSerial(ctx context.Context, adb, name string, profiles []model.Profile) (string, error) {
+func (e *env) chooseSerial(ctx context.Context, adb, name string, profiles []model.Profile, fallback string) (string, error) {
 	r, err := e.run(ctx, e.adbTimeout, adb, "devices")
 	if err != nil {
 		return "", err
@@ -141,21 +181,40 @@ func (e *env) chooseSerial(ctx context.Context, adb, name string, profiles []mod
 		return "", errors.New("无法读取 ADB 设备列表")
 	}
 	used := map[string]bool{}
+	preferred := ""
 	for _, p := range profiles {
 		addr, _ := p.Device["address"].(string)
 		used[addr] = true
+		if _, ok := model.AVDPort(addr); ok && p.Device["avd_name"] == name && preferred == "" {
+			preferred = addr
+		}
 	}
 	for _, item := range parseDevices(r.Text) {
 		if _, ok := model.AVDPort(item.serial); !ok {
 			continue
 		}
 		used[item.serial] = true
+		if item.serial == preferred {
+			preferred = ""
+		}
 		if n, _ := e.avdName(ctx, adb, item.serial); n == name {
 			return item.serial, nil
 		}
 	}
 	if err := ctx.Err(); err != nil {
 		return "", err
+	}
+	if raw, ok := model.AVDPort(preferred); ok {
+		port, _ := strconv.Atoi(raw)
+		if availablePair(port) {
+			return preferred, nil
+		}
+	}
+	if raw, ok := model.AVDPort(fallback); ok && !used[fallback] {
+		port, _ := strconv.Atoi(raw)
+		if availablePair(port) {
+			return fallback, nil
+		}
 	}
 	for port := 5554; port <= 5682; port += 2 {
 		serial := "emulator-" + strconv.Itoa(port)
@@ -292,19 +351,46 @@ func installResult(r reply) error {
 	return nil
 }
 
+type AVDSetup struct {
+	Name, APK, Mode          string
+	Bind, Hidden, GooglePlay bool
+}
+
 // SetupAVD is called only by the explicit SDK consent dialog. It prepares a
 // detached profile, leaving the caller to commit the binding after success.
-func SetupAVD(ctx context.Context, cfg *model.Settings, apk string, log func(string)) (map[string]any, error) {
+func SetupAVD(ctx context.Context, cfg *model.Settings, setup AVDSetup, log func(string)) (map[string]any, error) {
 	e := defaultEnv()
 	if e.testMode() || runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" {
 		return nil, errors.New("当前环境禁止安装 Android 模拟器")
 	}
+	return e.setupAVD(ctx, cfg, setup, log)
+}
+
+func (e *env) setupAVD(ctx context.Context, cfg *model.Settings, setup AVDSetup, log func(string)) (map[string]any, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
 	p := cfg.Profiles[cfg.Selected].Clone()
-	if p.Device["avd_name"] != "" || p.Device["touch"] == "MacPlayTools" {
+	if setup.Bind && p.Device["touch"] == "MacPlayTools" {
 		return nil, errors.New("当前配置不适用新建 AVD")
+	}
+	name, apk := setup.Name, setup.APK
+	if setup.Mode == "" {
+		setup.Mode = AVDTablet
+	}
+	if _, ok := avdPanels[setup.Mode]; !ok {
+		return nil, errors.New("显示模式无效")
+	}
+	if !model.ValidAVDName(name) {
+		return nil, errors.New("请填写有效的 AVD 名称")
+	}
+	existingADB, _ := p.Device["adb"].(string)
+	sdk, root := avdPaths(e.userHome(), existingADB)
+	if _, err := os.Lstat(filepath.Join(root, name+".ini")); !os.IsNotExist(err) {
+		if err != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("已存在 AVD %s，请选择其他名称", name)
 	}
 	if apk != "" {
 		client, _ := p.Device["client"].(string)
@@ -315,28 +401,29 @@ func SetupAVD(ctx context.Context, cfg *model.Settings, apk string, log func(str
 			return nil, err
 		}
 	}
-	existingADB, _ := p.Device["adb"].(string)
-	sdk, root := avdPaths(e.userHome(), existingADB)
-	name := "MaaMyGO_" + p.ID[:8]
-	if err := e.prepareSDK(ctx, sdk, log); err != nil {
+	if err := e.prepareSDK(ctx, sdk, setup.GooglePlay, log); err != nil {
 		return nil, err
 	}
 	adb := filepath.Join(sdk, "platform-tools", "adb")
-	serial, err := e.chooseSerial(ctx, adb, name, cfg.Profiles)
+	serial, err := e.chooseSerial(ctx, adb, name, cfg.Profiles, "")
 	if err != nil {
 		return nil, err
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if err := createAVD(root, name, p.ID); err != nil {
+	if err := createAVD(root, name, p.ID, setup.GooglePlay, setup.Mode); err != nil {
 		return nil, err
 	}
 	log("准备虚拟机 · " + name + " · " + serial)
 	p.Device["avd_name"], p.Device["address"], p.Device["adb"] = name, serial, adb
 	p.Device["launch"], p.Device["bluestacks_fullscreen"] = "", false
-	if err := e.readyForInstall(ctx, p, apk, log); err != nil {
-		log("已保留 " + name + "，再次安装可复用。当前设备绑定未更改。")
+	p.Device["launch_hidden"] = setup.Hidden
+	if !setup.Bind && p.Device["touch"] == "MacPlayTools" {
+		p.Device["touch"] = "adb"
+	}
+	if err := e.readyForInstall(ctx, p, apk, true, log); err != nil {
+		log("已保留 " + name + "，可在「AVD 管理」中选择它继续。当前设备绑定未更改。")
 		return nil, err
 	}
 	return p.Device, nil
@@ -351,11 +438,11 @@ func InstallAPK(ctx context.Context, p model.Profile, apk string, log func(strin
 	if err := validateAPK(apk); err != nil {
 		return err
 	}
-	return e.readyForInstall(ctx, p, apk, log)
+	return e.readyForInstall(ctx, p, apk, false, log)
 }
 
-func (e *env) readyForInstall(ctx context.Context, p model.Profile, apk string, log func(string)) error {
-	d, err := e.prepareInstallDevice(ctx, p, log)
+func (e *env) readyForInstall(ctx context.Context, p model.Profile, apk string, viewer bool, log func(string)) error {
+	d, err := e.prepareInstallTarget(ctx, p, viewer, log)
 	if err != nil {
 		return err
 	}
@@ -366,7 +453,12 @@ func (e *env) readyForInstall(ctx context.Context, p model.Profile, apk string, 
 }
 
 func (e *env) prepareInstallDevice(ctx context.Context, p model.Profile, log func(string)) (deviceConfig, error) {
+	return e.prepareInstallTarget(ctx, p, false, log)
+}
+
+func (e *env) prepareInstallTarget(ctx context.Context, p model.Profile, viewer bool, log func(string)) (deviceConfig, error) {
 	d, err := parseDevice(p.Device, false)
+	d.viewerWindow = viewer
 	if err != nil {
 		return d, err
 	}

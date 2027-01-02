@@ -16,11 +16,14 @@ import (
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/keleus/maa-mygo/assets"
+	"github.com/keleus/maa-mygo/internal/avdscreen"
 	"github.com/keleus/maa-mygo/internal/device"
 )
 
 // ViewerSpec configures an independent AVD game viewer subprocess.
 type ViewerSpec struct {
+	Icon      []byte `json:"-"`
 	Home      string `json:"home"`
 	ProfileID string `json:"profile_id"`
 	Profile   string `json:"profile_name"`
@@ -57,7 +60,9 @@ func mapContainPoint(px, py, boxW, boxH float32, imgW, imgH int) (int, int, bool
 }
 
 type viewerTouchOp struct {
-	kind       string // "touch", "key", "tap", "swipe"
+	kind       string // "touch", "key", "text", "tap", "swipe", "app"
+	keyboard   context.Context
+	grpc       bool
 	x, y       int32
 	x2, y2, ms int
 	pressure   int32
@@ -70,17 +75,26 @@ type viewerApp struct {
 	rootCtx    context.Context
 	rootCancel context.CancelFunc
 
-	mu         sync.Mutex
-	grpcClient *device.GRPCClient
-	frameW     int
-	frameH     int
-	rotation   int
-	usingGRPC  bool
-
-	visible    atomic.Bool
-	reconnect  chan struct{}
-	inputCh    chan viewerTouchOp
-	frameReady chan device.GRPCFrame
+	mu                      sync.Mutex
+	grpcClient              *device.GRPCClient
+	visible                 atomic.Bool
+	reconnect               chan struct{}
+	inputCh                 chan viewerTouchOp
+	frameReady              chan viewerFrame
+	currentFrame            viewerFrame
+	display                 avdscreen.Display
+	geometry                *ui.Signal[viewerGeometry]
+	extraTurns              int
+	collapsed               *ui.Signal[bool]
+	lastFit                 mygo.Rectangle
+	lastRail, preferredEdge int
+	notice                  *ui.Signal[string]
+	dismissNotice           func()
+	appsOpen                *ui.Signal[bool]
+	packages                *ui.Signal[*[]string]
+	appsStatus              *ui.Signal[string]
+	appsLoading             bool
+	gameIcon                *ui.Bitmap
 
 	win        *mygo.Window
 	post       func(func())
@@ -90,6 +104,12 @@ type viewerApp struct {
 	modeBadge  *ui.Signal[string]
 	control    *ui.Signal[bool]
 	hasFrame   *ui.Signal[bool]
+
+	// Cancel queued keystrokes on disconnect or return to read-only.
+	keyboardCtx  context.Context
+	stopKeyboard context.CancelFunc
+	composing    bool
+	caret        ui.Point
 
 	// Pointer state (UI thread only)
 	pressing      bool
@@ -116,22 +136,7 @@ func RunViewer(spec ViewerSpec, commands io.Reader) error {
 	if title == "" {
 		title = "明日方舟 · " + spec.AVDName
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	v := &viewerApp{
-		spec:       spec,
-		rootCtx:    ctx,
-		rootCancel: cancel,
-		reconnect:  make(chan struct{}, 1),
-		inputCh:    make(chan viewerTouchOp, 64),
-		frameReady: make(chan device.GRPCFrame, 1),
-		frameRev:   ui.NewSignal[uint64](0),
-		statusText: ui.NewSignal("正在连接 AVD 画面…"),
-		modeBadge:  ui.NewSignal("连接中"),
-		control:    ui.NewSignal(spec.Control),
-		hasFrame:   ui.NewSignal(false),
-	}
-	v.visible.Store(true)
-
+	v := newViewerApp(spec)
 	mygo.App.SetName(title)
 	mygo.App.WhenReady(func() {
 		v.applyDockIcon()
@@ -142,22 +147,24 @@ func RunViewer(spec ViewerSpec, commands io.Reader) error {
 				mygo.Separator(),
 				{Role: mygo.RoleQuit, Label: "关闭画面窗口"},
 			}},
+			{Label: "编辑", Submenu: []*mygo.MenuItem{{Role: mygo.RolePaste, Label: "粘贴"}}},
 			{Role: mygo.RoleWindowMenu, Label: "窗口"},
 		}))
 		win := mygo.NewWindow(mygo.WindowOptions{
 			Title:           title,
-			Width:           960,
-			Height:          584,
-			MinWidth:        480,
+			Width:           960 + viewerRail,
+			Height:          540,
+			MinWidth:        280,
 			MinHeight:       320,
 			BackgroundColor: "#0f1416",
 			Content:         ui.View(v.view),
 		})
 		v.win = win
+		win.OnLeaveFullScreen(v.fitWindow)
 		win.OnMinimize(func() { v.visible.Store(false); v.triggerReconnect() })
 		win.OnHide(func() { v.visible.Store(false); v.triggerReconnect() })
-		win.OnRestore(func() { v.visible.Store(true); v.triggerReconnect() })
-		win.OnShow(func() { v.visible.Store(true); v.triggerReconnect() })
+		win.OnRestore(func() { v.visible.Store(true); v.fitWindow(); v.triggerReconnect() })
+		win.OnShow(func() { v.visible.Store(true); v.fitWindow(); v.triggerReconnect() })
 		win.OnClosed(func() {
 			v.shutdown()
 			mygo.App.Quit()
@@ -176,13 +183,47 @@ func RunViewer(spec ViewerSpec, commands io.Reader) error {
 	return mygo.App.Run()
 }
 
+func newViewerApp(spec ViewerSpec) *viewerApp {
+	ctx, cancel := context.WithCancel(context.Background())
+	v := &viewerApp{
+		spec:       spec,
+		rootCtx:    ctx,
+		rootCancel: cancel,
+		reconnect:  make(chan struct{}, 1),
+		inputCh:    make(chan viewerTouchOp, 64),
+		frameReady: make(chan viewerFrame, 1),
+		geometry:   ui.NewSignal(viewerGeometry{}),
+		collapsed:  ui.NewSignal(false), lastRail: viewerRail, notice: ui.NewSignal(""),
+		appsOpen:   ui.NewSignal(false),
+		packages:   ui.NewSignal(new([]string)),
+		appsStatus: ui.NewSignal(""),
+		frameRev:   ui.NewSignal[uint64](0),
+		statusText: ui.NewSignal("正在连接 AVD 画面…"),
+		modeBadge:  ui.NewSignal("连接中"),
+		control:    ui.NewSignal(spec.Control),
+		hasFrame:   ui.NewSignal(false),
+	}
+	v.visible.Store(true)
+
+	return v
+}
+
 func (v *viewerApp) applyDockIcon() {
-	if v.spec.Home == "" || v.spec.ProfileID == "" {
-		return
+	_ = mygo.App.Dock.SetIcon(viewerIcon(v.spec))
+}
+
+func viewerIcon(spec ViewerSpec) []byte {
+	if len(spec.Icon) > 0 {
+		return spec.Icon
 	}
-	if pngData, err := device.ReadProfileIcon(v.spec.Home, v.spec.ProfileID); err == nil && len(pngData) > 0 {
-		_ = mygo.App.Dock.SetIcon(pngData)
+	if spec.Home != "" {
+		for _, key := range []string{device.AVDIconID(spec.AVDName), spec.ProfileID} {
+			if data, err := device.ReadProfileIcon(spec.Home, key); err == nil && len(data) > 0 {
+				return data
+			}
+		}
 	}
+	return assets.AppIcon
 }
 
 func (v *viewerApp) shutdown() {
@@ -196,6 +237,9 @@ func (v *viewerApp) shutdown() {
 }
 
 func (v *viewerApp) triggerReconnect() {
+	v.cancelKeyboard()
+	v.endGesture()
+	v.hasFrame.Set(false)
 	select {
 	case v.reconnect <- struct{}{}:
 	default:
@@ -224,7 +268,7 @@ func (v *viewerApp) readCommands(r io.Reader) {
 					v.win.Focus()
 				}
 			case "control":
-				v.control.Set(cmd.Enabled)
+				v.setControl(cmd.Enabled)
 			case "icon":
 				v.applyDockIcon()
 			case "close":
@@ -248,8 +292,11 @@ func (v *viewerApp) readCommands(r io.Reader) {
 }
 
 func (v *viewerApp) postUI(fn func()) {
-	if v.post != nil {
-		v.post(fn)
+	v.mu.Lock()
+	post := v.post
+	v.mu.Unlock()
+	if post != nil {
+		post(fn)
 		return
 	}
 	mygo.RunOnMain(fn)
@@ -259,16 +306,19 @@ func (v *viewerApp) setStatus(badge, text string) {
 	v.postUI(func() {
 		v.modeBadge.Set(badge)
 		v.statusText.Set(text)
+		switch badge {
+		case "已断开", "等待 AVD", "已暂停", "连接中":
+			v.cancelKeyboard()
+			v.endGesture()
+			v.hasFrame.Set(false)
+		}
 	})
 }
 
-func (v *viewerApp) pushFrame(frame device.GRPCFrame) {
+func (v *viewerApp) pushFrame(frame viewerFrame) {
 	if frame.Image == nil {
 		return
 	}
-	v.mu.Lock()
-	v.frameW, v.frameH, v.rotation = frame.Width, frame.Height, frame.Rotation
-	v.mu.Unlock()
 
 	// Drop stale unrendered frame to keep latency low.
 	select {
@@ -282,11 +332,16 @@ func (v *viewerApp) pushFrame(frame device.GRPCFrame) {
 	v.postUI(func() {
 		select {
 		case next := <-v.frameReady:
+			v.currentFrame = next
+			v.applyGeometry()
 			if v.bmp == nil {
+				v.queryApps(4)
 				v.bmp = ui.NewBitmap(next.Image)
-				v.hasFrame.Set(true)
 			} else {
 				v.bmp.Update(next.Image)
+			}
+			if !v.hasFrame.Peek() {
+				v.hasFrame.Set(true)
 			}
 			v.frameRev.Set(v.frameRev.Peek() + 1)
 		default:
@@ -331,23 +386,27 @@ func (v *viewerApp) runGRPCStream(ep device.GRPCEndpoint) {
 		v.grpcClient.Close()
 	}
 	v.grpcClient = client
-	v.usingGRPC = true
 	v.mu.Unlock()
 
 	defer func() {
 		v.mu.Lock()
 		if v.grpcClient == client {
 			v.grpcClient = nil
-			v.usingGRPC = false
 		}
 		v.mu.Unlock()
 		client.Close()
 	}()
 
-	v.setStatus("gRPC 实时", fmt.Sprintf("%s · %s（关闭此窗口不影响后台托管）", v.spec.AVDName, v.spec.Address))
+	v.postUI(func() { v.display = avdscreen.Display{} })
+	go v.watchDisplay(streamCtx)
+	v.setStatus("gRPC 实时", fmt.Sprintf("%s · %s", v.spec.AVDName, v.spec.Address))
 	done := make(chan error, 1)
 	go func() {
-		done <- client.StreamScreenshot(streamCtx, 0, 0, v.pushFrame)
+		done <- client.StreamScreenshot(streamCtx, 0, 0, func(f device.GRPCFrame) {
+			if streamCtx.Err() == nil {
+				v.pushFrame(viewerFrame{f, true})
+			}
+		})
 	}()
 
 	select {
@@ -371,9 +430,6 @@ func (v *viewerApp) runGRPCStream(ep device.GRPCEndpoint) {
 }
 
 func (v *viewerApp) runFallbackLoop() {
-	v.mu.Lock()
-	v.usingGRPC = false
-	v.mu.Unlock()
 
 	v.setStatus("兼容预览", v.spec.AVDName+" 未启用 gRPC，正在使用低帧率兼容预览（重启 AVD 可启用流畅实时画面）")
 	ticker := time.NewTicker(450 * time.Millisecond)
@@ -387,7 +443,7 @@ func (v *viewerApp) runFallbackLoop() {
 		}
 		frame, err := device.CaptureFallbackFrame(v.rootCtx, v.spec.ADB, v.spec.Address, v.spec.AVDName)
 		if err == nil {
-			v.pushFrame(frame)
+			v.pushFrame(viewerFrame{frame, false})
 		} else if v.rootCtx.Err() == nil {
 			v.setStatus("等待 AVD", fmt.Sprintf("等待 %s 就绪：%v", v.spec.AVDName, err))
 		}
@@ -415,7 +471,10 @@ func (v *viewerApp) sendOp(op viewerTouchOp) {
 			return
 		}
 		select {
-		case <-v.inputCh:
+		case dropped := <-v.inputCh:
+			if dropped.keyboard != nil && dropped.keyboard.Err() == nil {
+				v.notify("输入过快，请检查输入框后重试")
+			}
 		default:
 		}
 		select {
@@ -431,20 +490,32 @@ func (v *viewerApp) inputLoop() {
 		case <-v.rootCtx.Done():
 			return
 		case op := <-v.inputCh:
-			ctx, cancel := context.WithTimeout(v.rootCtx, 2*time.Second)
 			v.mu.Lock()
 			c := v.grpcClient
 			v.mu.Unlock()
+			if op.keyboard != nil {
+				v.sendKeyboard(op, c)
+				continue
+			}
+			ctx, cancel := context.WithTimeout(v.rootCtx, 2*time.Second)
 			switch op.kind {
 			case "touch":
 				if c != nil {
 					_ = c.SendTouch(ctx, op.x, op.y, 0, op.pressure)
 				}
+			case "app":
+				cancel()
+				ctx, cancel = context.WithTimeout(v.rootCtx, 12*time.Second)
+				if err := device.OpenViewerApp(ctx, v.target(), op.key); err != nil {
+					v.postUI(func() { v.notify(err.Error()) })
+				}
 			case "key":
-				if c != nil {
+				if c != nil && (op.key == "GoBack" || op.key == "GoHome") {
 					_ = c.SendKey(ctx, op.key)
 				} else {
-					_ = device.SendFallbackKey(ctx, v.spec.ADB, v.spec.Address, v.spec.AVDName, op.key)
+					if err := device.SendFallbackKey(ctx, v.spec.ADB, v.spec.Address, v.spec.AVDName, op.key); err != nil {
+						v.postUI(func() { v.notify(err.Error()) })
+					}
 				}
 			case "tap":
 				_ = device.SendFallbackTap(ctx, v.spec.ADB, v.spec.Address, v.spec.AVDName, int(op.x), int(op.y))
@@ -457,26 +528,31 @@ func (v *viewerApp) inputLoop() {
 }
 
 func (v *viewerApp) handlePointer(ev ui.PointerEvent) {
-	if !v.control.Peek() {
+	if !v.canControl() {
 		return
 	}
 	if !v.viewportReady {
 		return
 	}
-	v.mu.Lock()
-	fw, fh, rot, grpcMode := v.frameW, v.frameH, v.rotation, v.usingGRPC
-	v.mu.Unlock()
+	g := v.geometry.Peek()
+	fw, fh, rot, grpcMode := g.width, g.height, g.input, g.grpc
 	if fw <= 0 || fh <= 0 {
 		return
 	}
 	b := v.viewportEl.Bounds()
 	ix, iy, inside := mapContainPoint(ev.X, ev.Y, b.W, b.H, fw, fh)
+	if inside && !grpcMode {
+		x, y := device.ViewToPanel(ix, iy, fw, fh, rot)
+		ix, iy = int(x), int(y)
+	}
 
 	switch ev.Kind {
 	case ui.PointerPress:
 		if ev.Button != 0 || !inside {
 			return
 		}
+		v.viewportEl.Focus()
+		v.caret = ui.Point{X: b.X + ev.X, Y: b.Y + ev.Y}
 		v.pressing = true
 		v.downX, v.downY = ix, iy
 		v.lastX, v.lastY = ix, iy
@@ -509,10 +585,10 @@ func (v *viewerApp) handlePointer(ev ui.PointerEvent) {
 		if grpcMode {
 			px, py := device.ViewToPanel(v.lastX, v.lastY, fw, fh, rot)
 			v.sendOp(viewerTouchOp{kind: "touch", x: px, y: py, pressure: 0})
-		} else {
+		} else if ev.Kind != ui.PointerCancel {
 			dx := v.lastX - v.downX
 			dy := v.lastY - v.downY
-			if dx*dx+dy*dy < 256 {
+			if dx*dx+dy*dy < 256 && time.Since(v.downAt) < 400*time.Millisecond {
 				v.sendOp(viewerTouchOp{kind: "tap", x: int32(v.lastX), y: int32(v.lastY)})
 			} else {
 				ms := int(time.Since(v.downAt).Milliseconds())
@@ -523,63 +599,20 @@ func (v *viewerApp) handlePointer(ev ui.PointerEvent) {
 }
 
 func (v *viewerApp) view() {
+	v.mu.Lock()
 	v.post = ui.Current().Post
-	ui.Column().Style(s.Grow(1), s.Background(s.Hex("#0f1416"))).Children(func() {
-		// Compact top toolbar
-		ui.Row().Style(
-			s.NoShrink(true),
-			s.Align(s.Center),
-			s.Padding(8, 12),
-			s.Gap(8),
-			s.Background(s.Hex("#172023")),
-		).Children(func() {
-			ui.Text(func() string { return v.modeBadge.Get() }).Style(
-				s.FontSize(11),
-				s.FontWeight(s.Semibold),
-				s.TextColor(s.Hex("#9ce5d7")),
-				s.Background(s.Hex("#1f3335")),
-				s.Padding(3, 8),
-				s.Radius(6),
-			)
-			ui.Text(func() string { return v.statusText.Get() }).Style(
-				flex,
-				s.SingleLine(true),
-				s.FontSize(12),
-				s.TextColor(s.Hex("#c4d1d4")),
-			)
-			ui.Button(func() string {
-				if v.control.Get() {
-					return "接管操作中（点此切回只读）"
-				}
-				return "只读模式（点此接管操作）"
-			}).Style(smallButton).OnClick(func() {
-				next := !v.control.Peek()
-				if !next && v.pressing {
-					v.pressing = false
-					v.mu.Lock()
-					fw, fh, rot, grpcMode := v.frameW, v.frameH, v.rotation, v.usingGRPC
-					v.mu.Unlock()
-					if grpcMode {
-						px, py := device.ViewToPanel(v.lastX, v.lastY, fw, fh, rot)
-						v.sendOp(viewerTouchOp{kind: "touch", x: px, y: py, pressure: 0})
-					}
-				}
-				v.control.Set(next)
-			})
-			ui.Button("返回").Style(smallButton).Disabled(func() bool { return !v.control.Get() }).OnClick(func() {
-				v.sendOp(viewerTouchOp{kind: "key", key: "GoBack"})
-			})
-			ui.Button("主屏").Style(smallButton).Disabled(func() bool { return !v.control.Get() }).OnClick(func() {
-				v.sendOp(viewerTouchOp{kind: "key", key: "GoHome"})
-			})
-			ui.Button("重连").Style(smallButton).OnClick(v.triggerReconnect)
-		})
-
+	v.mu.Unlock()
+	v.prepareGameIcon()
+	v.watchWindow()
+	ui.Row().Style(s.Align(s.Stretch), s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Hex("#0f1416"))).Children(func() {
 		// Live game frame viewport
-		box := ui.Box().Style(flex, s.Align(s.Center), s.Justify(s.Center), s.Background(s.Hex("#090c0d"))).OnPointer(v.handlePointer)
+		box := ui.Box().Style(flex, s.Basis(0), s.Overflow(s.Clip), s.Align(s.Center), s.Justify(s.Center), s.Background(s.Hex("#090c0d"))).TextClient(v).OnKey(v.handleKey).OnPointer(v.handlePointer)
 		v.viewportEl = box
 		v.viewportReady = true
 		box.Children(func() {
+			ui.Show(func() bool { return v.notice.Get() != "" }, func() {
+				ui.Text(v.notice.Get).Style(s.Position(s.Absolute), s.Top(14), s.MaxWidth(s.Percent(90)), s.Background(s.Hex("#233339")), s.TextColor(s.Hex("#edf6f6")), s.Padding(8, 12), s.Radius(8), s.FontSize(12), s.ZIndex(1))
+			})
 			ui.Show(func() bool { return v.hasFrame.Get() }, func() {
 				ui.Image(func() ui.ImageSource {
 					_ = v.frameRev.Get()
@@ -587,7 +620,7 @@ func (v *viewerApp) view() {
 						return nil
 					}
 					return v.bmp
-				}).Fit(ui.Contain).Style(s.Width(s.Fill), s.Height(s.Fill))
+				}).Fit(ui.Contain).Style(s.Dynamic(v.frameStyle))
 			}, func() {
 				ui.Text(func() string { return v.statusText.Get() }).Style(
 					s.FontSize(13),
@@ -595,5 +628,7 @@ func (v *viewerApp) view() {
 				)
 			})
 		})
+		v.toolbar()
 	})
+	ui.Dialog(v.appsOpen, v.appDesktop)
 }

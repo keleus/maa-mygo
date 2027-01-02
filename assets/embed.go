@@ -32,3 +32,6 @@ var TrayFrames = sync.OnceValue(func() [][]byte {
 	}
 	return frames
 })
+
+//go:embed mygo/icon.png
+var AppIcon []byte

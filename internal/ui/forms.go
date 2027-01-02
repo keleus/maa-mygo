@@ -76,13 +76,17 @@ func (a *desktop) choices(signal *ui.Signal[string], label string, options ...ch
 }
 
 func choiceButtons(signal *ui.Signal[string], label string, disabled func() bool, options ...choice) {
+	choiceGroup(signal, label, disabled, func(value string) { signal.Set(value) }, options...)
+}
+
+func choiceGroup(signal *ui.Signal[string], label string, disabled func() bool, choose func(string), options ...choice) {
 	ui.Column().Style(s.NoShrink(true), s.Gap(7)).Children(func() {
 		ui.Text(label).Style(caption)
 		ui.Row().Label(label).Style(s.Wrap(true), s.Gap(6)).Children(func() {
 			for _, opt := range options {
 				ui.Button(opt.name).Checked(func() bool { return signal.Get() == opt.value }).
 					Style(smallButton, s.Checked(s.Background(soft), s.TextColor(ink), s.BorderColor(ink))).
-					Disabled(disabled).OnClick(func() { signal.Set(opt.value) })
+					Disabled(disabled).OnClick(func() { choose(opt.value) })
 			}
 		})
 	})
@@ -116,6 +120,10 @@ func (a *desktop) recentOutput() {
 // Present native file panels off the UI thread. A cancel leaves the draft
 // untouched, and no operation starts until a file was actually chosen.
 func (a *desktop) pickFile(title string, save bool, extensions []string, apply func(string)) {
+	a.pickPath(title, save, extensions, "MaaMyGO-profile.json", "仅导出当前配置，移除外部推送地址。分享前请检查其他个人信息。", apply)
+}
+
+func (a *desktop) pickPath(title string, save bool, extensions []string, filename, message string, apply func(string)) {
 	if a.editorLocked() || a.picking.Peek() || a.composing != nil {
 		return
 	}
@@ -130,8 +138,8 @@ func (a *desktop) pickFile(title string, save bool, extensions []string, apply f
 		}
 		if save {
 			path, err = mygo.Dialog.Save(mygo.SaveDialogOptions{
-				Parent: win, Title: title, DefaultPath: "MaaMyGO-profile.json", Filters: filters,
-				Message:           "仅导出当前配置，移除外部推送地址。分享前请检查其他个人信息。",
+				Parent: win, Title: title, DefaultPath: filename, Filters: filters,
+				Message:           message,
 				CreateDirectories: true,
 			})
 		} else {
@@ -182,25 +190,24 @@ func gameClientName(code string) string {
 func (a *desktop) device(doc *document, q *queue) {
 	f := doc.settings.profiles[q.profile.ID]
 	play := func() bool { return f.text["touch"].Get() == "MacPlayTools" }
+	bound := func() bool { return f.text["avd_name"].Get() != "" }
 	settingsPanel("设备连接", func() {
 		a.action("测试连接", "connect").Disabled(func() bool { return a.noAction() || !doc.base.CoreReady })
 	}, func() {
 		a.choices(f.text["client"], "游戏区服", gameClients...)
-		a.choices(f.text["touch"], "触控方式", choice{"maatouch", "MaaTouch"}, choice{"MacPlayTools", "PlayCover"},
+		choiceGroup(f.text["touch"], "触控方式", a.queueBlocked, func(touch string) {
+			if touch == "MacPlayTools" {
+				f.useADB()
+			}
+			f.text["touch"].Set(touch)
+		}, choice{"maatouch", "MaaTouch"}, choice{"MacPlayTools", "PlayCover"},
 			choice{"adb", "ADB"}, choice{"minitouch", "Minitouch"}, choice{"MaaFwAdb", "MaaFwAdb"})
 		ui.Show(play, func() {
 			a.textOption(f.text["address"], "连接地址", "复制游戏标题栏方括号内的地址，例如 localhost:1717。")
 			a.choices(f.text["capture"], "截图方式", choice{"MacSCK", "系统屏幕捕捉"}, choice{"MacBGR", "优化加速"}, choice{"CompatMac", "默认兼容"})
 			ui.Text("请保持游戏窗口可见。系统屏幕捕捉需要 macOS 屏幕录制权限。").Style(muted)
 		}, func() {
-			a.textOption(f.text["address"], "连接地址或设备序列号", "使用模拟器显示的调试地址，例如 127.0.0.1:5555。")
-			a.pathOption(f.text["adb"], "ADB 可执行文件", "/opt/homebrew/bin/adb")
-			ui.Row().Style(s.Wrap(true), s.Gap(10), s.NoShrink(true)).Children(func() {
-				a.action("检测 ADB", "detect-adb")
-				a.avdButton(f)
-				a.avdViewerButton(f)
-			})
-			ui.Text("检测前会保存设置，可用地址显示在最近输出中。").Style(muted)
+			a.androidConnection(f, q.profile.ID, bound)
 			a.flag(f.flag["lite"], "使用 AdbLite")
 			a.flag(f.flag["gzip"], "兼容模式截图（Gzip）")
 		})
@@ -208,20 +215,17 @@ func (a *desktop) device(doc *document, q *queue) {
 	settingsPanel("启动与性能", func() {
 		a.action("启动游戏", "launch-game")
 	}, func() {
-		a.pathOption(f.text["launch"], "启动应用", "可选，选择模拟器或游戏 .app", "app")
-		ui.Show(func() bool {
-			return f.text["avd_name"].Get() != "" || (!play() && strings.HasPrefix(f.text["address"].Get(), "emulator-"))
-		}, func() {
-			a.textOption(f.text["avd_name"], "AVD 名称", "可选。填写虚拟机名称并清空「启动应用」，运行任务时自动启动并等待 Android 就绪。")
-		})
-		ui.Show(func() bool { return f.text["avd_name"].Get() == "" }, func() {
-			a.numberOption(f.text["wait"], "启动后等待", "0 至 600 秒")
-		})
-		ui.Show(func() bool { return !play() }, func() {
+		ui.Show(bound, func() {
 			a.flag(f.flag["launch_hidden"], "在后台启动模拟器")
-			ui.Show(func() bool { return f.text["avd_name"].Get() != "" }, func() {
-				ui.Text("后台启动 AVD 时不显示窗口、不抢焦点也不播放声音；随时可点击「查看游戏」打开独立画面窗口。").Style(muted)
-			}, func() {
+			ui.Text("后台启动时不显示窗口、不抢焦点也不播放声音。可随时点击「查看游戏」打开独立画面。").Style(muted)
+			if a.actions.OpenViewer != nil {
+				ui.Button("查看游戏").Style(smallButton).OnClick(func() { a.openAVDViewer(q.profile.ID, false) })
+			}
+		}, func() {
+			a.pathOption(f.text["launch"], "启动应用", "可选，选择模拟器或游戏 .app", "app")
+			a.numberOption(f.text["wait"], "启动后等待", "0 至 600 秒")
+			ui.Show(func() bool { return !play() }, func() {
+				a.flag(f.flag["launch_hidden"], "在后台启动模拟器")
 				a.flag(f.flag["bluestacks_fullscreen"], "BlueStacks Desktop 自动全屏")
 			})
 		})

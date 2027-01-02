@@ -12,7 +12,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -20,6 +19,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/keleus/maa-mygo/internal/avdscreen"
 	"github.com/keleus/maa-mygo/internal/model"
 )
 
@@ -156,19 +156,11 @@ func (a *avdCapture) capture(ctx context.Context, d device) []byte {
 	return a.pack(img, avdScreen{w: img.Bounds().Dx(), h: img.Bounds().Dy()})
 }
 
-// scrcpy may add virtual displays. Only display 0 matches the console frame.
-var avdDisplay = regexp.MustCompile(`mOverrideDisplayInfo=DisplayInfo\{[^\n]*, displayId 0, [^\n]*real ([0-9]+) x ([0-9]+), [^\n]*rotation ([0-3]),`)
-
 type avdScreen struct{ w, h, rotation int }
 
 func parseAVDScreen(display string) avdScreen {
-	m := avdDisplay.FindStringSubmatch(display)
-	if m == nil {
-		return avdScreen{}
-	}
-	w, _ := strconv.Atoi(m[1])
-	h, _ := strconv.Atoi(m[2])
-	return avdScreen{w, h, int(m[3][0] - '0')}
+	d := avdscreen.Parse(display)
+	return avdScreen{d.Width, d.Height, d.Rotation}
 }
 
 func (s avdScreen) matches(img image.Image) bool {
@@ -191,7 +183,7 @@ func (a *avdCapture) native(parent context.Context, d device) []byte {
 	// Cache orientation only. Overlap the once-per-second refresh with
 	// the console PNG transfer, and recheck a mismatched frame immediately.
 	query := func() *exec.Cmd {
-		return exec.CommandContext(ctx, d.adb, "-s", d.address, "shell", "dumpsys display | grep 'mOverrideDisplayInfo='")
+		return exec.CommandContext(ctx, d.adb, "-s", d.address, "shell", avdscreen.Query)
 	}
 	refresh := time.Since(a.checked) >= time.Second
 	var display bytes.Buffer

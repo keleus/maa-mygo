@@ -64,7 +64,7 @@ func (p *Profile) UnmarshalJSON(data []byte) error {
 	var device json.RawMessage
 	var push map[string]destination
 	if err := jsondoc.Fields(data, map[string]any{
-		"id": &v.ID, "name": &v.Name, "device": &device, "tasks": &v.Tasks,
+		"id": &v.ID, "name": &v.Name, "device": &device, "adb_debug": &v.ADBDebug, "tasks": &v.Tasks,
 		"copilot": &v.Copilot, "timers": &v.Timers, "notify": &v.Notify, "push": &push,
 		"back_home": &v.BackHome, "after_queue": &v.AfterQueue, "scheduled_power": &v.ScheduledPower,
 		"run_limit_minutes": &v.RunLimitMinutes, "scheduled_start": &v.ScheduledStart,

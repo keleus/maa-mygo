@@ -202,8 +202,11 @@ func TestProductionDeviceAndUpdates(t *testing.T) {
 	}
 	click(t, tt, "MaaTouch")
 	click(t, tt, "日服")
+	click(t, tt, "打开 AVD 管理")
+	click(t, tt, "绑定设置")
 	replace(t, tt, "AVD 名称", "Arknights_CN")
 	click(t, tt, "在后台启动模拟器")
+	click(t, tt, "保存绑定")
 	click(t, tt, "检测 ADB")
 	waitForCheck(t, a, tt)
 	b.expect(t, "detect-adb ")

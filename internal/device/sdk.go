@@ -13,6 +13,7 @@ import (
 	"time"
 )
 
+const googlePlayImage = "system-images/android-35/google_apis_playstore/arm64-v8a"
 const systemImage = "system-images/android-35/default/arm64-v8a"
 
 // Stable darwin/arm64 packages from Google's repository2-3.xml and
@@ -34,10 +35,18 @@ var sdkPackages = []sdkPackage{
 		"1e6ae4fca6449c07278a333311f0ef29c5101d1e3e18ba48fbe9bd2dc5006926", 769099654, []string{"system.img", "ramdisk.img", "vendor.img", "kernel-ranchu"}},
 }
 
+// Stable API 35 r09 from sys-img/google_apis_playstore/sys-img2-3.xml.
+// Verified against Google's published size and archive checksum.
+var googlePlayPackage = sdkPackage{
+	"Android 15 Google Play ARM64", googlePlayImage, "sys-img/google_apis_playstore/arm64-v8a-35_r09.zip",
+	"97cbd9b347a92ce6cfeb9817504cca162d9a0f230ee38cd216e21920ae91fea8", 1789211399,
+	[]string{"system.img", "ramdisk.img", "vendor.img", "kernel-ranchu"},
+}
+
 func (pkg sdkPackage) valid(dir string) bool {
 	for _, name := range pkg.required {
 		info, err := os.Stat(filepath.Join(dir, name))
-		if err != nil || !info.Mode().IsRegular() || info.Size() == 0 || pkg.dir != systemImage && !isExecutableFile(info) {
+		if err != nil || !info.Mode().IsRegular() || info.Size() == 0 || pkg.dir != systemImage && pkg.dir != googlePlayImage && !isExecutableFile(info) {
 			return false
 		}
 	}
@@ -133,7 +142,7 @@ func (e *env) installSDKPackage(ctx context.Context, root string, pkg sdkPackage
 	return publishNewDirectory(src, dest)
 }
 
-func (e *env) prepareSDK(ctx context.Context, root string, log func(string)) error {
+func (e *env) prepareSDK(ctx context.Context, root string, googlePlay bool, log func(string)) error {
 	if !filepath.IsAbs(root) || strings.ContainsAny(root, "\r\n") {
 		return errors.New("Android SDK 路径无效")
 	}
@@ -147,6 +156,9 @@ func (e *env) prepareSDK(ctx context.Context, root string, log func(string)) err
 		return nil
 	}}
 	for _, pkg := range sdkPackages {
+		if googlePlay && pkg.dir == systemImage {
+			pkg = googlePlayPackage
+		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}

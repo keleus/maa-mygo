@@ -34,10 +34,21 @@ type Settings struct {
 	UpdateLeadMinutes uint32    `json:"update_lead_minutes"`
 }
 
+// ADBDebug holds the manual connection while Device targets a managed AVD.
+// Running tasks only use the active Device fields.
+type ADBDebug struct {
+	Address    string `json:"address"`
+	ADB        string `json:"adb"`
+	Launch     string `json:"launch"`
+	Hidden     bool   `json:"launch_hidden"`
+	Fullscreen bool   `json:"bluestacks_fullscreen"`
+}
+
 type Profile struct {
 	ID              string         `json:"id"`
 	Name            string         `json:"name"`
 	Device          map[string]any `json:"device"`
+	ADBDebug        ADBDebug       `json:"adb_debug,omitzero"`
 	Tasks           []Task         `json:"tasks"`
 	Copilot         Book           `json:"copilot,omitzero"`
 	Timers          []Timer        `json:"timers"`
